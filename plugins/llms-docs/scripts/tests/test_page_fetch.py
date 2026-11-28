@@ -527,10 +527,12 @@ class ReadmeFetchShapeTest(unittest.TestCase):
 
 
 def _help_options(*argv: str) -> set:
-    run = subprocess.run([sys.executable, os.path.join(_loader.SCRIPTS_DIR, SCRIPT), *argv, "--help"],
-                         capture_output=True, text=True, timeout=60)
-    assert run.returncode == 0, run.stderr
-    return set(re.findall(r"(?<![\w-])(--[a-z][a-z-]*)", run.stdout))
+    # In this process: what the command prints for ``--help`` does not depend
+    # on how it is started. COLUMNS is the width a subprocess falls back to.
+    with mock.patch.dict(os.environ, {"COLUMNS": "80"}):
+        code, out, err = _loader.run_cli(g, [SCRIPT, *argv, "--help"])
+    assert code == 0, err
+    return set(re.findall(r"(?<![\w-])(--[a-z][a-z-]*)", out))
 
 
 class SkillCommandTableTest(unittest.TestCase):
@@ -539,9 +541,9 @@ class SkillCommandTableTest(unittest.TestCase):
     options included)."""
 
     def test_documented_options_exist_and_fetch_index_lists_its_own(self):
-        common = _help_options("sections")
         helps = {cmd: _help_options(cmd) for cmd in ("search", "search-index", "search-content",
                                                      "sections", "content", "fetch-index")}
+        common = helps["sections"]
         for skill in ("researching-library-docs", "researching-cloudflare-docs"):
             text = (PLUGIN_DIR / "skills" / skill / "SKILL.md").read_text(encoding="utf-8")
             rows = dict(re.findall(r"^\| `([a-z-]+)` \| ([^|]*) \|", text, re.M))
@@ -676,7 +678,7 @@ class FetchCostTest(_FetchSource):
         self.profile = {**PROFILE, "page_fetch_workers": 2}
         self.setUp()
         self._rows()
-        self.net.delay = 0.2
+        self.net.delay = 0.05
         code, _out, err = self.run_g("search", "widget", "--top-n", "6")
         self.assertEqual(code, 0, err)
         self.assertEqual(len(self.net.pages()), 6)
@@ -737,7 +739,7 @@ class FetchCostTest(_FetchSource):
         # the first candidate answers last; the report still follows the index
         self._rows(n=3)
         self.net.served.clear()
-        self.net.on_fetch = lambda url: time.sleep(0.3) if url == ROWS[0][1] else None
+        self.net.on_fetch = lambda url: time.sleep(0.05) if url == ROWS[0][1] else None
         code, _out, err = self.run_g("search", "widget", "--top-n", "3")
         self.assertEqual(code, 0, err)
         skips = [line for line in err.splitlines() if line.startswith("(skip:")]
@@ -1235,7 +1237,7 @@ class SearchContentPipeTest(unittest.TestCase):
 
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         server.daemon_threads = True
-        threading.Thread(target=server.serve_forever, daemon=True).start()
+        threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
         self.addCleanup(release.set)
