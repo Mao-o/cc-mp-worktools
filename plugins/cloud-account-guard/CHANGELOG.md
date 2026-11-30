@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.36.9
+
+### Changed: 固定の案内の文面と README (判定は変えない)
+
+- 期待値が未登録の deny の文面 (aws / gcloud / firebase の固定の案内) に、固定済みでもコマンドの context option
+  (aws は `--profile`、gcloud は `--account` / `--configuration` / `--project`、firebase は `--project` / `-P`) が
+  固定と違う値を指すと固定とみなされず、その option を外すか固定と同じ値にすればよいことを 1 文足した。それまでは
+  固定を設定済みでも「固定するには…設定してください」とだけ出ていた。静的な文で値は出さない。3 service を 1 コマンドに
+  並べた最長の deny の文面は約 3.8KB
+- README の「守らない範囲」に、検証しないと決めた形を足した: 設定ファイルのパスが `/dev/fd/N` に解決される形、zsh の
+  `${KUBECONFIG::=<path>}`、`exec -c`、組み込みに空白なしでリダイレクトを続ける形、bash 3.2 の `command export FOO=$V`。
+  既知の制限の `let` に `(( ))` を足した。各形は今の版で確かめた (判定の変更なし)
+
 ## 0.36.8
 
 ### Fixed: 固定のある世界で、前段の代入だけのセグメントで identity の環境変数を変えた後ろの CLI を固定で通していた

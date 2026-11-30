@@ -296,6 +296,34 @@ class TestUnregisteredButPinned(_Base):
         self.assertIn("CLOUDSDK_CORE_ACCOUNT", reason)
         self.assertIn("set --service gcloud", reason)
 
+    def test_pin_hint_names_the_context_options_that_break_a_pin(self):
+        """固定の案内に、固定と違う値を指す context option は固定とみなされないことを足した (v0.36.9)。
+
+        文面は静的で、判定は変えない。3 service を 1 コマンドに並べた最長の形でも、文面が
+        permissionDecisionReason として十分に小さい (実測の最長は約 3.8KB) ことを見る。値は出さない。
+        """
+        self._write_accounts({"github": "me"})
+        expected = {
+            "aws --profile prod s3 rm s3://b/k": ("--profile",),
+            "gcloud --account x@example.com run deploy": ("--account / --configuration / --project",),
+            "firebase --project prod-p deploy": ("--project / -P",),
+        }
+        for command, options in expected.items():
+            with self.subTest(command=command), mock.patch("subprocess.run", side_effect=FileNotFoundError):
+                result = dispatch(command, str(self.project_dir))
+                self.assertEqual(_decision(result), "deny")
+                reason = _reason(result)
+                for option in options:
+                    self.assertIn(f"コマンドの {option} が固定と違う値を指すと", reason)
+                self.assertIn("その option を外すか、固定と同じ値にしてください", reason)
+        longest = "aws --profile prod s3 rm s3://b/k; gcloud --account x@example.com run deploy; firebase --project prod-p deploy"
+        with mock.patch("subprocess.run", side_effect=FileNotFoundError):
+            reason = _reason(dispatch(longest, str(self.project_dir)))
+        self.assertEqual(reason.count("その option を外すか、固定と同じ値にしてください"), 3)
+        self.assertLess(len(reason.encode("utf-8")), 8192)
+        for value in ("prod-p", "x@example.com"):
+            self.assertNotIn(value, reason)
+
     def test_gh_has_no_pinning_and_still_requires_a_key(self):
         self._write_accounts({"aws": "123456789012"})
         result = dispatch("gh pr create", str(self.project_dir))
