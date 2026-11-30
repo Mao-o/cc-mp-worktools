@@ -221,7 +221,14 @@ def walk_files(
     results: List[str] = []
     root_str = str(root)
     for dirpath, dirnames, filenames in os.walk(root_str, followlinks=False):
-        if respect_subgit and dirpath != root_str and ".git" in dirnames:
+        # .git はディレクトリ (通常の clone) とファイル (worktree / submodule の
+        # 「gitdir: ...」) のどちらもありうる。ファイルは filenames 側に入る。
+        # _is_candidate_dir の (Path / ".git").exists() と同じ境界にそろえる。
+        if (
+            respect_subgit
+            and dirpath != root_str
+            and (".git" in dirnames or ".git" in filenames)
+        ):
             dirnames[:] = []
         else:
             dirnames[:] = [

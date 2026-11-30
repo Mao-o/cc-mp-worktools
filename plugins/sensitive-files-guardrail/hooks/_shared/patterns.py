@@ -101,6 +101,28 @@ class PatternsDecodeError(OSError):
     """
 
 
+class PatternsNotRegularFileError(OSError):
+    """patterns ファイルが通常のファイルでない (FIFO・デバイス・ディレクトリ、0.36.6)。
+
+    ``PatternsDecodeError`` と同じく ``OSError`` の subclass にして、既存の
+    「読めない patterns」の扱いに乗せる (既定 patterns.txt なら
+    ``patterns_unavailable``、repo 同梱 / user / 旧パスの tier なら
+    ``warn_callback`` + その tier を読まない)。``FileNotFoundError`` の subclass
+    にしないのは、user tier が「無い」扱いになって旧パスへの fallback に進まない
+    ようにするため (今までの「ある (exists) が読めない」と同じ扱いに揃える)。
+    """
+
+
+# patterns ファイルと git の pointer を開くときのフラグ (0.36.6 で
+# ``_read_patterns_text`` と ``_read_git_pointer_file`` (0.36.5) が共有する)。
+# ``O_NONBLOCK`` で FIFO の open が書き手を待たずに戻り、``O_BINARY`` で Windows
+# の C ランタイムに改行を変換させない (改行の読み替えは上に被せるテキストモードの
+# wrapper が ``Path.read_text`` / ``open()`` と同じく行う)。どちらも無い OS では 0。
+_NONBLOCKING_READ_FLAGS = (
+    os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
+)
+
+
 def _read_patterns_text(path: Path) -> str:
     """patterns ファイルを **strict な UTF-8** で読む (locale 非依存、0.34.1)。
 
@@ -110,11 +132,38 @@ def _read_patterns_text(path: Path) -> str:
     すり抜けて全 tool 呼出が内部エラーに落ちていた。decode 失敗は
     ``PatternsDecodeError`` (``OSError``) に変換する。先頭の BOM は許容する
     (Windows のメモ帳が付けうる。付いたままだと 1 行目の rule が一致しなくなる)。
+
+    **通常のファイルだけを読み、開くときにも読むときにも止まらない** (0.36.6)。
+    0.36.5 までは ``Path.read_text`` で開いていたので、4 つの tier (既定・
+    repo 同梱・user・旧パス) のどれかが書き手のいない FIFO だと open が書き手を
+    待って戻らず、hook が Claude Code の hook timeout で打ち切られていた
+    (打ち切られた hook の出力は捨てられ、ツール呼出は検証されずに通る)。
+    ``/dev/zero`` のようなデバイスは読み終わらない。そこで
+    ``_read_git_pointer_file`` (0.36.5) と同じく ``O_NONBLOCK`` で開き、
+    ``fstat`` で通常のファイルと確かめてから読む。通常のファイルでないもの
+    (FIFO・デバイス・ディレクトリ。``/dev/null`` を含む) は読まずに
+    ``PatternsNotRegularFileError`` (``OSError``) を投げる = patterns を読めない
+    扱い。symlink は開くときに辿るので、通常のファイルを指す symlink は今まで
+    どおり読み、FIFO やデバイスを指す symlink は読まない。確かめるのは開いた fd
+    なので、確かめた後に別のものへ差し替わっても読むのは確かめた実体。
+
+    通常のファイルの読みは ``Path.read_text(encoding="utf-8-sig")`` と同じ
+    (テキストモードの wrapper を fd に被せる: strict な decode、改行の読み替え、
+    上限なし)。close の OSError も ``Path.read_text`` と同じくそのまま投げる。
     """
+    fd = os.open(path, _NONBLOCKING_READ_FLAGS)
     try:
-        return path.read_text(encoding="utf-8-sig")
-    except UnicodeDecodeError as e:
-        raise PatternsDecodeError(f"not valid UTF-8: {e.reason}") from e
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise PatternsNotRegularFileError("not a regular file")
+        f = os.fdopen(fd, "r", encoding="utf-8-sig")
+    except BaseException:
+        os.close(fd)
+        raise
+    with f:
+        try:
+            return f.read()
+        except UnicodeDecodeError as e:
+            raise PatternsDecodeError(f"not valid UTF-8: {e.reason}") from e
 
 
 _PREFERRED_SUBPATH = Path(".claude") / "sensitive-files-guardrail" / "patterns.local.txt"
@@ -419,10 +468,7 @@ def _read_git_pointer_file(path: str) -> Optional[str]:
     そのまま投げる。
     """
     try:
-        fd = os.open(
-            path,
-            os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0),
-        )
+        fd = os.open(path, _NONBLOCKING_READ_FLAGS)
     except OSError:
         return None
     try:
@@ -959,7 +1005,10 @@ def load_patterns(
     Raises:
         FileNotFoundError: 既定 patterns.txt が存在しない
         OSError: 既定 patterns.txt の読み取りに失敗した (UTF-8 として読めない
-            ``PatternsDecodeError`` を含む)
+            ``PatternsDecodeError`` と、通常のファイルでない
+            ``PatternsNotRegularFileError`` (0.36.6) を含む)。repo 同梱 / user /
+            旧パスの tier が通常のファイルでないときは ``warn_callback`` に
+            型の名前を渡し、その tier を読まない (他の読めない形と同じ)
     """
     rules = _parse_patterns_text(_read_patterns_text(patterns_file))
     project_key = _project_section_keys(cwd)

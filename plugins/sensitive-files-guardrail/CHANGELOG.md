@@ -33,6 +33,52 @@ commit 52113a1 で完了)。
 - 上記完了後に `.claude-plugin/plugin.json` を 1.0.0 に bump し、本セクションを
   `## 1.0.0` として cut する
 
+## 0.36.6
+
+**patterns ファイルは通常のファイルだけを読む。4 つの tier のどれかが FIFO でも、hook が止まらずに判定を返す (patch bump)。**
+
+- patterns ファイル (既定の `patterns.txt`・repo 同梱の `<root>/.claude/sensitive-files-guardrail/patterns.txt`・
+  user の `~/.claude/sensitive-files-guardrail/patterns.local.txt`・rename 前の旧パス) を読む
+  `_shared/patterns.py` の `_read_patterns_text` は、0.36.5 まで `Path.read_text` で開いていたので、どれかが
+  書き手のいない FIFO だと open が書き手を待って戻らなかった。`load_patterns` は Read / Edit / Write / Grep /
+  Bash の全呼出と Stop で毎回呼ばれるので、全ツール呼出で hook が止まり、Claude Code の hook timeout で
+  打ち切られていた (打ち切られた hook の出力は捨てられ、ツール呼出は検証されずに通る)。`/dev/zero` の
+  ようなデバイスは読み終わらず、端末は入力を待っていた。0.36.5 で git の pointer の読みだけを直し、
+  patterns の読みは同じ型のまま残っていた
+- 0.36.5 の git の pointer の読みと同じく、`O_NONBLOCK` で開き (FIFO の open がすぐ戻る)、`fstat` で通常の
+  ファイルと確かめてから読む (開くときのフラグは 2 つの読みで共有する)。通常のファイルでないもの (FIFO・
+  デバイス・ディレクトリ。`/dev/null` を含む) は読まずに `PatternsNotRegularFileError` (`OSError`) = 読めない
+  patterns として扱う: 既定なら今までの読めないときと同じ `patterns_unavailable` (Read / Edit / Write / Grep
+  は `ask_or_deny`、Bash は deny、Stop は stderr の warning だけ)、他の tier なら `warn_callback` に型の名前を
+  渡してその tier を読まない。`FileNotFoundError` ではないので、user tier が FIFO でも旧パスへは fallback
+  しない (今までの「あるが読めない」user tier と同じ)。通常のファイルを指す symlink と hard link は今までどおり
+  読み、通常のファイルの読み (strict な UTF-8・先頭の BOM・改行の読み替え・上限なし) は変わらない
+- 0.36.5 と結果が変わる入力 (止まる形のほかに、下の「比較」で差が出たもの):
+  - 書き手のいる FIFO: 0.36.5 は書き手が閉じれば中身を読んでいた。0.36.6 は読まないので、そこに書いた rule
+    が効かなくなる。判定は両方向に変わる: 除外 (`!...`) が効かなくなる形は deny 側、追加の rule (include) が
+    効かなくなる形は旧 deny → 新 allow 側。どちらも書き手が読みのたびに書き直している間だけ起きる形で、
+    ファイルを置く運用では起きない
+  - `/dev/null` などのデバイス: 0.36.5 は空の patterns として読んでいた。既定の patterns なら 0.36.6 は
+    `patterns_unavailable` になり、Read などは `ask_or_deny`、Bash は全コマンド deny に変わる。他の tier なら
+    判定は同じで、読めない tier の warning が増える (旧パスなら移行の warning の代わりに出る)
+  - ディレクトリ: 0.36.5 も読めなかった。warning と `patterns_unavailable` に出る型の名前が
+    `IsADirectoryError` から `PatternsNotRegularFileError` に変わるだけ (Windows は開く時点の
+    `PermissionError` のまま)
+- 比較: 4 tier (既定・repo 同梱・user・旧パス) × 17 形 (通常のファイル・空・無い・行き先の無い symlink・
+  ディレクトリ・FIFO・FIFO を指す symlink・書き手のいる FIFO (include / 除外)・`/dev/null`・`/dev/zero`・端末・
+  UTF-8 でない・通常のファイルを指す symlink・hard link・BOM・CRLF) の 68 の世界で、`load_patterns` の結果と
+  hook の判定 (Read 2 件・Bash 3 件、既定以外の tier は Stop も) を 0.36.5 と比べた。0.36.5 で止まる・読み
+  続ける呼出 108 件は 0.36.6 で 0 件。判定の遷移は、旧 deny → 新 allow が 6 件 (すべて書き手のいる FIFO に
+  書いた include を読まなくなった形)、旧 allow → 新 deny / ask が 17 件 (既定が `/dev/null` か書き手のいる
+  FIFO で `patterns_unavailable` になった形と、書き手のいる FIFO に書いた除外を読まなくなった形)、旧 deny →
+  新 ask が 2 件 (既定が書き手のいる FIFO)。通常のファイル・空・無い・UTF-8 でない・symlink・hard link・BOM・
+  CRLF の形は、4 tier とも結果が変わらない
+- テスト: `tests/test_patterns_nonblocking.py` (redact、17 件) と `check-sensitive-files/tests/test_fifo_patterns.py`
+  (Stop、2 件) を足した。通常のファイルでないものを読む呼出は別プロセスで timeout を付けて流し、止まったら
+  FAIL にする (0.36.5 の読みに戻すと 4 tier の FIFO の形と、hook の起動の形が落ちる)。`Path.read_text` を
+  差し替えていた既存テスト 9 件 (失敗の注入 6 件と、cp1252 の locale の模擬 3 件) は、新しい読み (`os.open` /
+  `os.fdopen`) に注入するよう書き換え、注入が空振りしたら落ちる形にした。redact 1,236 → **1,253**、check 237 → **239**
+
 ## 0.36.5
 
 **linked worktree の `commondir` が FIFO でも、hook が止まらずに判定を返す (patch bump)。**

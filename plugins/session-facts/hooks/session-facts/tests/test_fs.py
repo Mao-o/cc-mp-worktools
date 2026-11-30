@@ -254,6 +254,47 @@ class WalkFilesTest(unittest.TestCase):
             )
             self.assertNotIn("vendor/sub_repo/src/inner.py", found)
 
+    def test_nested_git_file_stops_descent_like_a_git_dir(self):
+        # worktree / submodule の .git は「gitdir: ...」を書いたファイル。
+        # ディレクトリの .git と同じく、直下のファイルだけ拾って降りない。
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "top.py").write_text("1\n")
+            nested = root / "vendor" / "wt_repo"
+            nested.mkdir(parents=True)
+            (nested / ".git").write_text("gitdir: /elsewhere/.git/worktrees/x\n")
+            (nested / "README.md").write_text("worktree\n")
+            deeper = nested / "src"
+            deeper.mkdir()
+            (deeper / "inner.py").write_text("2\n")
+            found = walk_files(root, skip_dirs=())
+            self.assertEqual(
+                set(found), {"top.py", "vendor/wt_repo/README.md"}
+            )
+            self.assertNotIn("vendor/wt_repo/src/inner.py", found)
+
+    def test_respect_subgit_false_walks_past_a_nested_git_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            nested = root / "vendor" / "wt_repo"
+            nested.mkdir(parents=True)
+            (nested / ".git").write_text("gitdir: /elsewhere/.git/worktrees/x\n")
+            deeper = nested / "src"
+            deeper.mkdir()
+            (deeper / "inner.py").write_text("2\n")
+            found = walk_files(root, skip_dirs=(), respect_subgit=False)
+            self.assertEqual(found, ["vendor/wt_repo/src/inner.py"])
+
+    def test_root_level_git_file_does_not_stop_the_walk(self):
+        # ルート自身の .git がファイル (worktree を root に解析) でも、
+        # ルートは境界として扱わず配下を走査する。
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".git").write_text("gitdir: /elsewhere\n")
+            (root / "src").mkdir()
+            (root / "src" / "a.py").write_text("1\n")
+            self.assertEqual(walk_files(root, skip_dirs=()), ["src/a.py"])
+
     def test_respect_subgit_false_walks_past_the_nested_git_boundary(self):
         # With respect_subgit=False, a nested ".git" is filtered out only
         # by the ordinary dot-prefix rule (like any other dotdir) -- the

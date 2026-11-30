@@ -163,19 +163,29 @@ class TestMainBlockReason(BaseMainTest):
         self.assertEqual(out, "")
 
 
+def _failing_patterns_open(exc: OSError):
+    """``patterns.txt`` という名前のファイルを開く ``os.open`` だけを ``exc`` で失敗させる。
+
+    patterns は 0.36.6 から ``os.open`` で開いて通常のファイルと確かめてから読む (FIFO で止まらない
+    ため。``_shared.patterns._read_patterns_text``)。それまでは ``Path.read_text`` を差し替えていた。
+    他のファイル (git が使う ``/dev/null`` など) の ``os.open`` はそのまま通す。
+    """
+    real_open = os.open
+
+    def fake_open(path, flags, *args, **kwargs):
+        if os.path.basename(os.fspath(path)) == "patterns.txt":
+            raise exc
+        return real_open(path, flags, *args, **kwargs)
+
+    return mock.patch.object(os, "open", fake_open)
+
+
 class TestMainFailOpen(BaseMainTest):
     """patterns.txt 読込失敗時は fail-open (exit 0 + 空出力 + stderr warning)。"""
 
     def test_permission_error_on_patterns_file(self):
         (self.repo / ".env").write_text("KEY=v\n")
-        original_read_text = Path.read_text
-
-        def fake_read_text(self_path: Path, *args, **kwargs):
-            if self_path.name == "patterns.txt":
-                raise PermissionError("mock permission denied")
-            return original_read_text(self_path, *args, **kwargs)
-
-        with mock.patch.object(Path, "read_text", fake_read_text):
+        with _failing_patterns_open(PermissionError("mock permission denied")):
             rc, out, err = _run_main({"cwd": str(self.repo)})
         self.assertEqual(rc, 0)
         self.assertEqual(out, "")
@@ -184,14 +194,7 @@ class TestMainFailOpen(BaseMainTest):
 
     def test_oserror_on_patterns_file(self):
         (self.repo / ".env").write_text("KEY=v\n")
-        original_read_text = Path.read_text
-
-        def fake_read_text(self_path: Path, *args, **kwargs):
-            if self_path.name == "patterns.txt":
-                raise OSError("mock IO error")
-            return original_read_text(self_path, *args, **kwargs)
-
-        with mock.patch.object(Path, "read_text", fake_read_text):
+        with _failing_patterns_open(OSError("mock IO error")):
             rc, out, err = _run_main({"cwd": str(self.repo)})
         self.assertEqual(rc, 0)
         self.assertEqual(out, "")
@@ -199,14 +202,7 @@ class TestMainFailOpen(BaseMainTest):
 
     def test_file_not_found_on_patterns(self):
         (self.repo / ".env").write_text("KEY=v\n")
-        original_read_text = Path.read_text
-
-        def fake_read_text(self_path: Path, *args, **kwargs):
-            if self_path.name == "patterns.txt":
-                raise FileNotFoundError("mock not found")
-            return original_read_text(self_path, *args, **kwargs)
-
-        with mock.patch.object(Path, "read_text", fake_read_text):
+        with _failing_patterns_open(FileNotFoundError("mock not found")):
             rc, out, err = _run_main({"cwd": str(self.repo)})
         self.assertEqual(rc, 0)
         self.assertEqual(out, "")

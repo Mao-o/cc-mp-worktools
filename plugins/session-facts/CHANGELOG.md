@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.12.5
+
+**修正 (patch bump)。** 非 git ディレクトリの走査 (`walk_files`) が、`.git` がファイルの子ディレクトリ (git worktree / submodule) の中まで降りていたのを直した。
+
+- 入れ子リポの境界判定が `.git` の存在をディレクトリ (`dirnames`) でしか見ておらず、worktree / submodule の `.git` (「gitdir: ...」を書いたファイル) は判定をすり抜けていた。通常の clone は直下のファイルだけで止まるのに、worktree だけが中まで展開され、Structure / Service Entry Points / workspaces がその 1 つに偏っていた
+- `filenames` 側の `.git` も境界として扱い、marker gate 側 (`_is_candidate_dir`) の判定と揃えた
+- 回帰テストを 3 件追加した (`.git` ファイルの子で降りない / `respect_subgit=False` では降りる / ルート自身が `.git` ファイルでも走査を止めない)
+
 ## 0.12.4
 
 **テスト整理 (挙動の変更なし、patch bump)。** 製品コード・`hooks.json`・README の挙動は変わらない。

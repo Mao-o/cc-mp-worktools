@@ -613,7 +613,7 @@ class RobotsOnceWithWorkersTest(unittest.TestCase):
         def on_fetch(url):
             if url == robots:
                 with contextlib.suppress(threading.BrokenBarrierError):
-                    meet.wait(timeout=0.5)
+                    meet.wait(timeout=0.1)
 
         served = {INDEX: "".join(f"- [Page {i}]({u}): widgets\n" for i, u in enumerate(pages)),
                   ROBOTS: "User-agent: *\nAllow: /\n", robots: "User-agent: *\nAllow: /\n",
@@ -691,7 +691,7 @@ class RedirectTest(unittest.TestCase):
     def setUp(self):
         _Server.seen = []
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Server)
-        thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        thread = threading.Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
         thread.start()
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
@@ -715,7 +715,7 @@ class RedirectTest(unittest.TestCase):
 
     def test_a_redirect_to_a_host_whose_robots_cannot_be_read_says_so(self):
         broken = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _BrokenRobots)
-        threading.Thread(target=broken.serve_forever, daemon=True).start()
+        threading.Thread(target=broken.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True).start()
         self.addCleanup(broken.server_close)
         self.addCleanup(broken.shutdown)
         _BrokenRobots.seen = []

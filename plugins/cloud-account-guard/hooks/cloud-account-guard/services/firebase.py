@@ -650,6 +650,8 @@ PIN_HINT = (
     "(/cloud-account-guard:project-accounts)。"
     "--config / -c 付きのコマンドは、そのファイルのあるディレクトリが project root です "
     "(同じ --config を付けて firebase --config <file> use <alias> を実行すると固定できます)。"
+    "固定済みでも、コマンドの --project / -P が固定と違う値を指すと固定とみなされません。"
+    "その option を外すか、固定と同じ値にしてください。"
 )
 
 # 固定がディレクトリ (project root) ごとに決まる (v0.29.3)。dispatcher は target が走りうる全部の
