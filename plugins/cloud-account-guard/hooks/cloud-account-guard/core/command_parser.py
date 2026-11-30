@@ -1135,6 +1135,51 @@ def _assignment_value_end(cmd: str, start: int) -> int:
     return n
 
 
+def _double_quote_end(text: str, i: int) -> int:
+    """`text[i]` の `"` の閉じの直後。閉じなければ末尾 (v0.36.7。v0.36.9 で `core/workdir.py` から移した)。
+
+    中の `$(...)` / `${...}` / backtick は `_skip_opaque` で 1 つの塊として飛ばす (シェルは置換の中を新しい引用の
+    文脈として読むので、`"$(printf "%s %s" "$A")"` は 1 語)。`_skip_opaque` の `"` は中の次の `"` で閉じるので、
+    それで語を分けると置換の中の引用符の中の空白で語を切り、`%s" "$A")"` を名前を読めない語と読む。
+    `$$` は PID で、後ろの `(` / `{` を置換の始まりと読まない (`_skip_opaque` と同じ。`"$$(" a ")"` を zsh -f は
+    ここで語に分け、bash 3.2 は 1 語に読む。語を多く分ける側 = 名前を読めない語を見落とさない側に倒す)。
+    """
+    j, n = i + 1, len(text)
+    while j < n:
+        ch = text[j]
+        if ch == "\\" or (ch == "$" and text[j + 1:j + 2] == "$"):
+            j += 2
+            continue
+        if ch == '"':
+            return j + 1
+        if ch == "`" or (ch == "$" and text[j + 1:j + 2] in ("(", "{")):
+            end = _skip_opaque(text, j)
+            if end is not None and end > j:
+                j = end
+                continue
+        j += 1
+    return n
+
+
+def _shell_word_end(text: str) -> int:
+    """`text` の頭のシェルの語 (引用符を外す前) の終わりの index (v0.36.9)。
+
+    引用符・置換 (`_skip_opaque`。二重引用符は中の置換の引用符を数える `_double_quote_end`) の外の空白かタブで終える
+    (`core/workdir.py` の `_shell_words` と同じ読み。セグメントの中に引用符・置換の外の改行は無い)。
+    """
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        if ch in " \t":
+            return i
+        if ch == '"':
+            i = _double_quote_end(text, i)
+            continue
+        end = _skip_opaque(text, i)
+        i = end if end is not None and end > i else i + 1
+    return n
+
+
 def _unquote_env_value(raw: str) -> str | None:
     """env 代入値の shell quote を除去する。
 
@@ -1616,6 +1661,64 @@ def _parse_leading_env(
 def strip_leading_env(cmd: str) -> str:
     """先頭の `KEY=VALUE` 形式の環境変数割当を順次剥がす (収集 env は捨てる)。"""
     return _parse_leading_env(cmd)[0]
+
+
+# どの環境変数を変えたか決められない印 (`core/workdir.py` の `ANY_ENV` はこの値)。`unread_env_candidates` の結果では、
+# option の無い `env` の引数に名前=値と読めない語がある候補に付く (v0.36.9。`_skip_unreadable_env_operands`)。
+UNKNOWN_ENV = "*"
+# option の無い `env` の引数で、名前=値と読めない語を作る文字 (v0.36.9)。代入として剥がせない語 (`_parse_leading_env`
+# が読まない語) にあれば、env が受け取る語はシェルの展開の結果で決まる (`$(cat .env | xargs)` / `` `cat .env` `` /
+# `$V` / `"$V"` / `${N}=x` / `"AWS_PROFILE=$P"`)。env は受け取った語のうち `名前=値` の形を代入に読み、最初のそうでない
+# 語をコマンドとして起動するので、後ろの CLI は展開した値で走る (bash 3.2 / zsh -f で、偽の aws が `.env` の値を
+# 受け取ることを実測)。単引用符の中の `$` も数える (多めに数える側)。glob と brace 展開 (`*` `?` `[` `{`) と、
+# 展開の無い引用符付きの代入 (`'AWS_PROFILE=prod'`) は数えない (README の守らない範囲)。
+_ENV_UNREADABLE_CHARS = "$`"
+# `_normalize_segment_chdir` の 1 回の呼び出しで、上の語を飛ばしたか (`_segment_candidates_once` が呼び出しの前に
+# 下ろして、後で読む)。
+_ENV_OPERANDS_SKIPPED = False
+# 上の語を飛ばす読みか。`_segment_candidates` が、飛ばした結果に CLI でない候補が出たセグメントを読み直す間だけ False。
+_ENV_OPERAND_SKIP = True
+
+
+def _unreadable_env_operand_rest(cmd: str) -> str | None:
+    """`cmd` の頭の語が env の名前=値と読めない引数 (`_ENV_UNREADABLE_CHARS`) なら、その後ろ (無ければ空文字)。"""
+    end = _shell_word_end(cmd)
+    if not any(c in cmd[:end] for c in _ENV_UNREADABLE_CHARS):
+        return None
+    return cmd[end:].lstrip()
+
+
+def _skip_unreadable_env_operands(
+    cmd: str, env: dict[str, str], home: str | None, unread: set[str], launch_env
+) -> tuple[str, dict[str, str]]:
+    """option の無い `env` の引数 (`cmd`。前の代入は `_parse_leading_env` が剥がした後) の、名前=値と読めない語を
+    飛ばした (残りコマンド, 収集 env) を返す (v0.36.9)。
+
+    `env $(cat .env | xargs) aws s3 rm ...` は、0.36.8 までは `$(cat .env | xargs) aws ...` が候補になり、どの CLI にも
+    一致しなかった (検証されず、期待値の照合も固定の判定も無かった)。実際の aws は `.env` の値で走る。読めない語と、
+    その間の代入 (`env $(cat .env) FOO=1 aws ...`。`_parse_leading_env` で集める) を飛ばし、`unread` に
+    `UNKNOWN_ENV` を足す (どの環境変数を変えたか決められない。固定の判定 (`core/dispatcher.py` の `_pinned`) は、
+    どの service も固定とみなさない。期待値を登録した service は、hook の env と読めた代入で照合する。値を読めない
+    前置きの代入 (`AWS_PROFILE=$(cmd) aws ...`) と同じ)。飛ばした結果が gh 以外の CLI の呼び出しでない形
+    (`env $(cat .env) cd sub` / `env $(x) node a.js` / 後ろにコマンドの語が無い `env $(cat .env)` /
+    `env $(cat .env) FOO=1` / gh の `env $(cat .env) gh pr create`) は、`_segment_candidates` が `_ENV_OPERANDS_SKIPPED`
+    を見て飛ばさずに読み直す (`_note_skipped_env_operands`。外部プログラムとして走る `cd` を移動と読む候補などを
+    増やさない。gh は展開の結果が token / host の env を決めうるので照合しない)。
+    """
+    global _ENV_OPERANDS_SKIPPED
+    if not _ENV_OPERAND_SKIP:
+        return cmd, env
+    rest = _unreadable_env_operand_rest(cmd)
+    if rest is None:
+        return cmd, env
+    merged = dict(env)
+    while rest is not None:
+        cmd, more = _parse_leading_env(rest, home, unread, launch_env)
+        merged.update(more)
+        rest = _unreadable_env_operand_rest(cmd)
+    unread.add(UNKNOWN_ENV)
+    _ENV_OPERANDS_SKIPPED = True
+    return cmd, merged
 
 
 def _tokens(cmd: str) -> list[str]:
@@ -2447,6 +2550,12 @@ def _normalize_segment_chdir(
     heredoc = cmd != raw
     # 次の語を `time` の予約語として読める位置か (代入・wrapper・パスの正規化をまだ挟んでいない。docstring)
     reserved_position = True
+    # 最後に剥がした wrapper が option の無い `env` か (v0.36.9)。後ろのラウンドの頭の語は、コマンドの語に届くまで env の
+    # 引数 (間のリダイレクト (`env FOO=1 2>/dev/null $(cat .env) aws ...`) は次のラウンドの `_strip_leading_syntax` が
+    # 剥がす)。コマンドの語に届いた後のラウンドで頭の語を読み直しても、`$` も backtick も無い語なら何もしない。
+    # 頭のコマンドの語に `$` か backtick があれば (`env FOO=1 $CMD aws ...`)、どのコマンドが走るか決められない語として
+    # 飛ばす (後ろが CLI の呼び出しでなければ `_segment_candidates` が読み直す)
+    env_operands = False
     for _ in range(max_iter):
         before = cmd
         # 構文プレフィックス → 先頭 env → コマンド名のパス正規化 の順。
@@ -2456,9 +2565,11 @@ def _normalize_segment_chdir(
         cmd = _strip_leading_syntax(cmd)
         round_unread: set[str] = set()
         assigned = cmd
-        cmd, env = _parse_leading_env(
-            cmd, home, round_unread, None if scrubbed_shell else _SELF_REFERENCE_ENV
-        )
+        launch_env = None if scrubbed_shell else _SELF_REFERENCE_ENV
+        cmd, env = _parse_leading_env(cmd, home, round_unread, launch_env)
+        if env_operands:
+            # env の引数の名前=値と読めない語 (`env $(cat .env | xargs) aws ...`) を飛ばす
+            cmd, env = _skip_unreadable_env_operands(cmd, env, home, round_unread, launch_env)
         if cmd != assigned:
             reserved_position = False  # `X=1 time ...` の time は外部の time
         collected.update(env)  # 内側 (後段) が外側を上書きする
@@ -2503,6 +2614,8 @@ def _normalize_segment_chdir(
             if not (reserved_position and toks[:1] == ["time"] and not optioned):
                 home = None
             reserved_position = False
+            # 剥がした `env` は option の無い形だけ (`_strip_one_wrapper_kind`)。後ろの語は env の引数
+            env_operands = toks[:1] == ["env"]
             continue
         # wrapper は剥がれなかったが構文 / env / パスの正規化が進んだなら、
         # その結果に対してもう一度 wrapper 判定をやり直す。
@@ -2732,12 +2845,59 @@ def _segment_candidates(
     seg: str, sep: str, home: str | None
 ) -> list[tuple[str, dict[str, str], str, bool, bool, bool, frozenset[str]]]:
     """1 つのセグメントの候補 (候補, env, 区切り, chdir, external, reread, 値を読めなかった代入のキー)
-    の列 (`extract_candidates_with_separators` の 1 セグメント分。最後の 4 つは `_note_chdir` に渡す)。"""
+    の列 (`extract_candidates_with_separators` の 1 セグメント分。最後の 4 つは `_note_chdir` に渡す)。
+
+    env の引数の名前=値と読めない語を飛ばした (`_skip_unreadable_env_operands`) 読みで、その env が起動する段の
+    候補が gh 以外の CLI の呼び出しでなければ (`_note_skipped_env_operands`。`env $(cat .env) cd sub` /
+    `env $(x) node a.js` / `env $(cat .env)` / `env $(cat .env) gh pr create` / シェル経由 wrapper の中の `cd ..`)、
+    セグメントを飛ばさずに読み直す (v0.36.9。0.36.8 と同じ候補。env が起動する外部プログラムの `cd` や `export` を、
+    作業ディレクトリや環境変数を変える段と読む候補を増やさない)。見るのは飛ばした env が起動する段だけで、heredoc の
+    行の別の段 (`cat <<EOF && env $(x) aws ...` の `cat`) は見ない。
+    """
+    global _ENV_OPERAND_SKIP, _GH_UNREAD_SEEN, _LEGACY_VALUE_SEEN, _ASSIGNMENT_TAIL_SEEN
+    # 読み直す前に戻す印 (飛ばした読みが、飛ばした語の後ろの代入を読んで立てた印。gh の候補を 0.29.9 の読みに回す印と、
+    # 0.29.9 / 0.36.7 の読みを足す印。戻さないと、0.36.8 が足さなかった読みを足す)
+    flags = (_GH_UNREAD_SEEN, _LEGACY_VALUE_SEEN, _ASSIGNMENT_TAIL_SEEN)
+    found, unsure = _segment_candidates_once(seg, sep, home)
+    if unsure:
+        _GH_UNREAD_SEEN, _LEGACY_VALUE_SEEN, _ASSIGNMENT_TAIL_SEEN = flags
+        skip = _ENV_OPERAND_SKIP
+        _ENV_OPERAND_SKIP = False
+        try:
+            found, _unsure = _segment_candidates_once(seg, sep, home)
+        finally:
+            _ENV_OPERAND_SKIP = skip
+    return found
+
+
+# env の引数の名前=値と読めない語を飛ばした読みを使う CLI の名前 (v0.36.9)。gh は含めない: 展開の結果は gh の
+# token / host の env (`_GH_IDENTITY_ENV`) も代入しうるので、値を読めない token の代入 (`GH_TOKEN=$(cmd) gh ...`) と
+# 同じく照合しない (自動切替もしない。0.36.8 と同じ候補)。0.29.9 の読みで分解し直す経路 (`_GH_UNREAD_SEEN`) は
+# セグメントの全段を読み直し、同じセグメントの別の段の値を読めない代入 (`X=$(date) aws ...`) で剥がすのをやめる
+# ので使わない。
+_ENV_SKIP_CLI_NAMES = _BIN_RUNNER_NAMES - {"gh"}
+
+
+def _note_skipped_env_operands(candidate: str) -> bool:
+    """env の引数の名前=値と読めない語を飛ばした段の候補 `candidate` が、飛ばした読みを使う CLI の名前
+    (`_ENV_SKIP_CLI_NAMES`) で始まらない (空の候補を含む) か (v0.36.9。`_segment_candidates` が飛ばさずに読み直す)。"""
+    head = candidate.split(None, 1)[:1]
+    return not head or head[0] not in _ENV_SKIP_CLI_NAMES
+
+
+def _segment_candidates_once(
+    seg: str, sep: str, home: str | None
+) -> tuple[list[tuple[str, dict[str, str], str, bool, bool, bool, frozenset[str]]], bool]:
+    """`_segment_candidates` の 1 回分の読み。(候補の列, env の引数を飛ばした段に CLI の呼び出しでない候補が
+    あるか (空になった段を含む)) を返す。"""
+    global _ENV_OPERANDS_SKIPPED
+    _ENV_OPERANDS_SKIPPED = False
     (
         normalized, env, chdir, external, reread, unread, heredoc, scrubbed_shell
     ) = _normalize_segment_chdir(seg, home=home)
+    skipped = _ENV_OPERANDS_SKIPPED
     if not normalized:
-        return []
+        return [], skipped
     # シェル経由 wrapper のクォートを剥がすと、中身が複合コマンドのことがある
     # (`watch 'gh pr create && aws s3 rm x'`)。剥がした結果をもう一度分割して
     # 各段を候補にする。分割が要らない通常のセグメントはここを素通りする。
@@ -2775,25 +2935,31 @@ def _segment_candidates(
         no_word_here = normalized.startswith((";", "&&", "||"))
         no_word_sub = not no_word_here and normalized[:1] in "|&"
         first_only = line_stages and not no_word_here
+        unsure = False
         for k, (part, inner_sep) in enumerate(parts):
             # heredoc の本文を落とした行の、引用符の外の区切りの後ろの段 (先頭の段の外。heredoc の無い行と、
             # 外の区切りの無い行は head_parts が段の数になるので当たらない)
             outer = k >= head_parts
+            # 外側の前置きの代入 (と、外側で飛ばした env の引数) が効く段か (下のコメント)
+            inherits = not first_only or (k < head_parts and not no_word_sub)
             # env を scrub した sudo の後ろのシェル経由 wrapper の中身の段は、そのシェルが代入を展開する
             # (v0.36.5。`_normalize_segment_chdir` の 8 つ目)。外の段は Bash のシェルが展開する
+            _ENV_OPERANDS_SKIPPED = False
             (
                 inner, inner_env, inner_chdir, inner_external, inner_reread, inner_unread, _heredoc,
                 _scrubbed,
             ) = _normalize_segment_chdir(
                 part, home=home if outer else part_home, launch_shell=outer or not scrubbed_shell
             )
+            # 外側で飛ばした env が起動する段 (外側の代入を継ぐ段) と、段の中で飛ばした段 (v0.36.9。docstring)
+            if (skipped and inherits) or _ENV_OPERANDS_SKIPPED:
+                unsure |= _note_skipped_env_operands(inner)
             if inner:
                 # 分割し直した段の語を Bash のシェルが読むかは、段を取り出した経路で決まる。シェル経由
                 # wrapper の中身 (外側の `reread`) と、段自身がシェル経由 wrapper の形 (`inner_reread`) は
                 # Bash のシェルの語と扱わない (`shell_string_candidates`)。heredoc の本文を落とした
                 # 宣言行と、前置きの代入を剥がした残りは、Bash のシェルが読む語 (`cat <<EOF && kubectl --kubeconfig ~/a ...` の `~` は展開される)。
                 # 先頭の段がシェル経由 wrapper の行でも、`outer` の段は Bash のシェルが読む語
-                inherits = not first_only or (k < head_parts and not no_word_sub)
                 outer_env = env if inherits else {}
                 outer_unread = unread if inherits else frozenset()
                 found.append((
@@ -2805,8 +2971,8 @@ def _segment_candidates(
                     (reread and not outer) or inner_reread,
                     frozenset(outer_unread.difference(inner_env)) | inner_unread,
                 ))
-        return found
-    return [(normalized, env, sep, chdir, external, reread, unread)]
+        return found, unsure
+    return [(normalized, env, sep, chdir, external, reread, unread)], skipped and _note_skipped_env_operands(normalized)
 
 
 # `unread_env_candidates` が分解の間だけ立てる記録先 (候補の文字列 → キーの集合)。None なら記録しない。

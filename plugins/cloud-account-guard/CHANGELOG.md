@@ -1,5 +1,60 @@
 # Changelog
 
+## 0.36.9
+
+### Fixed: option の無い `env` の引数に値を読めない語を置いた CLI (`env $(cat .env | xargs) aws ...`) を、照合も固定の判定もせずに通していた
+
+- `env $(cat .env | xargs) aws s3 rm s3://b/k` のように、option の無い `env` の引数に名前=値と読めない語 (コマンド置換・
+  backtick・`$V` など) を置くと、候補の分解が `$(cat .env | xargs) aws ...` をそのまま候補にし、どの CLI にも一致
+  しなかった。期待値を登録した service でも照合されず (verify を呼ばずに allow)、ディレクトリ単位の固定の世界でも固定の
+  判定が無いまま通っていた。実際の env は展開した語のうち `名前=値` の形を代入として読み、後ろの CLI は `.env` の値で
+  走る (bash 3.2 / zsh -f で、偽の aws / gcloud / firebase / kubectl が `.env` の値を受け取ることを実測)。`.env` を
+  読み込んで CLI を起動する、よく書く形。0.36.7 より前から同じ
+- 0.36.9 は、option の無い `env` を剥がした後の引数のうち、代入として読めない語で `$` か backtick を含むもの
+  (`$(...)` / `` `...` `` / `$V` / `"$V"` / `${N}=x` / `"AWS_PROFILE=$P"` / `$((1))`。単引用符の中の `$` も多めに数える)
+  と、その間の代入・リダイレクトを飛ばして後ろの CLI を候補にし、「どの環境変数を変えたか決められない」印を付ける:
+  - 期待値を登録した service は、hook の env と読めた代入 (`env $(cat .env) AWS_PROFILE=prod aws ...` の `prod`) で
+    照合する。値を読めない前置きの代入 (`AWS_PROFILE=$(cmd) aws ...`) と同じ扱いで、展開した値は照合に入らない
+    (README の守らない範囲。「解析で決められない形は deny しない」の原則に合わせ、決められないことだけを理由には止めない)
+  - ディレクトリ単位の固定 (aws / gcloud の環境変数・firebase の `firebase use` の記録) は、どの service も固定と
+    みなさない (未登録の deny。リモート read は警告)。前段の名前を読めない `export` / `unset` (v0.36.7 / v0.36.8) と同じ
+  - env を scrub する `sudo` を後ろに置いた形 (`env $(cat .env) sudo aws ...`) は印を付けない (`sudo aws ...` と同じ判定)
+  - 飛ばした後ろが CLI でない形 (`env $(cat .env) node app.js` / `env $(cat .env) cd sub` / `env $(cat .env)`) と gh
+    (`env $(cat .env) gh pr create`。展開した値が token / host の env を決めうるので、`GH_TOKEN=$(cmd) gh ...` と同じく
+    照合も自動切替もしない) は 0.36.8 と同じ候補のまま。シェル経由の wrapper の中身にそういう段が並ぶ形
+    (`env $(cat .env) watch 'aws ... && echo done'`) も 0.36.8 と同じ (README の守らない範囲に追記)。heredoc の行の
+    別の段 (`cat <<EOF && env $(cat .env) aws ...` の `cat`) は CLI でなくてもよい
+- 名前を読める形 (`env FOO=bar aws ...` / `env aws ...` / `env X=$(cat f) aws ...`) と option 付きの env
+  (`env -u X aws ...` / `env -i aws ...`) の判定は変えていない
+- 読めない語の後ろの、検証の対象外の CLI (wrangler / cf) にも知らせが出る
+
+### 比較
+
+- 旧新比較 (dispatch を 5 つの世界 (全 service を登録・環境変数の固定・sub だけの `firebase use` の記録・起動 repo の
+  外・自動切替) で流す。CLI は起動しない): env の読めない引数 12 種 × CLI 9 種 × 前置き 12 種 × env の後ろの wrapper・
+  代入・リダイレクト・置換 11 種と、heredoc・パイプ・シェル経由の wrapper・`-k .`・`git add . &&`・`${HOME}` に置いた形、
+  飛ばした後ろが CLI でない 11 種、変えない側 (名前を読める env と option 付きの env 24 種 × CLI 9 種 × 前置き 6 種)、
+  env の引数でない位置の置換と wrapper の語彙 (`sudo -u` / `sudo --` / `time -p` / `nice -n` / `timeout` / `xargs` /
+  `/usr/bin/env` / `\env` など) の計 20,079 形
+- deny → 非deny は全世界で 0 形、自動切替の回数の違いも 0 形、gh だけの入力の判定の違いも 0 形
+- 判定が締まった入力は 12,367 形 (allow → deny が全 service を登録 7,012 / 環境変数の固定 6,796 / sub だけの記録 7,000 /
+  起動 repo の外 6,796 / 自動切替 7,012 形、allow → 警告・知らせが 5,259 / 5,043 / 5,259 / 5,043 / 5,259 形)。全部、
+  option の無い env の引数に読めない語がある形で、11,359 形は印の付いた候補、1,008 形は後ろに `sudo` がある形 (全世界で、
+  `env <語>` を除いた `sudo <CLI>` の旧の判定と同じ)
+- 締まった形のうち 2,856 形 (gh・npx などの wrapper・`sudo`・heredoc・別の repo への `cd` を除いた形) を bash 3.2 と
+  zsh -f で走らせた (起動時の env は AWS_PROFILE=dev / CLOUDSDK_CORE_ACCOUNT=a@example.com、`.env` は別の値):
+  - CLI が展開した値で走る 1,904 形 (両方のシェル)
+  - どちらのシェルでも CLI が走らない (締めすぎ) 952 形: 展開した語が名前=値でない `"$(printf "%s %s" a b)"` と
+    `'x$y'` (env は展開した語をコマンドとして起動して失敗する)
+- 候補の分解の乱択 fuzz (平ら 2 万形 + 文法型 3 万形 × 2。CLI の前に env の引数 (読めない語・代入・リダイレクト・
+  wrapper・`cd` / gh / `sudo`) を置く原子を足した) で、実シェル (bash 3.2 / zsh -f) で走る CLI が旧の候補にあり新の候補に
+  無い入力は 0 形 (旧の候補から消えた CLI は、走らないものを含めて 0 個)。新たに候補になって実際に走る CLI は 355 /
+  2,785 / 2,878 個。新たに候補になって走らない CLI (照合しすぎる側) は 1,668 / 5,060 / 5,103 個。文法型で新たな候補の
+  ある行を 300 行抜き取ると、新たな候補が走らない行は 193 行で、181 行は構文の誤りでどの CLI も走らない行、12 行は
+  展開した語が名前=値でない形 (`env "$x" aws ...` の空の語・`$((1+2))`)・実行されない `||` の後ろ・比較の偽の sudo の後ろ
+- 0.36.8 の読みが候補にしていた形は変えていない: 飛ばした後ろが CLI でない形は飛ばさずに読み直し、別の読み (0.29.9 /
+  0.36.7 の読み) を足す印も読み直す前に戻す
+
 ## 0.36.8
 
 ### Fixed: 固定のある世界で、前段の代入だけのセグメントで identity の環境変数を変えた後ろの CLI を固定で通していた
