@@ -173,6 +173,15 @@ class TestNonRegularStateIsNoRecord(_Base):
         [got] = self.probe(["regular"], [{"op": "load", "home": str(home), "sid": _SID}])
         self.assertEqual(got, {"acked": [_DIGEST], "warned": []})
 
+    def test_link_to_a_regular_state_is_read(self):
+        """対照: 通常のファイルを指す symlink の state は読む (CHANGELOG の「今までどおり使う」)。"""
+        home = self.home("load-symlink-regular")
+        real = self.tmp / "real-state"
+        real.write_text(f"{_DIGEST}\n", encoding="utf-8")
+        os.symlink(real, self.state_dir(home) / _SID)
+        [got] = self.probe(["symlink-to-regular"], [{"op": "load", "home": str(home), "sid": _SID}])
+        self.assertEqual(got, {"acked": [_DIGEST], "warned": []})
+
     def test_gc_shape_check_does_not_read_non_regular_files(self):
         """GC の「自分が書いた形か」の読みも止まらず、通常のファイルでないものは形でない (消さない) 扱い。
 

@@ -59,11 +59,20 @@ commit 52113a1 で完了)。
     を出す。一時ファイルは保存しない (次回も block する側) で、`save:<型の名前>` を出す
   - 通常のファイルを指す symlink と hard link は今までどおり使う。通常のファイルの読み書き (追記・置き換え・
     UTF-8・改行の読み替え・作るときの permission) は変わらない
-- 0.36.6 と結果が変わる入力 (止まる形のほかに、下の「比較」で差が出たもの)。判定 (deny / allow / block) が
-  変わる形は無い:
+- 0.36.6 と結果が変わる入力 (止まる形のほかに、下の「比較」で差が出たもの)。hook が返す判定 (deny / allow /
+  block) が変わる形は無い。ただし `SFG_LOG_PATH=/dev/stdout` では、0.36.6 の出力が JSON として読めなかった
+  ので、Claude Code に届く結果が変わる (下の 2 つ目):
   - 読み手のいる FIFO・端末のログ: 0.36.6 はそこへ行を書いていた。0.36.7 は書かない
+  - `SFG_LOG_PATH` が hook 自身の標準エラー・標準出力 (`/dev/stderr`・`/dev/stdout`。Claude Code の下では pipe):
+    0.36.6 はそこへログの行を書いていた。0.36.7 は書かない (ログは残らない)。`/dev/stdout` では 0.36.6 の
+    判定の JSON の前にログの行が混ざり、hook の出力が JSON として読めなかった (Read `.env`・Bash `cat .env` の
+    どちらでも測った)。0.36.7 は判定の JSON だけを返す。標準エラーを通常のファイルへリダイレクトしている
+    ときは `/dev/stderr` も今までどおり書く
   - `/dev/null` を指す lock: 0.36.6 は lock を取れてローテーションしていた。0.36.7 はローテーションを譲る
     (ログは伸び続ける)
+  - 読み手のいる FIFO の lock (Linux。未実測): lock の比較は macOS で測った。macOS は FIFO の fd に flock
+    できないので、0.36.6 でもローテーションを譲っていて差が出なかった。Linux の flock はファイルの種類を
+    問わないので、0.36.6 ではここでローテーションしていた形が、0.36.7 では譲る側に変わる見込み
   - `/dev/null` を指す state: 0.36.6 は空の state として黙って読んでいた。0.36.7 は
     `load:NotRegularFileError` を出す (どちらも記録が無い扱いで block する)
   - ディレクトリの state: warning の型の名前が `IsADirectoryError` から `NotRegularFileError` に変わるだけ
@@ -80,11 +89,11 @@ commit 52113a1 で完了)。
   旧 allow → 新 deny は 0 件)。通常のファイルの形 (無い・大きい・通常のファイルを指す symlink・hard link・
   行き先の無い symlink・UTF-8 でない state・前回の残りの一時ファイル) は、判定も副作用もすべて変わらない
   (差が出なかったのは 39 の世界のうち 22)
-- テスト: `tests/test_log_nonblocking.py` (redact、7 件)・`tests/test_nonblocking_open.py` (redact、7 件)・
-  `check-sensitive-files/tests/test_fifo_stop_ack.py` (Stop、10 件) を足した。通常のファイルでないものを
+- テスト: `tests/test_log_nonblocking.py` (redact、9 件)・`tests/test_nonblocking_open.py` (redact、7 件)・
+  `check-sensitive-files/tests/test_fifo_stop_ack.py` (Stop、11 件) を足した。通常のファイルでないものを
   読み書きする呼出は別プロセスで timeout を付けて流し、止まったら FAIL にする (0.36.6 の開き方に戻すと、
   ログ・lock・state・GC の形の確認・一時ファイルの FIFO の形と、hook の起動の形が落ちる)。既存テストの
-  書き換えは無い。redact 1,253 → **1,267**、check 239 → **249**
+  書き換えは無い。redact 1,253 → **1,269**、check 239 → **250**
 
 ## 0.36.6
 

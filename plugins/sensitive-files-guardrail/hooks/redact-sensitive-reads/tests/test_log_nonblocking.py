@@ -168,6 +168,20 @@ class TestNonRegularLogIsNotWrittenAndDoesNotBlock(_Base):
         for marker in _PROBE_LINES:
             self.assertIn(marker, body)
 
+    def test_links_to_a_regular_log_are_written(self):
+        """対照: 通常のファイルを指す symlink のログは、指す先へ追記する (symlink は置き換えない)。"""
+        real = self.tmp / "real.log"
+        real.write_text("EXISTING\n", encoding="utf-8")
+        link = self.tmp / "link.log"
+        os.symlink(real, link)
+        [got] = self.probe(["symlink-to-regular"], [{"log": str(link), "max": 5 * 1024 * 1024}])
+        self.assertEqual(got, {"raised": None})
+        self.assertTrue(os.path.islink(link), "symlink を置き換えた")
+        body = real.read_text(encoding="utf-8")
+        self.assertTrue(body.startswith("EXISTING\n"), body)
+        for marker in _PROBE_LINES:
+            self.assertIn(marker, body)
+
 
 @unittest.skipUnless(_HAS_FIFO and L.fcntl is not None, "FIFO は POSIX のみ。fcntl の無い OS はローテーションしない")
 class TestNonRegularRotationLockDoesNotBlock(_Base):
@@ -218,6 +232,16 @@ class TestNonRegularRotationLockDoesNotBlock(_Base):
         self.assertTrue(rotated.is_file(), "通常のファイルの lock でローテーションしていない")
         self.assertIn("OLD_GENERATION", rotated.read_text(encoding="utf-8"))
         self.assertTrue(Path(str(log) + ".lock").is_file())
+
+    def test_link_to_a_regular_lock_still_rotates(self):
+        """対照: 通常のファイルを指す symlink の lock でも、lock を取って回す。"""
+        log = self._over_threshold_log("lock-symlink")
+        real_lock = log.parent / "real.lock"
+        real_lock.write_bytes(b"")
+        os.symlink(real_lock, str(log) + ".lock")
+        [got] = self.probe(["symlink-to-regular"], [{"log": str(log), "max": 200}])
+        self.assertEqual(got, {"raised": None})
+        self.assertTrue(Path(str(log) + ".1").is_file(), "通常のファイルを指す lock でローテーションしていない")
 
 
 @unittest.skipUnless(os.name == "posix", "permission bits は POSIX で比べる")
