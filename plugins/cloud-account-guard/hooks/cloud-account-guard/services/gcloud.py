@@ -539,6 +539,8 @@ PIN_HINT = (
     "(project も固定するなら CLOUDSDK_CORE_PROJECT) を .claude/settings.local.json の "
     '"env" か、ディレクトリ単位で環境変数を切り替えるツールで設定してください '
     "(/cloud-account-guard:project-accounts)。"
+    "固定済みでも、コマンドの --account / --configuration / --project が固定と違う値を指すと"
+    "固定とみなされません。その option を外すか、固定と同じ値にしてください。"
 )
 
 

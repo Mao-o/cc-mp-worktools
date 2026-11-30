@@ -155,6 +155,8 @@ PIN_HINT = (
     "AWS: profile をディレクトリごとに固定するには、環境変数 AWS_PROFILE を "
     '.claude/settings.local.json の "env" か、ディレクトリ単位で環境変数を切り替える'
     "ツールで設定してください (/cloud-account-guard:project-accounts)。"
+    "固定済みでも、コマンドの --profile が固定と違う値を指すと固定とみなされません。"
+    "その option を外すか、固定と同じ値にしてください。"
 )
 
 
