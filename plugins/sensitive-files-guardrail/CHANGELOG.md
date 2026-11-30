@@ -76,8 +76,8 @@ commit 52113a1 で完了)。
 - テスト: `tests/test_patterns_nonblocking.py` (redact、17 件) と `check-sensitive-files/tests/test_fifo_patterns.py`
   (Stop、2 件) を足した。通常のファイルでないものを読む呼出は別プロセスで timeout を付けて流し、止まったら
   FAIL にする (0.36.5 の読みに戻すと 4 tier の FIFO の形と、hook の起動の形が落ちる)。`Path.read_text` を
-  差し替えて失敗を注入していた既存テスト 7 件は、新しい読み (`os.open` / `os.fdopen`) に注入するよう書き換え、
-  注入が空振りしたら落ちる形にした。redact 1,236 → **1,253**、check 237 → **239**
+  差し替えていた既存テスト 9 件 (失敗の注入 6 件と、cp1252 の locale の模擬 3 件) は、新しい読み (`os.open` /
+  `os.fdopen`) に注入するよう書き換え、注入が空振りしたら落ちる形にした。redact 1,236 → **1,253**、check 237 → **239**
 
 ## 0.36.5
 

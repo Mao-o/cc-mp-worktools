@@ -286,7 +286,7 @@ class TestRegularTierIsReadAsBefore(unittest.TestCase):
         return path
 
     def test_shapes_match_path_read_text(self):
-        big = "".join(f"rule-{i}.pem\n" for i in range(60000)).encode("utf-8")
+        big = "".join(f"rule-{i}.pem\n" for i in range(150000)).encode("utf-8")
         shapes = {
             "empty": b"",
             "comment-only": b"# just a comment\n",
