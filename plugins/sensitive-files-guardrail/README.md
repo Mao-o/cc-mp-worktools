@@ -494,7 +494,8 @@ realpath で正規化した絶対パス + status」の sha256 digest で記録�
 再 block、同じ repo 内のサブディレクトリや submodule への移動では再 block
 しない)、最後の block から 7 日で自動 GC。hook input に `session_id` が無ければ従来通り
 毎回 block する。state の読み書きに失敗したときは stderr に
-`stop_ack_unavailable` を出して従来通り block する。
+`stop_ack_unavailable` を出して従来通り block する (state が FIFO などの通常の
+ファイルでないときも、待たずに「読めない」として扱う。0.36.7)。
 
 **`.npmrc` の内容ゲートは working tree だけを見る (0.34.0 の既知の限界)**:
 tracked な `.npmrc` でも判定に使うのは作業ツリー上の中身なので、index /
@@ -736,6 +737,8 @@ validate / リリース手順 / CLI 再実測 Runbook などの保守者向け�
 サイドカー lock ファイル `redact-hook.log.lock` の `flock` でプロセス間排他して
 おり、並行する hook プロセスが同時にローテーションして前世代を消すことはない
 (lock を取れなかったプロセスは待たずにローテーションを譲り、そのまま追記する)。
+ログと lock は通常のファイルだけを使う: FIFO・デバイス・ディレクトリなら、ログは
+書かずに、lock はローテーションを譲って続ける (待たない。判定は変わらない、0.36.7)。
 
 **ログ量を減らしたい場合 (`SFG_LOG_LEVEL`、0.32.0)**: ログは Bash 呼出のたびに
 allow 経路でも 1 行書くため増えやすい (実測 7.3MB / 12 万行)。

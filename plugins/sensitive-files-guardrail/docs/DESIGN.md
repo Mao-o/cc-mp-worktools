@@ -1353,6 +1353,11 @@ Stop の報告が出るタイミングだけを変える。報告済み集合 (o
   dotfile 防止)。欠落・不正は state を使わず従来通り毎回 block
 - 失敗 (読取 / 書込 / mkdir 不能 / 壊れた行) は全て「状態なし」= block 側に倒す。
   state 機構の不具合で block が **消える** 方向には倒さない
+- state と一時ファイル (`.<session_id>.tmp`) は待たずに開き、通常のファイルだけを
+  読み書きする (0.36.7、`_shared/nonblocking.py`)。0.36.6 までは FIFO だと open が
+  相手を待って戻らず、Stop hook が hook timeout で打ち切られて block が届かなかった。
+  通常のファイルでない state は `load:NotRegularFileError` で「状態なし」、一時
+  ファイルは `save:<Exc>` で保存しない (次回も block)
 - 書込み時に「最後の block から 7 日」を過ぎた session ファイルを best-effort
   GC する (state の mtime は block 時のみ更新)。削除するのは内容が digest 行だけ
   の「自分が書いた形」のファイルのみ (`_looks_like_state_file`、L2 review)

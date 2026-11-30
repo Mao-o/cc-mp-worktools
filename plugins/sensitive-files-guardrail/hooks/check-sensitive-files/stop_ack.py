@@ -24,8 +24,10 @@ committed CA 証明書 / direnv の ``.envrc`` など「tracked が正」な rep
   ``.env`` が同じ digest になる (Codex R4 P2-1)、(4) 別 repo の ``.env`` symlink が
   同じ共有ファイルを指しても digest は別のまま (entry を dereference すると 1 つ目
   の ack で 2 つ目の通知が消える、Codex R5 P2-1)、を同時に満たすため。
-- 失敗 (読取 / 書込 / mkdir 不能 / 壊れた内容) は全て「状態なし」扱い
-  (= 従来通り block)。state 機構の不具合で block が **消える** 方向には倒さない。
+- 失敗 (読取 / 書込 / mkdir 不能 / 壊れた内容 / 通常のファイルでない state) は
+  全て「状態なし」扱い (= 従来通り block)。state 機構の不具合で block が
+  **消える** 方向には倒さない。state と一時ファイルは待たずに開く (FIFO でも
+  止まらない、0.36.7。``_shared.nonblocking``)。
 - 古い session ファイルは書込み時に best-effort で GC する (最後の block から
   7 日。内容が digest 行だけの「自分が書いた形」のファイルのみ削除)。
 - 読取 / 書込失敗は ``warn`` callback で stderr に可視化する (判定は block 側)。
@@ -38,6 +40,8 @@ import re
 import time
 from pathlib import Path
 from typing import Callable, Iterable
+
+from _shared.nonblocking import read_regular_text, write_regular_text
 
 _STATE_SUBPATH = Path(".claude") / "sensitive-files-guardrail" / "stop-ack"
 
@@ -143,9 +147,15 @@ def load_acked(
     不在は空集合 (通常の初回)。読取失敗 / decode 失敗も空集合だが ``warn`` に
     ``load:<ExcName>`` を渡して可視化する (判定は「状態なし」= block 側)。
     digest 形式でない行は無視する。
+
+    state は**待たずに開き、通常のファイルだけを読む** (0.36.7)。0.36.6 までは
+    ``Path.read_text`` で開いていたので、state が書き手のいない FIFO だと open が
+    書き手を待って戻らず、Stop hook が hook timeout (15 秒) で打ち切られて block
+    が届かなかった。通常のファイルでないもの (FIFO・デバイス・ディレクトリ) は
+    読まずに ``load:NotRegularFileError`` を渡して空集合 (= 記録が無い、block 側)。
     """
     try:
-        text = _state_file(session_id).read_text(encoding="utf-8")
+        text = read_regular_text(_state_file(session_id), "utf-8")
     except FileNotFoundError:
         return set()
     except (OSError, UnicodeDecodeError) as e:
@@ -171,13 +181,20 @@ def save_acked(
     影響させないが、``warn`` に ``save:<ExcName>`` を渡して可視化する。一時
     ファイル経由の ``os.replace`` で途中状態を読ませない。書込み後に古い
     session ファイルを GC する。
+
+    一時ファイルは**待たずに開き、通常のファイルにだけ書く** (0.36.7)。0.36.6 までは
+    ``Path.write_text`` で開いていたので、一時ファイルのパスが読み手のいない FIFO
+    だと open が読み手を待って戻らず、block を送出した後の hook が hook timeout で
+    打ち切られていた (打ち切られた hook の出力は捨てられるので、送出した block も
+    届かない)。通常のファイルでないもの (FIFO・デバイス・ディレクトリ) には書かずに
+    ``save:<ExcName>`` (次回も block する側)。
     """
     state_dir = resolve_state_dir()
     try:
         state_dir.mkdir(parents=True, exist_ok=True)
         tmp = state_dir / f".{session_id}.tmp"
-        tmp.write_text(
-            "".join(f"{d}\n" for d in sorted(digests)), encoding="utf-8"
+        write_regular_text(
+            tmp, "".join(f"{d}\n" for d in sorted(digests)), "utf-8", append=False
         )
         os.replace(tmp, _state_file(session_id))
     except OSError as e:
@@ -192,12 +209,15 @@ def _looks_like_state_file(path: Path) -> bool:
 
     GC は「自分が書いたもの」だけを消す。名前は session_id 形式なら何でも通る
     (英数字 + ``._-`` だけの名前は珍しくない) ので、内容で判定する。空ファイル
-    (書込み途中の ``.tmp`` 等) は state 扱い。
+    (書込み途中の ``.tmp`` 等) は state 扱い。読みは ``load_acked`` と同じ
+    (待たずに開き、通常のファイルだけを読む。0.36.7)。呼出元の ``_gc_stale`` は
+    先に ``is_file()`` で通常のファイルだけに絞っているが、絞った後に FIFO へ
+    差し替わっても止まらない。
     """
     try:
         if path.stat().st_size > _STATE_FILE_MAX_BYTES:
             return False
-        text = path.read_text(encoding="utf-8")
+        text = read_regular_text(path, "utf-8")
     except (OSError, UnicodeDecodeError):
         return False
     return all(
