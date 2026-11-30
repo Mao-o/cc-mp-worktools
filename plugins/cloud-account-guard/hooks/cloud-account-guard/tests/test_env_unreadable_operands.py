@@ -1,16 +1,19 @@
-"""option の無い `env` の引数に名前=値と読めない語がある形の、後ろの CLI を照合する (v0.36.9)。
+"""option の無い `env` の引数に名前=値と読めない語がある形の、後ろの CLI を照合する (v0.36.10)。
 
 `env $(cat .env | xargs) aws s3 rm s3://b/k` は、0.36.8 までは `$(cat .env | xargs) aws ...` が候補になり、どの CLI
 にも一致しなかった (期待値を登録した service でも照合されず、固定のある世界でも固定の判定が無く通っていた)。実際の
 シェル (bash 3.2 / zsh -f) では、env は展開した語のうち `名前=値` の形を代入に読み、aws は `.env` の値で走る。
 
-0.36.9 は読めない語 (`$` か backtick を含む語) を飛ばして後ろの CLI を候補にし、「どの環境変数を変えたか決められない」
+0.36.10 は読めない語 (`$` か backtick を含む語) を飛ばして後ろの CLI を候補にし、「どの環境変数を変えたか決められない」
 印 (`UNKNOWN_ENV`) を付ける:
 
 - 期待値を登録した service は、hook の env と読めた代入で照合する (値を読めない前置きの代入と同じ。README の守らない範囲)
 - ディレクトリ単位の固定 (aws / gcloud の環境変数・firebase の `firebase use` の記録) は、どの service も固定とみなさない
 - 飛ばした結果が CLI の呼び出しでない形 (`env $(x) cd sub` / `env $(x) node a.js` / `env $(x)`) と gh の呼び出しは、
   0.36.8 と同じ候補のまま
+- 代入の形の語 (`env X=$(/usr/bin/firebase deploy) aws ...`)・語の頭のリダイレクト (`env FOO=1 2>$LOG aws ...`)・
+  basename が CLI の名前になる語 (`env $D/aws gcloud ...`) は飛ばさない (0.36.9 と同じ候補と判定)。置換の中の
+  パス付き CLI の語 (`env $(/usr/bin/firebase deploy) aws ...`) は、置換の中の CLI と後ろの CLI の両方を候補にする
 """
 from __future__ import annotations
 
@@ -117,6 +120,9 @@ class UnreadableOperandTests(_Readings):
             (f"env FOO=1 2>/dev/null $(cat .env) {AWS}", {"FOO": "1"}),
             (f"env $(x) 2>/dev/null {AWS}", {}),
             (f"env $(x) 2>/dev/null $(y) {AWS}", {}),
+            # `$` を含むリダイレクトの語も、読めない語の間にあれば一緒に飛ばす (次のラウンドが剥がす)
+            (f"env $(x) 2>$LOG $(y) {AWS}", {}),
+            (f"env $(x) &>$L {AWS}", {}),
             (f"env  $(cat .env)  {AWS}", {}),
             (f"env\t$(cat .env)\t{AWS}", {}),
             (f"env $(cat .env) \\\n {AWS}", {}),
@@ -136,11 +142,68 @@ class UnreadableOperandTests(_Readings):
         self.assertEqual(
             self._read(f"env $(x) X=$(cat f) {AWS}"), ([(AWS, {})], {AWS: {ANY, "X"}})
         )
-        # 置換の中のパス付きコマンドの値は 0.29.9 の読みも足す (`_LEGACY_VALUE_SEEN`)。その読みでも env の引数を飛ばす
-        # (0.36.8 の候補 `$(x) X=$(...) aws ...` を別の読みとして足さない)
+        # 置換の中のパス付きコマンドの値は 0.29.9 の読みも足す (`_LEGACY_VALUE_SEEN`)。その読みは代入の語で止まり (代入の
+        # 形の語は飛ばさない)、置換の中の firebase (実際に走る) を 0.29.9 と同じく候補にする
+        fb = f"firebase deploy) {AWS}"
         self.assertEqual(
-            self._read(f"env $(x) X=$(/usr/bin/firebase deploy) {AWS}"), ([(AWS, {})], {AWS: {ANY, "X"}})
+            self._read(f"env $(x) X=$(/usr/bin/firebase deploy) {AWS}"),
+            ([(AWS, {}), (fb, {})], {AWS: {ANY, "X"}, fb: {ANY}}),
         )
+
+    def test_path_command_in_a_substitution_operand(self):
+        """置換の中のパス付きコマンドの語 (`$(/usr/bin/firebase deploy)`) は、既定の読みで飛ばして後ろの CLI を候補にし、
+        0.29.9 の読みで置換の中の CLI も候補に残す (実際のシェルではどちらも走る。0.36.9 は置換の中の CLI だけを
+        basename で候補にしていた)。"""
+        for operand, inner in (
+            ("$(/usr/bin/firebase deploy)", "firebase deploy)"),
+            ("`/usr/bin/firebase deploy`", "firebase deploy`"),
+            ("$(./bin/firebase deploy)", "firebase deploy)"),
+            ("$(/usr/bin/gh pr create)", "gh pr create)"),
+        ):
+            command = f"env {operand} {AWS}"
+            with self.subTest(command=command):
+                self.assertEqual(self._read(command), ([(AWS, {}), (f"{inner} {AWS}", {})], {AWS: {ANY}}))
+        # 前に読めない語があれば、置換の中の CLI の候補にも印が付く (前の語の展開の結果が env の引数になる)
+        fb = f"firebase deploy) {AWS}"
+        self.assertEqual(
+            self._read(f"env $(x) $(/usr/bin/firebase deploy) {AWS}"),
+            ([(AWS, {}), (fb, {})], {AWS: {ANY}, fb: {ANY}}),
+        )
+
+    def test_command_word_with_a_path_after_the_operand(self):
+        """0.36.9 の読みが basename で CLI と読む語 (`$D/aws`) は env が起動するコマンドの語で、飛ばさない (後ろの
+        `gcloud` は aws の引数)。"""
+        cand = "aws gcloud run deploy x"
+        self.assertEqual(self._read("env $(x) $D/aws gcloud run deploy x"), ([(cand, {})], {cand: {ANY}}))
+
+    def test_firebase_tools_and_versioned_names(self):
+        """`npx firebase-tools` / `firebase@<版>` も firebase の CLI と数える (`services/firebase.py` の `_CLI`)。"""
+        for command, cand in (
+            ("env $(cat .env | xargs) npx firebase-tools deploy", "firebase-tools deploy"),
+            ("env $(cat .env) npx firebase-tools@13 deploy", "firebase-tools@13 deploy"),
+            ("env $(cat .env) firebase@13 deploy", "firebase@13 deploy"),
+            ("env $(cat .env) npx -y firebase-tools deploy", "firebase-tools deploy"),
+            ("env $(cat .env) pnpm dlx firebase-tools deploy", "firebase-tools deploy"),
+            ("env $(cat .env) bunx firebase-tools deploy", "firebase-tools deploy"),
+            ("env $(cat .env) wrangler@3 deploy", "wrangler@3 deploy"),
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self._read(command), ([(cand, {})], {cand: {ANY}}))
+
+    def test_gh_token_after_the_operand_keeps_the_line_reading(self):
+        """飛ばした語の後ろの gh の token / host の代入 (効くのは gh 以外の CLI) で、heredoc の行を 0.29.9 の読みに回さない
+        (同じ行の `X=$(date) kubectl ...` の kubectl を候補に残す)。"""
+        k = "kubectl apply -f x.yaml"
+        for first, cand in (
+            ("env $(x) GH_TOKEN=$(y) wrangler deploy", "wrangler deploy"),
+            ("env $(x) GH_TOKEN=$T aws s3 cp c s3://b/k", "aws s3 cp c s3://b/k"),
+            ("env $(x) GH_HOST=$(h) gcloud run deploy x", "gcloud run deploy x"),
+        ):
+            command = f"cat <<EOF && {first} && gh pr create && X=$(date) {k}\nbody\nEOF"
+            with self.subTest(command=command):
+                got, unread = self._read(command)
+                self.assertEqual([c for c, _e in got], ["cat", cand, "gh pr create", k])
+                self.assertEqual(unread.get(k), {"X"})
 
     def test_self_reference_after_the_operand_is_read_as_the_hook_env(self):
         """飛ばした語の後ろの自己参照の代入は、前置きの代入と同じく hook の env の値のままと読む (v0.36.5 の読み)。"""
@@ -256,6 +319,40 @@ class UnchangedTests(_Readings):
         (f"env {AWS}", [(AWS, {})], {}),
         (f"env X=$(cat f) {AWS}", [(AWS, {})], {AWS: {"X"}}),
         (f"env AWS_PROFILE=$(cat f) {AWS}", [(AWS, {})], {AWS: {"AWS_PROFILE"}}),
+        # 代入の形の語は飛ばさない。値に置換の中のパス付きコマンドがある代入は 0.29.9 の読みも足し、その読みは代入の語で
+        # 止まって置換の中の CLI (実際に走る) を候補にする
+        (
+            "env X=$(/usr/bin/firebase deploy) aws s3 ls",
+            [("aws s3 ls", {}), ("firebase deploy) aws s3 ls", {})], {"aws s3 ls": {"X"}},
+        ),
+        (
+            "env X=`/usr/bin/firebase deploy` aws s3 ls",
+            [("aws s3 ls", {}), ("firebase deploy` aws s3 ls", {})], {"aws s3 ls": {"X"}},
+        ),
+        (
+            "env X=$(/usr/bin/aws s3 rm s3://b/k) kubectl get pods",
+            [("kubectl get pods", {}), ("aws s3 rm s3://b/k) kubectl get pods", {})], {"kubectl get pods": {"X"}},
+        ),
+        (f"env X=$(/bin/date +%s) {AWS}", [(AWS, {}), (f"date +%s) {AWS}", {})], {AWS: {"X"}}),
+        (
+            "nohup env FOO=1 X=$(/usr/bin/firebase deploy) aws s3 ls",
+            [("aws s3 ls", {"FOO": "1"}), ("firebase deploy) aws s3 ls", {"FOO": "1"})], {"aws s3 ls": {"X"}},
+        ),
+        # 0.29.9 の読みが止まった代入 (`X=$(date)`) の語も飛ばさない (飛ばすと次の代入の置換の中の CLI に印が付く)
+        (
+            "env X=$(date) Y=$(/usr/bin/firebase deploy) aws s3 ls",
+            [("aws s3 ls", {}), ("X=$(date) Y=$(/usr/bin/firebase deploy) aws s3 ls", {})],
+            {"aws s3 ls": {"X", "Y"}},
+        ),
+        # 語の頭のリダイレクトは env の引数ではない (次のラウンドが剥がす)
+        (f"env FOO=1 2>$LOG {AWS}", [(AWS, {"FOO": "1"})], {}),
+        (f'env FOO=1 >"$OUT" {AWS}', [(AWS, {"FOO": "1"})], {}),
+        (f'env FOO=1 <<<"$x" {AWS}', [(AWS, {"FOO": "1"})], {}),
+        (f"env FOO=1 &>$L {AWS}", [(AWS, {"FOO": "1"})], {}),
+        # 0.36.9 の読みが basename で CLI と読む語 (env が起動するコマンドの語。後ろの gcloud は aws の引数)
+        ("env $D/aws gcloud run deploy x", [("aws gcloud run deploy x", {})], {}),
+        ("env $HOME/bin/gh pr create", [("gh pr create", {})], {}),
+        ("env $D/gh aws s3 ls", [("gh aws s3 ls", {})], {}),
         # option 付きの env は剥がさない (README の守らない範囲)
         (f"env -u X {AWS}", [(f"env -u X {AWS}", {})], {}),
         (f"env -i {AWS}", [(f"env -i {AWS}", {})], {}),
@@ -406,6 +503,13 @@ KEPT = [
     f"env $(cat .env) cd sub && {AWS}",
     f"env $(cat .env) sudo {AWS}",
     "env FOO=bar gcloud run deploy x",
+    # 名前を読める代入の値の置換・語の頭のリダイレクト・パス付きのコマンドの語 (aws は起動時の値で走る。実測)
+    f"env X=$(/bin/date +%s) {AWS}",
+    f"env FOO=1 2>$LOG {AWS}",
+    f'env FOO=1 >"$OUT" {AWS}',
+    f'env FOO=1 <<<"$x" {AWS}',
+    f"env FOO=1 &>$L {AWS}",
+    f"env $D/{AWS}",
 ]
 
 
@@ -454,7 +558,12 @@ class FirebasePinTests(_Base):
         self.assertEqual(self._decision("env $(cat .env) cd sub && firebase deploy"), ("allow", ""))
 
     def test_unreadable_operand_is_not_pinned(self):
-        for command in ("env $(cat .env) firebase deploy", "env $(cat .env) pnpm firebase deploy"):
+        for command in (
+            "env $(cat .env) firebase deploy",
+            "env $(cat .env) pnpm firebase deploy",
+            "env $(cat .env | xargs) npx firebase-tools deploy",
+            "env $(cat .env) firebase@13 deploy",
+        ):
             with self.subTest(command=command):
                 decision, reason = self._decision(command)
                 self.assertEqual(decision, "deny", reason)
@@ -502,6 +611,25 @@ class RegisteredTests(_Base):
                 (decision, reason), seen = self._verify(service, command, result="不一致")
                 self.assertEqual(decision, "deny", reason)
                 self.assertEqual(len(seen), 1)
+
+    def test_cli_in_a_substitution_is_verified(self):
+        """env の引数の置換の中のパス付き CLI (実際に走る) も照合する (0.36.9 と同じ)。aws は一致、firebase は不一致。"""
+        self._write_accounts({"aws": "123456789012", "firebase": "proj"})
+        for command in ("env X=$(/usr/bin/firebase deploy) aws s3 ls", "env $(/usr/bin/firebase deploy) aws s3 ls"):
+            with self.subTest(command=command):
+                seen = []
+
+                def fake(expected, project_dir, env=None, context=None):
+                    seen.append(expected)
+                    return "不一致"
+
+                cache_tmp = Path(tempfile.mkdtemp(dir=self.tmp))
+                with mock.patch("services.firebase.verify", side_effect=fake), mock.patch(
+                    "services.aws.verify", return_value=None
+                ), mock.patch.dict(os.environ, {"TMPDIR": str(cache_tmp)}):
+                    decision, reason = self._decision(command)
+                self.assertEqual(decision, "deny", reason)
+                self.assertEqual(seen, ["proj"])
 
     def test_gh_is_not_verified(self):
         """gh は 0.36.8 と同じく照合しない (展開の結果が token / host の env を決めうる。自動切替もしない)。"""

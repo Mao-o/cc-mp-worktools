@@ -190,7 +190,7 @@ _UNSET_BUILTINS = frozenset({"unset"})
 # 何を変えるか静的に読めないもの (ファイルや文字列を評価する)。
 _OPAQUE_ENV_BUILTINS = frozenset({"source", ".", "eval", "set"})
 # どの環境変数を変えたか決められない印。`command_parser.unread_env_candidates` の印 (option の無い `env` の引数に
-# 名前=値と読めない語がある候補。v0.36.9) と同じ値で、`core/dispatcher.py` の `_touches_identity` はどちらも同じに数える。
+# 名前=値と読めない語がある候補。v0.36.10) と同じ値で、`core/dispatcher.py` の `_touches_identity` はどちらも同じに数える。
 ANY_ENV = UNKNOWN_ENV
 # シェルの変数名。
 _SHELL_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
