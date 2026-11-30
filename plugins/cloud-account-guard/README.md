@@ -1786,21 +1786,26 @@ hook は `hooks/hooks.json` の `timeout` (20 秒) を超えると Claude Code �
   いるが、意味の上での誘導は防がない
 - firebase の設定ファイル (configstore) のパスが `/dev/fd/N` (継承した socket・端末の fd) に解決される形 (macOS)。
   `/dev/fd/N` を開くと、すでに開いている fd の複製が返るので、`O_NONBLOCK` を付けて開いても効かず、読みが戻らない
-  (socket の fd で実測)。hook の timeout で打ち切られ、検証が飛ぶ。FIFO は読まずに止める (v0.36.3) が、socket・端末の
-  fd は通常のファイルかどうかを開く前に判定できない。設定ファイルの場所をそう細工しない限り起きない
+  (socket の fd で実測)。hook の timeout で打ち切られ、検証が飛ぶ。configstore の読みは FIFO だけを読まずに止め
+  (v0.36.3)、ほかの通常のファイルでないものは読む (`/dev/zero` を大きすぎる、`/dev/null` を空として扱うため)。socket は
+  種類 (stat) で分かるが止めておらず、端末は `/dev/zero` などと同じ文字デバイスで種類では区別できない。
+  設定ファイルの場所をそう細工しない限り起きない
 - zsh で kubectl の引数に `${KUBECONFIG::=<path>}` を書く形 (`kubectl get pods ${KUBECONFIG::=/other/kc}`)。展開の中で
-  代入するので kubectl は `/other/kc` で走るが、hook は起動時の `KUBECONFIG` で照合する (`KUBECONFIG=/other/kc kubectl ...`
-  と前置きすれば、その値で照合する)。展開の中の代入は読まない
+  代入するので、起動時にその環境変数が export されていると kubectl は `/other/kc` で走る (起動時に無い変数は子に渡らない。
+  zsh -f で実測) が、hook は起動時の `KUBECONFIG` で照合する (`KUBECONFIG=/other/kc kubectl ...` と前置きすれば、その値で
+  照合する)。固定のある世界では `: ${AWS_PROFILE::=prod}; aws ...` も固定の値のまま通す。展開の中の代入は読まない
 - `exec -c` が環境変数を空にするのを読まない (`exec -c watch 'AWS_PROFILE=${AWS_PROFILE:-prod} aws ...'`)。`exec -c`
   の後ろの CLI は `AWS_PROFILE` が無い環境で走り、`:-prod` の既定値の側に倒れるが、hook は `exec -c` を読まず、起動時の
   値 (`dev` など) が残るものとして照合する。固定のある世界では、この形を固定の値のまま通す
 - 組み込みの名前に空白なしでリダイレクトを続けた形 (`export>/dev/null AWS_PROFILE=prod` / `read<f AWS_PROFILE`)
   を、その組み込みと読まない。シェルは `export` / `read` として実行し (bash 3.2 / zsh -f で `AWS_PROFILE` が `prod` に
-  なることを実測)、hook は `export` の代入として数えない。固定のある世界では、
+  なることを実測)、hook は `export` / `read` による代入として数えない。固定のある世界では、
   後ろの CLI を固定の値のまま通す (空白を挟んだ `export >/dev/null AWS_PROFILE=prod` は `export` と読んで数える)
-- bash 3.2 の `command export FOO=$V` (macOS の `/bin/bash`)。`$V` が空白を含むと、語に分かれて後ろの語が別の名前の
-  export になる (`V='a AWS_PROFILE=prod'` なら `AWS_PROFILE` を `prod` に export する。実測) が、hook は `FOO` だけを
-  数える (引用符で包まない `$V` の分割は読まない)。固定のある世界では、後ろの CLI を固定の値のまま通す
+- bash 3.2 (macOS の `/bin/bash`) で `command` / `builtin` を前に付けた `export` / `declare` / `typeset` / `readonly` /
+  `local` の `FOO=$V` (`command export FOO=$V` / `builtin export FOO=$V` / `command declare -x FOO=$V` など)。`$V` が
+  空白を含むと、語に分かれて後ろの語が別の名前の代入になる (`V='a AWS_PROFILE=prod'` なら、export 済みの `AWS_PROFILE`
+  が `prod` になる。実測) が、hook は `FOO` だけを数える (引用符で包まない `$V` の分割は読まない。前に何も付けない
+  `export FOO=$V` は bash 3.2 でも分かれない)。固定のある世界では、後ろの CLI を固定の値のまま通す
 
 新しい形が見つかったときは「普段どおりに書くコマンドか」で範囲を決める。範囲外ならこの一覧に
 足す (読みや追跡は増やさない)。
@@ -1821,7 +1826,8 @@ CLI ごとに 1 回。deny はせず、deny したコマンドには足さない
   `local` / `unset` / 代入 / `read` / `printf -v` と、内容を読めない `source` / `.` / `eval` / `set`。名前を変数で渡す
   `read "$V"`、`for AWS_PROFILE in ...` のループ変数、`getopts` / `let` / `(( ))` / `mapfile` / zsh の `print -v` /
   `vared` は数えない (`let AWS_PROFILE=$AWS_PROFILE; aws ...` や `(( AWS_PROFILE=prod )); aws ...` は、算術として
-  評価した値 (`0`) を入れて aws が走る。bash 3.2 / zsh -f で実測)。代入だけのセグメントのうち、代入の後ろに空白を挟んでリダイレクトを置いた形 (`AWS_PROFILE=prod 2>/dev/null;
+  評価した値 (`0`) を入れて aws が走る。bash 3.2 / zsh -f で実測)。代入だけのセグメントのうち、代入の後ろに空白を
+  挟んでリダイレクトを置いた形 (`AWS_PROFILE=prod 2>/dev/null;
   aws ...`。空白なしの `AWS_PROFILE=prod>/dev/null` は数える)、最後の代入が配列の形 (`AWS_PROFILE=prod X=(1 2); aws ...`。
   配列が最後でなければ数える)、二重引用符の中の置換の、中の二重引用符に空白がある値
   (`AWS_PROFILE="$(printf "%s" "a b")"; aws ...`。中の `"` で値を閉じ、空白の後ろをコマンドと読む。守らない範囲の

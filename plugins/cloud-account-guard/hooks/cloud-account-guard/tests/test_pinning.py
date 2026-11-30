@@ -299,10 +299,22 @@ class TestUnregisteredButPinned(_Base):
     def test_pin_hint_names_the_context_options_that_break_a_pin(self):
         """固定の案内に、固定と違う値を指す context option は固定とみなされないことを足した (v0.36.9)。
 
-        文面は静的で、判定は変えない。3 service を 1 コマンドに並べた最長の形でも、文面が
+        文面は静的で、判定は変えない。固定のある世界で、3 service を 1 コマンドに並べた最長の形でも、文面が
         permissionDecisionReason として十分に小さい (実測の最長は約 3.8KB) ことを見る。値は出さない。
         """
         self._write_accounts({"github": "me"})
+        # チケットの再現: 固定のある世界で、option が固定と違う値を指して deny される
+        self._env(AWS_PROFILE="dev", CLOUDSDK_CORE_ACCOUNT="a@example.com")
+        store = Path(os.environ["XDG_CONFIG_HOME"]) / "configstore"
+        store.mkdir(parents=True, exist_ok=True)
+        (store / "firebase-tools.json").write_text(
+            json.dumps({"activeProjects": {str(self.project_dir.resolve()): "my-proj"}}),
+            encoding="utf-8",
+        )
+        with mock.patch("subprocess.run", side_effect=FileNotFoundError):
+            for control in ("aws s3 rm s3://b/k", "gcloud run deploy", "firebase deploy"):
+                with self.subTest(control=control):
+                    self.assertIsNone(dispatch(control, str(self.project_dir)))
         expected = {
             "aws --profile prod s3 rm s3://b/k": ("--profile",),
             "gcloud --account x@example.com run deploy": ("--account / --configuration / --project",),
@@ -321,7 +333,7 @@ class TestUnregisteredButPinned(_Base):
             reason = _reason(dispatch(longest, str(self.project_dir)))
         self.assertEqual(reason.count("その option を外すか、固定と同じ値にしてください"), 3)
         self.assertLess(len(reason.encode("utf-8")), 8192)
-        for value in ("prod-p", "x@example.com"):
+        for value in ("prod-p", "x@example.com", "a@example.com"):
             self.assertNotIn(value, reason)
 
     def test_gh_has_no_pinning_and_still_requires_a_key(self):
