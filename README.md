@@ -70,6 +70,7 @@ plugin 個々のバージョンは marketplace の ref とは別管理で、各 
 | `worktree-cwd-guard` | linked worktree で動く session が、同じ repo の別の checkout (main 側や他の worktree) を git の書き込み操作や Write/Edit で書き換えるのを止める hook | PreToolUse (Bash/Write/Edit/MultiEdit/NotebookEdit) | [README](plugins/worktree-cwd-guard/README.md) |
 | `codex-pr-review` | GitHub PR の Codex 自動レビューを待ち、指摘対応と `@codex review` での再レビューを回す手順とスクリプト | Skill (on-demand) | [README](plugins/codex-pr-review/README.md) |
 | `humanq` | beads (bd / br) の判断待ち (`human` ラベル) を端末の全プロジェクト分 localhost の画面に出し、そこでの回答を bd / br に書き戻す | SessionStart + UserPromptSubmit | [README](plugins/humanq/README.md) |
+| `cc-devtool` | marketplace / plugin を作る側の支援。ひな形生成・entry のレビュー・一括 validate・実機検証の手順・CLI の版つきの仕様リファレンスと、manifest 編集後の自動 validate | Skill (on-demand) + PostToolUse (Write/Edit) | [README](plugins/cc-devtool/README.md) |
 
 ## Privacy & data flow
 
@@ -90,6 +91,7 @@ plugin 個々のバージョンは marketplace の ref とは別管理で、各 
 | `worktree-cwd-guard` | なし | — | ローカルの read-only な `git` 呼び出し (`rev-parse` / `worktree list`) のみ | 該当なし |
 | `codex-pr-review` | **あり** (GitHub API) | `gh` 経由で GitHub | 状態確認は読み取りのみ。`pr-codex-trigger.sh` は引数のサマリと `@codex review` を PR にコメントとして投稿する | Skill を呼ばなければ何もしない |
 | `humanq` | なし | — | 127.0.0.1 で待ち受ける画面のサーバーを常駐させ、登録したプロジェクトで `bd` か `br` (プロジェクトごとに決まる) を起動して読み書きする (書き込みは画面で回答・取り消しを押したときだけ) | plugin を無効化し、サーバーは state dir の `server.json` の pid を kill する |
+| `cc-devtool` | なし | — | hook と同梱スクリプトはローカルの `claude plugin validate` を起動するだけ。ひな形の生成は指定したディレクトリに、再 probe は一時ディレクトリ (終了時に削除) に書く | hook は plugin を無効化する (専用の無効化変数は無い)。スクリプトは Skill を呼ばなければ走らない |
 
 `external-ai-assist` には送信内容の除外規則 (`.env*` / `*.pem` / `*service-account*.json`
 など) がありますが、**これは plugin が渡す差分の範囲を絞るだけ**です。起動された外部 AI
@@ -120,6 +122,7 @@ CLI は読み取り権限を持つエージェントなので、作業ツリー�
 | `worktree-cwd-guard` | 非対応 | PreToolUse hook 専用。Codex 側の対応可否は未検証 |
 | `codex-pr-review` | 非対応 | Skill 主体。Codex 向けの配線・検証は未実施 |
 | `humanq` | 非対応 | SessionStart / UserPromptSubmit hook が主体。Codex 側の対応可否は未検証 |
+| `cc-devtool` | 非対応 | Claude Code の plugin / marketplace の開発支援 (`claude plugin validate` 前提) |
 
 ### Install for Codex (session-facts)
 

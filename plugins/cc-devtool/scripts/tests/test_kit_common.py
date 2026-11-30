@@ -1,0 +1,140 @@
+"""kit_common: 名前の検査と、validate の出力の整形・分類。"""
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+import kit_common
+from tests import _samples
+
+
+class NameCheckTest(unittest.TestCase):
+    def test_kebab(self):
+        for ok in ("a", "my-plugin", "p2", "a-1-b"):
+            self.assertIsNone(kit_common.check_kebab("x", ok), ok)
+        for bad in ("My-plugin", "-a", "a-", "a--b", "1abc", "a_b", "a b", ""):
+            self.assertIsNotNone(kit_common.check_kebab("x", bad), bad)
+
+    def test_marketplace_reserved(self):
+        for name in ("claude-plugins-official", "inline", "healthcare", "claudeai-foo"):
+            self.assertIsNotNone(kit_common.check_marketplace_name(name), name)
+        for name in ("team-tools", "my-marketplace", "claude-ish-tools"):
+            self.assertIsNone(kit_common.check_marketplace_name(name), name)
+
+    def test_plugin_reserved(self):
+        # CLI 2.1.332 の validate が error にした名前のうち、文面の規則に当たるもの
+        for name in (
+            "cc-plugin-kit",
+            "claude-helper",
+            "anthropic-x",
+            "anthropics-x",
+            "claude",
+            "anthropic",
+            "anthropics",
+            "claude-code",
+            "claude-mods",
+            "my-claude-official",
+            "x-official-anthropic",
+            "official-x-claude",
+        ):
+            self.assertIsNotNone(kit_common.check_plugin_name(name), name)
+        for name in ("cc-devtool", "plugin-kit", "cc-plugin", "official-tools", "my-claude-notes"):
+            self.assertIsNone(kit_common.check_plugin_name(name), name)
+
+
+class WriteJsonTest(unittest.TestCase):
+    def test_writes_utf8_indent2_newline(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "a" / "b.json"
+            kit_common.write_json(path, {"説明": "日本語", "n": [1]})
+            text = path.read_text(encoding="utf-8")
+            self.assertTrue(text.endswith("}\n"))
+            self.assertIn('"説明": "日本語"', text)
+            self.assertIn('\n  "n": [\n    1\n  ]', text)
+            self.assertEqual(json.loads(text), {"説明": "日本語", "n": [1]})
+            self.assertEqual([p.name for p in path.parent.iterdir()], ["b.json"])
+
+
+class StripDirectoryChecksTest(unittest.TestCase):
+    def test_drops_block_and_keeps_verdict(self):
+        out = kit_common.strip_directory_checks(_samples.PLUGIN_WARNING_WITH_DIRECTORY_CHECKS)
+        self.assertNotIn("Plugin directory checks", out)
+        self.assertNotIn("ICON_MISSING", out)
+        self.assertNotIn("README_MISSING", out)
+        self.assertNotIn("About these checks", out)
+        self.assertNotIn("safety scan", out)
+        self.assertIn("Unknown field 'bogus'", out)
+        self.assertIn("Provides:", out)
+        self.assertTrue(out.endswith("✔ Validation passed with warnings"))
+
+    def test_no_double_blank_lines(self):
+        out = kit_common.strip_directory_checks(_samples.PLUGIN_WARNING_WITH_DIRECTORY_CHECKS)
+        self.assertNotIn("\n\n\n", out)
+
+    def test_marketplace_output_untouched(self):
+        out = kit_common.strip_directory_checks(_samples.MARKETPLACE_WARNINGS_WITH_ADVICE)
+        self.assertEqual(out, _samples.MARKETPLACE_WARNINGS_WITH_ADVICE.rstrip())
+
+    def test_strips_ansi(self):
+        colored = "\x1b[33m⚠ Found 1 warning:\x1b[0m\n  ❯ a: b\n\x1b[32m✔ Validation passed with warnings\x1b[0m\n"
+        out = kit_common.strip_directory_checks(colored)
+        self.assertNotIn("\x1b", out)
+        self.assertEqual(kit_common.classify_validate(0, out), "warning")
+
+    def test_block_without_verdict_drops_rest(self):
+        # 判定の行の形が変わったら、塊から後ろは落ちる (残った manifest の部分で判定する)
+        text = "⚠ Found 1 warning:\n  ❯ a: b\nPlugin directory checks for /x.\n  ❯ icon: ICON_MISSING\nPASSED\n"
+        out = kit_common.strip_directory_checks(text)
+        self.assertNotIn("ICON_MISSING", out)
+        self.assertEqual(kit_common.classify_validate(0, out), "warning")
+
+
+class ClassifyTest(unittest.TestCase):
+    def classify(self, code, text):
+        return kit_common.classify_validate(code, kit_common.strip_directory_checks(text))
+
+    def test_levels(self):
+        self.assertEqual(self.classify(0, _samples.PLUGIN_WARNING_WITH_DIRECTORY_CHECKS), "warning")
+        self.assertEqual(self.classify(0, _samples.PLUGIN_OK_WITH_DIRECTORY_WARNING), "ok")
+        self.assertEqual(self.classify(1, _samples.PLUGIN_ERROR), "error")
+        self.assertEqual(self.classify(0, _samples.MARKETPLACE_WARNINGS_WITH_ADVICE), "warning")
+        self.assertEqual(self.classify(0, _samples.MARKETPLACE_OK), "ok")
+
+    def test_directory_warning_alone_is_not_a_warning(self):
+        # 出力を文字列 `warning` で grep すると ICON_MISSING の塊を拾って取り違える (塊を落とす理由)
+        self.assertIn("warning", _samples.PLUGIN_OK_WITH_DIRECTORY_WARNING)
+        self.assertEqual(self.classify(0, _samples.PLUGIN_OK_WITH_DIRECTORY_WARNING), "ok")
+        stripped = kit_common.strip_directory_checks(_samples.PLUGIN_OK_WITH_DIRECTORY_WARNING)
+        self.assertNotIn("warning", stripped)
+
+    def test_nonzero_exit_is_error(self):
+        self.assertEqual(kit_common.classify_validate(124, "(timeout)"), "error")
+
+
+class ParseFindingsTest(unittest.TestCase):
+    def test_marketplace(self):
+        out = kit_common.strip_directory_checks(_samples.MARKETPLACE_WARNINGS_WITH_ADVICE)
+        findings = kit_common.parse_findings(out)
+        self.assertEqual([f["path"] for f in findings], ["bogusTop", "plugins[0].version"])
+        self.assertEqual({f["level"] for f in findings}, {"warning"})
+
+    def test_errors_and_advice_excluded(self):
+        out = kit_common.strip_directory_checks(_samples.PLUGIN_ERROR)
+        findings = kit_common.parse_findings(out)
+        self.assertEqual([(f["level"], f["path"]) for f in findings], [("error", "name"), ("error", "version")])
+
+    def test_provides_not_counted(self):
+        out = kit_common.strip_directory_checks(_samples.PLUGIN_WARNING_WITH_DIRECTORY_CHECKS)
+        self.assertEqual([f["path"] for f in kit_common.parse_findings(out)], ["bogus"])
+
+    def test_plugin_json_path_in_marketplace(self):
+        text = "⚠ Found 1 warning:\n\n  ❯ plugins[0] plugin.json → version: No version specified.\n\n✔ Validation passed with warnings\n"
+        findings = kit_common.parse_findings(text)
+        self.assertEqual(findings[0]["path"], "plugins[0] plugin.json → version")
+        self.assertEqual(findings[0]["message"], "No version specified.")
+
+
+if __name__ == "__main__":
+    unittest.main()
