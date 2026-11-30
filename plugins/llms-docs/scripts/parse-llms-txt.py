@@ -3675,8 +3675,11 @@ def _nonneg_int(text: str) -> int:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """The command-line parser of ``main()``. Reads only ``sys.argv[0]`` (the
-    ``prog``) and ``default_cache_dir()`` (the ``--cache-dir`` default)."""
+    """The command-line parser of ``main()``. Building it reads this module's
+    ``cmd_*`` functions, ``_common``'s ``DEFAULT_*`` values,
+    ``default_cache_dir()`` (the ``--cache-dir`` default), the ``prog`` (from
+    ``sys.argv[0]``, or from 3.14 how Python was started) and, from 3.14,
+    whether argparse colors."""
     parser = argparse.ArgumentParser(description="Progressive loader for any llms-full.txt described in sources.json")
     sub = parser.add_subparsers(dest="command", required=True)
 

@@ -38,6 +38,18 @@ class TestSingleTestInvocation(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertNotIn("ModuleNotFoundError", res.stderr)
 
+    def test_unittest_single_class(self):
+        res = subprocess.run(
+            [sys.executable, "-m", "unittest",
+             "scripts.tests.test_common.ParseLlmsIndexTest", "-v"],
+            cwd=str(_PLUGIN_ROOT),
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertNotIn("ModuleNotFoundError", res.stderr)
+
     def test_pytest_single_node_id_if_available(self):
         """pytest が入っている環境でのみ確認する (標準ライブラリのみの方針上、
         pytest 自体は本 plugin の実行要件ではないため未インストールは skip)。"""

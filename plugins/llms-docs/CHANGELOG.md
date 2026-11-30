@@ -4,13 +4,13 @@ All notable changes to this plugin will be documented here.
 
 ## [0.57.5] - 2026-11-28
 
-### テスト整理 (挙動の変更なし): suite を速くし、重複 2 件を消す
+### テスト整理 (挙動の変更なし): suite を速くし、重複 1 件を消す
 
 - 製品: `parse-llms-txt.py` の `main()` から `build_parser()` を切り出しただけ (CLI の引数・出力・終了コードは変えない)
-- suite の時間: `_loader.run_cli` が CLI を実行するたびに argparse の parser (7 subcommand) を作り直していたのを、(module, prog, `default_cache_dir()`) をキーに覚えるようにした。`LLMS_DOCS_TEST_VERIFY_PARSER_MEMO=1` で流すと、覚えた parser と新しく作った parser の両方で `parse_args` し、Namespace・終了コード・stdout・stderr が一致することを毎回確かめる検証版になる
+- suite の時間: `_loader.run_cli` が CLI を実行するたびに argparse の parser (7 subcommand) を作り直していたのを、parser を作るときに読むもの (prog・`default_cache_dir()`・束ねる `cmd_*` 関数・`_common` の `DEFAULT_*`・3.14 の色の有無) をキーに覚えるようにした。parser を覚えた後で `cmd_*` や `DEFAULT_*` を patch したテストも、patch した値を見る (回帰テスト 2 件)。`LLMS_DOCS_TEST_VERIFY_PARSER_MEMO=1` で流すと、覚えた parser と新しく作った parser の両方で `parse_args` し、Namespace・終了コード・stdout・stderr が一致することを毎回確かめる検証版になる
 - テスト用 HTTP サーバーの `serve_forever` に `poll_interval=0.01` を渡し、`shutdown()` が 0.5 秒待つのをやめた。待ちの定数も短くした (robots の barrier 0.5 → 0.1 秒、page fetch の delay 0.2 → 0.05 秒と sleep 0.3 → 0.05 秒)。`SkillCommandTableTest` の `--help` は subprocess ではなくプロセス内で呼ぶ
-- 削除 2 件 (重複): `CorpusHintArgsTest.test_missing_max_age_attribute_is_treated_as_absent` (同じクラスの `test_default_cache_dir_and_no_file_yields_nothing` と本体が同じ)、`TestSingleTestInvocation.test_unittest_single_class` (`test_unittest_single_method` と同じ経路)。それぞれが殺していた変異を残りのテストが殺すことを確かめた
-- テストのメソッド 1,221 → 1,219 (削除した 2 件の分だけ)、assert 3,649 → 3,646 (同じ 3 件)。suite の実時間は約 25 秒から約 10〜14 秒
+- 削除 1 件 (重複): `CorpusHintArgsTest.test_missing_max_age_attribute_is_treated_as_absent` (同じクラスの `test_default_cache_dir_and_no_file_yields_nothing` と本体が同じ)。殺していた変異を残りのテストが殺すことを確かめた。`TestSingleTestInvocation.test_unittest_single_class` は README のクラス単位の実行例を走らせる実障害の回帰テストなので残す
+- テストのメソッド 1,221 → 1,222 (削除 1 件、足した回帰テスト 2 件)、assert 3,645 → 3,647 (`test_*.py` 中の `.assert` の出現数)、suite の実行件数 1,373 → 1,374。suite の実時間は約 25 秒から約 10 秒
 
 ## [0.57.4] - 2026-11-25
 

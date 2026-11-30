@@ -527,8 +527,9 @@ class ReadmeFetchShapeTest(unittest.TestCase):
 
 
 def _help_options(*argv: str) -> set:
-    # In this process: what the command prints for ``--help`` does not depend
-    # on how it is started. COLUMNS is the width a subprocess falls back to.
+    # In this process: the options ``--help`` lists do not depend on how the
+    # command is started (from 3.14 the usage line's prog does, and has no
+    # option in it). COLUMNS is the width a subprocess falls back to.
     with mock.patch.dict(os.environ, {"COLUMNS": "80"}):
         code, out, err = _loader.run_cli(g, [SCRIPT, *argv, "--help"])
     assert code == 0, err

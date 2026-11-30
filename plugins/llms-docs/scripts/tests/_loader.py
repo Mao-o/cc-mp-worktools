@@ -141,13 +141,36 @@ def without_user_sources(test: unittest.TestCase) -> str:
 VERIFY_PARSER_MEMO_ENV = "LLMS_DOCS_TEST_VERIFY_PARSER_MEMO"
 
 _PARSERS: dict = {}
+_BOUND_NAMES: dict = {}
+
+
+def _parser_key(module: ModuleType) -> tuple:
+    """What building *module*'s parser reads that a test can change: the prog
+    (``sys.argv[0]``), ``default_cache_dir()``, the ``cmd_*`` functions it
+    binds (a test that patches one gets a parser that runs the patch), the
+    ``DEFAULT_*`` values of ``_common`` it prints, and whether argparse colors
+    (3.14 formats the subcommands' prog when the parser is built)."""
+    import _common
+    names = _BOUND_NAMES.get(module.__name__)
+    if names is None:
+        names = _BOUND_NAMES[module.__name__] = tuple(k for k in vars(module) if k.startswith("cmd_"))
+    try:
+        from _colorize import can_colorize
+    except ImportError:  # before 3.13
+        color = None
+    else:
+        color = can_colorize()
+    return (module.__name__, os.path.basename(sys.argv[0]), _common.default_cache_dir(),
+            tuple(getattr(module, n) for n in names),
+            (_common.DEFAULT_MAX_AGE_SECONDS, _common.DEFAULT_MAX_CONTENT_CHARS,
+             _common.DEFAULT_MAX_SNIPPET_CHARS),
+            color)
 
 
 def _fresh_or_remembered_parser(module: ModuleType, build):
     """``build_parser`` for *module*: the parser ``build()`` makes, remembered
-    per (module, prog, ``default_cache_dir()``), which is all building it reads
-    (a test that patches a ``cmd_*`` function the parser binds must not use
-    ``run_cli``; the verifying run below shows it). Building the parser (7
+    per ``_parser_key(module)``: what building it reads that a test can
+    change. Building the parser (7
     subcommands) was most of the cost of each of the thousands of CLI runs in
     the suite. ``parse_args`` returns a new Namespace each time and no option
     has a mutable default, so a run cannot leave anything in the parser.
@@ -156,8 +179,7 @@ def _fresh_or_remembered_parser(module: ModuleType, build):
     also run on a freshly built parser and the Namespace, exit code, stdout
     and stderr of the two must be equal: the check of the remembering.
     """
-    import _common
-    key = (module.__name__, os.path.basename(sys.argv[0]), _common.default_cache_dir())
+    key = _parser_key(module)
     remembered = _PARSERS.get(key)
     if remembered is None:
         remembered = _PARSERS[key] = build()
