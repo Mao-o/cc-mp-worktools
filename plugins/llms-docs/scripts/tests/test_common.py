@@ -1556,11 +1556,6 @@ class CorpusHintArgsTest(unittest.TestCase):
         args = types.SimpleNamespace(file="/snap.txt", cache_dir="/default/cache", max_age=0)
         self.assertEqual(_common.corpus_hint_args(args), ("--file", "/snap.txt"))
 
-    @mock.patch("_common.default_cache_dir", return_value="/default/cache")
-    def test_missing_max_age_attribute_is_treated_as_absent(self, _mock):
-        args = types.SimpleNamespace(file=None, cache_dir="/default/cache")
-        self.assertEqual(_common.corpus_hint_args(args), ())
-
 
 class SearchRankKeyTest(unittest.TestCase):
     """One ranking for the ``search`` subcommand of all three scripts

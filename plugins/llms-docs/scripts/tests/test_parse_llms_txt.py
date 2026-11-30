@@ -1446,5 +1446,24 @@ class CliTest(unittest.TestCase):
         self.assertIn(" nextjs,", configured)  # bundled presets are listed too
 
 
+class RunCliParserMemoTest(unittest.TestCase):
+    """``_loader.run_cli`` remembers the parser; a test that patches what the
+    parser binds or prints still sees its patch."""
+
+    def setUp(self):
+        _loader.run_cli(generic, ["parse-llms-txt.py", "sources"])  # fills the memo, as an earlier test would
+
+    def test_a_patched_command_is_the_one_that_runs(self):
+        with mock.patch.object(generic, "cmd_sources") as cmd:
+            _loader.run_cli(generic, ["parse-llms-txt.py", "sources"])
+        cmd.assert_called_once()
+
+    def test_a_patched_default_shows_in_help(self):
+        with mock.patch.object(_common, "DEFAULT_MAX_SNIPPET_CHARS", 77):
+            code, out, _err = _loader.run_cli(generic, ["parse-llms-txt.py", "search-content", "--help"])
+        self.assertEqual(code, 0)
+        self.assertRegex(out, r"default:\s+77\)")
+
+
 if __name__ == "__main__":
     unittest.main()
