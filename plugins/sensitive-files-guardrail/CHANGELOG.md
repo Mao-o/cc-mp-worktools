@@ -33,6 +33,68 @@ commit 52113a1 で完了)。
 - 上記完了後に `.claude-plugin/plugin.json` を 1.0.0 に bump し、本セクションを
   `## 1.0.0` として cut する
 
+## 0.36.7
+
+**ログ・ローテーションの lock・Stop の報告済み集合 (stop-ack) とその一時ファイルも、通常のファイルだけを使う。どれかが FIFO でも hook が止まらずに判定を返す (patch bump)。**
+
+- 0.36.5 (git の pointer) と 0.36.6 (patterns) で直したのと同じ型が、hook が読み書きする自分のファイルに
+  4 つ残っていた。どれも FIFO だと open が相手 (書きなら読み手、読みなら書き手) を待って戻らず、hook が
+  Claude Code の hook timeout で打ち切られていた (打ち切られた hook の出力は捨てられ、ツール呼出は検証
+  されずに通る。Stop は block が届かない):
+  - ログ (既定の `~/.claude/logs/redact-hook.log` か `SFG_LOG_PATH` の先): ログを書く呼出 (Read の deny・
+    Bash の分類など) の hook が止まっていた
+  - ローテーションの lock (`<log>.lock`): 閾値 (5MB) を超えたログに書く呼出の hook が止まっていた
+  - 自分の session の stop-ack の state (`~/.claude/sensitive-files-guardrail/stop-ack/<session_id>`):
+    Stop hook が止まっていた。GC の「自分が書いた形か」の読みも同じ読みだった (GC は先に `is_file()` で
+    通常のファイルに絞っているので、実際には止まらない)
+  - stop-ack の一時ファイル (`.<session_id>.tmp`): block を送出した後の保存で止まり、送出した block も
+    捨てられていた
+- 開き方を `hooks/_shared/nonblocking.py` の 1 か所にまとめた: `O_NONBLOCK` で開き (読みは書き手を待たず、
+  書きは読み手がいなければ `ENXIO` ですぐ失敗する)、`fstat` で通常のファイルと確かめてから使う。git の
+  pointer と patterns の読み (0.36.5 / 0.36.6 は同じ手順を 2 か所に書いていた) も同じものを使う。通常の
+  ファイルでないもの (FIFO・デバイス・ディレクトリ。`/dev/null` と端末を含む) は使わない:
+  - ログは書かずに続け、lock はローテーションを譲る (lock を取れないときと同じ。ログは伸び続けるが失わない)。
+    判定は変わらない
+  - stop-ack の state は「記録が無い」= block する側で、stderr に `stop_ack_unavailable: load:NotRegularFileError`
+    を出す。一時ファイルは保存しない (次回も block する側) で、`save:<型の名前>` を出す
+  - 通常のファイルを指す symlink と hard link は今までどおり使う。通常のファイルの読み書き (追記・置き換え・
+    UTF-8・改行の読み替え・作るときの permission) は変わらない
+- 0.36.6 と結果が変わる入力 (止まる形のほかに、下の「比較」で差が出たもの)。hook が返す判定 (deny / allow /
+  block) が変わる形は無い。ただし `SFG_LOG_PATH=/dev/stdout` では、0.36.6 の出力が JSON として読めなかった
+  ので、Claude Code に届く結果が変わる (下の 2 つ目):
+  - 読み手のいる FIFO・端末のログ: 0.36.6 はそこへ行を書いていた。0.36.7 は書かない
+  - `SFG_LOG_PATH` が hook 自身の標準エラー・標準出力 (`/dev/stderr`・`/dev/stdout`。Claude Code の下では pipe):
+    0.36.6 はそこへログの行を書いていた。0.36.7 は書かない (ログは残らない)。`/dev/stdout` では 0.36.6 の
+    判定の JSON の前にログの行が混ざり、hook の出力が JSON として読めなかった (Read `.env`・Bash `cat .env` の
+    どちらでも測った)。0.36.7 は判定の JSON だけを返す。標準エラーを通常のファイルへリダイレクトしている
+    ときは `/dev/stderr` も今までどおり書く
+  - `/dev/null` を指す lock: 0.36.6 は lock を取れてローテーションしていた。0.36.7 はローテーションを譲る
+    (ログは伸び続ける)
+  - 読み手のいる FIFO の lock (Linux。未実測): lock の比較は macOS で測った。macOS は FIFO の fd に flock
+    できないので、0.36.6 でもローテーションを譲っていて差が出なかった。Linux の flock はファイルの種類を
+    問わないので、0.36.6 ではここでローテーションしていた形が、0.36.7 では譲る側に変わる見込み
+  - `/dev/null` を指す state: 0.36.6 は空の state として黙って読んでいた。0.36.7 は
+    `load:NotRegularFileError` を出す (どちらも記録が無い扱いで block する)
+  - ディレクトリの state: warning の型の名前が `IsADirectoryError` から `NotRegularFileError` に変わるだけ
+  - 読み手のいる FIFO・`/dev/null` を指す symlink の一時ファイル: 0.36.6 はそこへ書いた後、FIFO や symlink
+    そのものを state のパスへ移していた (FIFO なら次の Stop から state の読みで止まり、`/dev/null` なら
+    記録が残らない)。0.36.7 は書かずに `save:NotRegularFileError` を出し、state を作らない
+- 比較: ログ 12 形・lock 7 形 (閾値を超えたログの隣)・state 12 形・一時ファイル 8 形 (通常のファイル・無い・
+  大きい・通常のファイルを指す symlink・hard link・行き先の無い symlink・ディレクトリ・FIFO・FIFO を指す
+  symlink・読み手 / 書き手のいる FIFO・`/dev/null`・端末・UTF-8 でない・前回の残り) の 39 の世界で、redact
+  hook の判定 4 件 (Read `.env` / Read `README.md` / Bash `ls` / Bash `cat .env`) と Stop hook の判定、
+  ログの行数・ローテーションの有無・state の中身・FIFO の読み手に届いた byte 数を 0.36.6 と比べた。0.36.6 で
+  止まる呼出 18 件 (redact は 4 つの世界でログを書く 3 件ずつの 12 件、Stop は 6 つの世界の 6 件) は 0.36.7 で
+  0 件で、通常のファイルのときと同じ判定を返す。判定の遷移は止まっていた呼出の 18 件だけ (旧 deny → 新 allow・
+  旧 allow → 新 deny は 0 件)。通常のファイルの形 (無い・大きい・通常のファイルを指す symlink・hard link・
+  行き先の無い symlink・UTF-8 でない state・前回の残りの一時ファイル) は、判定も副作用もすべて変わらない
+  (差が出なかったのは 39 の世界のうち 22)
+- テスト: `tests/test_log_nonblocking.py` (redact、9 件)・`tests/test_nonblocking_open.py` (redact、7 件)・
+  `check-sensitive-files/tests/test_fifo_stop_ack.py` (Stop、11 件) を足した。通常のファイルでないものを
+  読み書きする呼出は別プロセスで timeout を付けて流し、止まったら FAIL にする (0.36.6 の開き方に戻すと、
+  ログ・lock・state・GC の形の確認・一時ファイルの FIFO の形と、hook の起動の形が落ちる)。既存テストの
+  書き換えは無い。redact 1,253 → **1,269**、check 239 → **250**
+
 ## 0.36.6
 
 **patterns ファイルは通常のファイルだけを読む。4 つの tier のどれかが FIFO でも、hook が止まらずに判定を返す (patch bump)。**

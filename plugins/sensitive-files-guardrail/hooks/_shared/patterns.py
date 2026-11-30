@@ -82,9 +82,11 @@ from __future__ import annotations
 
 import os
 import re
-import stat
 from pathlib import Path
 from typing import Callable, Iterable, Optional, Sequence, Union
+
+from .nonblocking import NotRegularFileError, open_regular_nonblocking, read_regular_text
+
 
 class PatternsDecodeError(OSError):
     """patterns ファイルが UTF-8 として読めない (0.34.1)。
@@ -110,17 +112,9 @@ class PatternsNotRegularFileError(OSError):
     ``warn_callback`` + その tier を読まない)。``FileNotFoundError`` の subclass
     にしないのは、user tier が「無い」扱いになって旧パスへの fallback に進まない
     ようにするため (今までの「ある (exists) が読めない」と同じ扱いに揃える)。
+    0.36.7 から読みは共通の ``_shared.nonblocking`` を通り、その
+    ``NotRegularFileError`` をこの型に読み替える (名前は warning に出るので変えない)。
     """
-
-
-# patterns ファイルと git の pointer を開くときのフラグ (0.36.6 で
-# ``_read_patterns_text`` と ``_read_git_pointer_file`` (0.36.5) が共有する)。
-# ``O_NONBLOCK`` で FIFO の open が書き手を待たずに戻り、``O_BINARY`` で Windows
-# の C ランタイムに改行を変換させない (改行の読み替えは上に被せるテキストモードの
-# wrapper が ``Path.read_text`` / ``open()`` と同じく行う)。どちらも無い OS では 0。
-_NONBLOCKING_READ_FLAGS = (
-    os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
-)
 
 
 def _read_patterns_text(path: Path) -> str:
@@ -140,7 +134,8 @@ def _read_patterns_text(path: Path) -> str:
     (打ち切られた hook の出力は捨てられ、ツール呼出は検証されずに通る)。
     ``/dev/zero`` のようなデバイスは読み終わらない。そこで
     ``_read_git_pointer_file`` (0.36.5) と同じく ``O_NONBLOCK`` で開き、
-    ``fstat`` で通常のファイルと確かめてから読む。通常のファイルでないもの
+    ``fstat`` で通常のファイルと確かめてから読む (0.36.7 から手順は
+    ``_shared.nonblocking.read_regular_text`` に寄せた)。通常のファイルでないもの
     (FIFO・デバイス・ディレクトリ。``/dev/null`` を含む) は読まずに
     ``PatternsNotRegularFileError`` (``OSError``) を投げる = patterns を読めない
     扱い。symlink は開くときに辿るので、通常のファイルを指す symlink は今まで
@@ -151,19 +146,12 @@ def _read_patterns_text(path: Path) -> str:
     (テキストモードの wrapper を fd に被せる: strict な decode、改行の読み替え、
     上限なし)。close の OSError も ``Path.read_text`` と同じくそのまま投げる。
     """
-    fd = os.open(path, _NONBLOCKING_READ_FLAGS)
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise PatternsNotRegularFileError("not a regular file")
-        f = os.fdopen(fd, "r", encoding="utf-8-sig")
-    except BaseException:
-        os.close(fd)
-        raise
-    with f:
-        try:
-            return f.read()
-        except UnicodeDecodeError as e:
-            raise PatternsDecodeError(f"not valid UTF-8: {e.reason}") from e
+        return read_regular_text(path, "utf-8-sig")
+    except NotRegularFileError:
+        raise PatternsNotRegularFileError("not a regular file") from None
+    except UnicodeDecodeError as e:
+        raise PatternsDecodeError(f"not valid UTF-8: {e.reason}") from e
 
 
 _PREFERRED_SUBPATH = Path(".claude") / "sensitive-files-guardrail" / "patterns.local.txt"
@@ -457,10 +445,9 @@ def _read_git_pointer_file(path: str) -> Optional[str]:
     いた (main repo を指すときは worktree のファイルを評価する呼出だけ)。そこで ``O_NONBLOCK`` で開き (FIFO の
     open がすぐ戻る)、``fstat`` で通常のファイルと確かめてから読む。通常の
     ファイルでないもの (FIFO・デバイス・ディレクトリ) は読まずに None
-    (= 今までの「読めない pointer」と同じ扱い)。通常のファイルの読みは
-    ``O_NONBLOCK`` の影響を受けない。``O_NONBLOCK`` / ``O_BINARY`` の無い OS
-    では 0 として扱う (Windows に FIFO のパスは無く、``O_BINARY`` は
-    ``open()`` と同じく C ランタイムに改行を変換させないため)。
+    (= 今までの「読めない pointer」と同じ扱い)。開き方は 0.36.7 から
+    ``_shared.nonblocking.open_regular_nonblocking`` (patterns・ログ・stop-ack と
+    共通)。
 
     読みは 0.36.4 までの ``open(path, "r", ...)`` と同じテキストモードの
     wrapper を fd に被せて行う (改行の読み替えと「先頭 N **文字**」の上限を
@@ -468,12 +455,10 @@ def _read_git_pointer_file(path: str) -> Optional[str]:
     そのまま投げる。
     """
     try:
-        fd = os.open(path, _NONBLOCKING_READ_FLAGS)
+        fd = open_regular_nonblocking(path, os.O_RDONLY)
     except OSError:
         return None
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            return None
         with os.fdopen(
             fd, "r", encoding="utf-8", errors="replace", closefd=False
         ) as f:

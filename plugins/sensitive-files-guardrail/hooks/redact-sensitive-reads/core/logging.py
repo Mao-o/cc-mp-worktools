@@ -44,6 +44,8 @@ import sys
 import time
 from pathlib import Path
 
+from _shared.nonblocking import open_regular_nonblocking, write_regular_text
+
 try:  # pragma: no cover - 非対応 OS 側の分岐は CI で踏まない
     import fcntl
 except ImportError:  # Windows には fcntl が無い
@@ -217,6 +219,13 @@ def _rotate_if_needed(path: Path) -> None:
     直列化できないまま rename するとログを失う方向に倒れるため、ファイルが
     伸び続ける方 (データを失わない方) を選ぶ。なお本 plugin は現状 Windows
     非対応 (README「互換性」) なので実運用上の分岐ではない。
+
+    lock ファイルは**待たずに開き、通常のファイルのときだけ使う** (0.36.7)。
+    0.36.6 までは素の ``os.open`` だったので、lock が読み手のいない FIFO だと
+    open が読み手を待って戻らず、閾値を超えたログに書く呼出のたびに hook が
+    hook timeout で打ち切られていた。通常のファイルでない lock (FIFO・デバイス・
+    ディレクトリ) ではローテーションを譲る (lock を取れないときと同じ。ログは
+    伸び続けるが失わない)。
     """
     if fcntl is None:
         return
@@ -227,7 +236,9 @@ def _rotate_if_needed(path: Path) -> None:
     except OSError:
         return
     try:
-        lock_fd = os.open(str(path) + ".lock", os.O_CREAT | os.O_WRONLY, 0o600)
+        lock_fd = open_regular_nonblocking(
+            str(path) + ".lock", os.O_CREAT | os.O_WRONLY, 0o600
+        )
     except OSError:
         return
     try:
@@ -261,12 +272,21 @@ def _append(line: str) -> None:
 
     ディレクトリ作成 / ローテーション / 書込みのいずれの失敗も握りつぶす
     (hook の責務ではない)。
+
+    ログは**待たずに開き、通常のファイルにだけ書く** (0.36.7)。0.36.6 までは
+    ``LOG_PATH.open("a")`` で開いていたので、ログ (既定の
+    ``~/.claude/logs/redact-hook.log`` か ``SFG_LOG_PATH`` の先) が読み手の
+    いない FIFO だと open が読み手を待って戻らず、ログを書く呼出 (Read の deny・
+    Bash の分類など) の hook が hook timeout で打ち切られていた (打ち切られた
+    hook の出力は捨てられ、ツール呼出は検証されずに通る)。通常のファイルでない
+    もの (FIFO・デバイス・ディレクトリ。``/dev/null`` や端末を含む) には書かずに
+    続ける (判定は変えない)。書き方 (追記・UTF-8・改行・作るときの permission) は
+    ``LOG_PATH.open("a", encoding="utf-8")`` と同じ。
     """
     try:
         LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
         _rotate_if_needed(LOG_PATH)
-        with LOG_PATH.open("a", encoding="utf-8") as f:
-            f.write(line)
+        write_regular_text(LOG_PATH, line, "utf-8", append=True)
     except OSError:
         pass
 
