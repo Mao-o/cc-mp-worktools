@@ -558,8 +558,17 @@ exclude を重ねる運用が安全:
 
 - `~/.claude/sensitive-files-guardrail/patterns.local.txt`
 
-呼出側 (`load_patterns`) は ``read_text()`` を試して、FileNotFoundError は
+呼出側 (`load_patterns`) は ``_read_patterns_text`` で読み、FileNotFoundError は
 ローカル拡張なしとして黙殺、それ以外の OSError は ``warn_callback`` に渡す。
+
+``_read_patterns_text`` は 4 つの tier (既定・repo 同梱・user・旧パス) に共通の読みで、
+**通常のファイルだけを読む** (0.36.6。git の pointer の読みと同じく `O_NONBLOCK` で
+開いて `fstat` で確かめる)。FIFO・デバイス (`/dev/null` を含む)・ディレクトリは開いても
+読まずに `PatternsNotRegularFileError` (`OSError`) = 読めない patterns として扱う: 既定
+なら `patterns_unavailable`、他の tier なら `warn_callback` + その tier を読まない
+(`FileNotFoundError` ではないので、user tier が FIFO でも旧パスへは fallback しない)。
+通常のファイルを指す symlink は今までどおり読む。0.36.5 までは書き手のいない FIFO で
+読みが止まり、hook timeout で検証が飛んでいた。
 
 0.4.0〜0.5.x で存在した複数形 ``_resolve_local_patterns_paths`` (preferred +
 fallback の 2-tier) は 0.6.0 で撤去した。

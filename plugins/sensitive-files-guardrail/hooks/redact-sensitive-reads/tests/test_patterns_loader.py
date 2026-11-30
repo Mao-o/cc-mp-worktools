@@ -11,6 +11,7 @@ fallback 読み込み + 移行警告を追加。新パスが無く旧パスが�
 """
 from __future__ import annotations
 
+import contextlib
 import importlib
 import os
 import sys
@@ -77,6 +78,23 @@ def _make_default_patterns_file(tmp: Path, lines: list[str]) -> Path:
     return f
 
 
+def _failing_open(matches, exc: OSError):
+    """``matches(path)`` が真のパスを開く ``os.open`` だけを ``exc`` で失敗させる。
+
+    patterns は 0.36.6 から ``os.open`` で開いて通常のファイルと確かめてから読む (FIFO で止まらない
+    ため。``_shared.patterns._read_patterns_text``)。それまでは ``Path.read_text`` を差し替えていた。
+    他のファイル (ログなど) の ``os.open`` はそのまま通す。
+    """
+    real_open = os.open
+
+    def fake_open(path, flags, *args, **kwargs):
+        if matches(os.fspath(path)):
+            raise exc
+        return real_open(path, flags, *args, **kwargs)
+
+    return mock.patch.object(os, "open", fake_open)
+
+
 class TestCorePatternsLoader(BaseWithIsolatedHome):
     """redact-sensitive-reads/core/patterns.py の挙動。"""
 
@@ -106,20 +124,23 @@ class TestCorePatternsLoader(BaseWithIsolatedHome):
         )
 
     def test_local_oserror_emits_warning_and_keeps_default(self):
-        from core.patterns import load_patterns
+        from core import patterns as core_patterns
         default_file = _make_default_patterns_file(
             Path(self.tmp), ["*.pem", "!*.pub"]
         )
-        original_read_text = Path.read_text
+        # 読めれば rule が増えるファイルを置く (失敗の注入が効かないと rule に現れる)
+        self._write_preferred("!foo.pem\n")
 
-        def fake_read_text(self_path: Path, *args, **kwargs):
-            if self_path.name == "patterns.local.txt":
-                raise PermissionError("mock permission denied")
-            return original_read_text(self_path, *args, **kwargs)
-
-        with mock.patch.object(Path, "read_text", fake_read_text):
-            rules = load_patterns(default_file)
+        with _failing_open(
+            lambda p: os.path.basename(p) == "patterns.local.txt",
+            PermissionError("mock permission denied"),
+        ), mock.patch.object(core_patterns.L, "log_error") as mock_log:
+            rules = core_patterns.load_patterns(default_file)
         self.assertEqual(rules, [("*.pem", False), ("*.pub", True)])
+        self.assertIn(
+            mock.call("local_patterns_unavailable", "PermissionError"),
+            mock_log.call_args_list,
+        )
 
     def test_parse_skips_blank_and_comments(self):
         from core.patterns import _parse_patterns_text
@@ -254,22 +275,15 @@ class TestSharedLegacyFallback(BaseWithIsolatedHome):
         """旧パス読込で FileNotFound 以外の OSError → warn_callback に委譲・migrate 無発火。"""
         from _shared.patterns import load_patterns
         default_file = _make_default_patterns_file(Path(self.tmp), ["*.pem"])
-        self._write_legacy("!keep.pem\n")  # 存在はするが read で OSError を強制
-        original_read_text = Path.read_text
-
-        def fake_read_text(self_path: Path, *args, **kwargs):
-            # 旧パス (sensitive-files-guard 配下) の read だけ失敗させる
-            if (
-                self_path.name == "patterns.local.txt"
-                and "sensitive-files-guard" in str(self_path)
-                and "sensitive-files-guardrail" not in str(self_path)
-            ):
-                raise PermissionError("mock permission denied")
-            return original_read_text(self_path, *args, **kwargs)
+        legacy = self._write_legacy("!keep.pem\n")  # 存在はするが open で OSError を強制
 
         warn_calls: list[str] = []
         migrate_calls: list[str] = []
-        with mock.patch.object(Path, "read_text", fake_read_text):
+        # 旧パス (sensitive-files-guard 配下) の open だけ失敗させる
+        with _failing_open(
+            lambda p: os.path.normpath(p) == os.path.normpath(str(legacy)),
+            PermissionError("mock permission denied"),
+        ):
             rules = load_patterns(
                 default_file,
                 warn_callback=warn_calls.append,
@@ -652,10 +666,9 @@ class TestProjectCommittedPatternsTier(BaseWithIsolatedHome):
         self._write_project("!x.pem\n")
         calls: list[str] = []
 
-        def boom(_self, *a, **k):
-            raise PermissionError("nope")
-
-        with mock.patch.object(Path, "read_text", boom):
+        with _failing_open(
+            lambda p: os.path.basename(p) == "patterns.txt", PermissionError("nope")
+        ):
             rules = P._load_project_patterns(
                 str(self.proj), calls.append, None, [str(self.proj)], None
             )
@@ -1132,23 +1145,33 @@ class TestCheckerLoaderContract(BaseWithIsolatedHome):
 
 
 
-def _windows_like_read_text(monkey_encoding: str = "cp1252"):
-    """``Path.read_text`` の **encoding 省略時**だけ非 UTF-8 locale を模擬する。
+@contextlib.contextmanager
+def _windows_like_text_open(monkey_encoding: str = "cp1252"):
+    """テキストモードの ``os.fdopen`` の **encoding 省略時**だけ非 UTF-8 locale を模擬する。
 
-    Windows で ``PYTHONUTF8`` が無いときの ``read_text()`` 既定 (locale の
+    Windows で ``PYTHONUTF8`` が無いときのテキストモードの既定 (locale の
     ANSI code page、西欧なら cp1252) を再現する。``encoding`` を明示した呼出は
     そのまま通すので、本体側が encoding を明示していれば影響を受けない =
     「明示を外す mutation で落ちる」床テストになる。CPython の locale encoding
     は C 層で決まり Python から差し替えられないため、この wrapper で代用する。
+
+    patterns は 0.36.6 から ``os.open`` で開いた fd に ``os.fdopen`` でテキストモードを
+    被せて読む (``_shared.patterns._read_patterns_text``)。それまでは ``Path.read_text`` を
+    差し替えていた。読みが ``os.fdopen`` を通らなくなるとこの模擬が空振りするので、
+    テキストモードで呼ばれた回数を yield し、呼出側が 1 回以上であることを確かめる。
     """
-    original = Path.read_text
+    original = os.fdopen
+    calls: list[str] = []
 
-    def read_text(self, encoding=None, errors=None, *args, **kwargs):
-        if encoding is None:
-            encoding = monkey_encoding
-        return original(self, encoding=encoding, errors=errors, *args, **kwargs)
+    def fdopen(fd, mode="r", buffering=-1, encoding=None, *args, **kwargs):
+        if "b" not in mode:
+            calls.append(mode)
+            if encoding is None:
+                encoding = monkey_encoding
+        return original(fd, mode, buffering, encoding, *args, **kwargs)
 
-    return mock.patch.object(Path, "read_text", read_text)
+    with mock.patch.object(os, "fdopen", fdopen):
+        yield calls
 
 
 class TestPatternsFilesAreReadAsUtf8(BaseWithIsolatedHome):
@@ -1162,11 +1185,20 @@ class TestPatternsFilesAreReadAsUtf8(BaseWithIsolatedHome):
     そのまま上へ抜ける。
     """
 
+    def _load_under_non_utf8_locale(self, load):
+        """``load()`` を cp1252 既定の模擬の下で呼ぶ。例外は FAIL にし、模擬を通ったことを確かめる。"""
+        with _windows_like_text_open() as calls:
+            try:
+                rules = load()
+            except Exception as e:  # noqa: BLE001
+                self.fail(f"cp1252 既定の環境で {type(e).__name__} が抜けた")
+        self.assertTrue(calls, "patterns の読みが os.fdopen を通っていない (模擬が空振り)")
+        return rules
+
     def test_bundled_patterns_load_under_non_utf8_locale(self):
         """同梱 patterns.txt が cp1252 既定の環境でも読める (CI 実測の再現)。"""
         from core.patterns import SHARED_PATTERNS, load_patterns
-        with _windows_like_read_text():
-            rules = load_patterns(SHARED_PATTERNS)
+        rules = self._load_under_non_utf8_locale(lambda: load_patterns(SHARED_PATTERNS))
         self.assertIn((".env", False), rules)
 
     def test_local_rule_with_non_ascii_name_is_not_mojibaked(self):
@@ -1179,8 +1211,7 @@ class TestPatternsFilesAreReadAsUtf8(BaseWithIsolatedHome):
         from core.patterns import load_patterns
         default_file = _make_default_patterns_file(Path(self.tmp), ["*.pem"])
         self._write_preferred("# ローカル追加\n秘密.txt\n")
-        with _windows_like_read_text():
-            rules = load_patterns(default_file)
+        rules = self._load_under_non_utf8_locale(lambda: load_patterns(default_file))
         self.assertIn(("秘密.txt", False), rules)
 
     def test_default_patterns_with_japanese_comment(self):
@@ -1189,8 +1220,7 @@ class TestPatternsFilesAreReadAsUtf8(BaseWithIsolatedHome):
         default_file = _make_default_patterns_file(
             Path(self.tmp), ["# あいう", "*.pem"]
         )
-        with _windows_like_read_text():
-            rules = load_patterns(default_file)
+        rules = self._load_under_non_utf8_locale(lambda: load_patterns(default_file))
         self.assertEqual(rules, [("*.pem", False)])
 
 
@@ -1211,7 +1241,10 @@ class TestUndecodablePatternsAreReportedNotRewritten(BaseWithIsolatedHome):
         local = self._write_preferred("")
         local.write_bytes("秘密.txt\n".encode("cp932"))
         warned: list[str] = []
-        rules = load_patterns(default_file, warn_callback=warned.append)
+        try:
+            rules = load_patterns(default_file, warn_callback=warned.append)
+        except Exception as e:  # noqa: BLE001
+            self.fail(f"読めない user tier で {type(e).__name__} が抜けた")
         self.assertEqual(warned, ["PatternsDecodeError"], "読めないことを警告していない")
         self.assertEqual(rules, [("*.pem", False)], "化けた rule を黙って足している")
 
@@ -1220,9 +1253,14 @@ class TestUndecodablePatternsAreReportedNotRewritten(BaseWithIsolatedHome):
         from _shared.patterns import PatternsDecodeError, load_patterns
         default_file = Path(self.tmp) / "patterns.txt"
         default_file.write_bytes(b"*.pem\n\xff\xfe\n")
-        with self.assertRaises(PatternsDecodeError) as ctx:
+        try:
             load_patterns(default_file)
-        self.assertIsInstance(ctx.exception, OSError)
+        except PatternsDecodeError as e:
+            self.assertIsInstance(e, OSError)
+        except Exception as e:  # noqa: BLE001
+            self.fail(f"PatternsDecodeError ではなく {type(e).__name__} が抜けた")
+        else:
+            self.fail("UTF-8 として読めない既定の patterns を読めたことにしている")
 
     def test_leading_bom_does_not_break_the_first_rule(self):
         """Windows のメモ帳が付けうる BOM で 1 行目の rule が死なない。"""
