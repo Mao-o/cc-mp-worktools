@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.1
+
+- 同梱の `loopctl.py`: integrate の排他を、pid を書いたロックファイルから `merge.lock` の `fcntl.flock` に替えた。pid のロックには次の壊れ方があった
+  - 死んだ pid のロックを 2 つの integrate が同時に取り直すと、両方が取れることがあった
+  - 空・中身の読めないロックファイルや、別の process に再利用された pid が残ると、BUSY (exit 6) を返し続けた。範囲外の数が書かれていると例外で止まった
+- flock は process が終われば (kill を含む) OS が外すので、取り直しの手順を無くした。ファイルの中身は読まず、解放してもファイルは消さない。ロックファイルを開けないときと、flock が他の取り手以外の理由で失敗したときは、BUSY ではなくエラー (exit 2) で止まる
+- 写し済みの `loopctl.py` を差し替えるときは、integrate が動いていない間に行う。新版は旧版が書いた pid を読まないので、動いている旧版の integrate と重なる
+- fcntl の無い環境 (Windows) では、integrate はエラー (exit 2) で止まる。他のサブコマンドは動く。README に、integrate は macOS / Linux で使うことを書いた
+- `references/parallel-lane-loop.md`: 統合ブランチの検査中のロックも、pid を書いたファイルではなく OS が持つロックにするよう書き直した
+
 ## 0.1.0
 
 初版。手元のグローバル Skill として使っていた 2 つを plugin に移した。

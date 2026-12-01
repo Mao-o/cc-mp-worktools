@@ -53,6 +53,9 @@ hook は持たず、Skill を呼んだときだけ働きます。
 | `loopctl.py` | 並列レーン型のループの状態記録・統合のひな形。プロジェクト固有の箇所 (docstring の冒頭に列挙) を書き換えて使う |
 | `test_inventory.py` | Python unittest の棚卸し (テストごとの時間・重複と族) |
 
+`loopctl.py` の integrate は `fcntl.flock` で排他を取るので、macOS / Linux で使います (Windows は対象外。
+fcntl の無い環境では integrate だけがエラーで止まります)。
+
 ## 外部送信
 
 plugin のコード (hook・常駐) が送るものはありません。Skill の指示で Claude が外へ書き込むのは、利用者が選んだ次の場合だけです。
