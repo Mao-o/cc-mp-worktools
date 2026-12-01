@@ -300,7 +300,8 @@ class TestUnregisteredButPinned(_Base):
         """固定の案内に、固定と違う値を指す context option は固定とみなされないことを足した (v0.36.9)。
 
         文面は静的で、判定は変えない。固定のある世界で、3 service を 1 コマンドに並べた最長の形でも、文面が
-        permissionDecisionReason として十分に小さい (実測の最長は約 3.8KB) ことを見る。値は出さない。
+        permissionDecisionReason として十分に小さい (実測の最長は約 4.6KB。v0.36.11 で sudo の後ろでの直し方の 1 文を
+        足す前は約 3.8KB) ことを見る。値は出さない。
         """
         self._write_accounts({"github": "me"})
         # チケットの再現: 固定のある世界で、option が固定と違う値を指して deny される
@@ -328,10 +329,14 @@ class TestUnregisteredButPinned(_Base):
                 for option in options:
                     self.assertIn(f"コマンドの {option} が固定と違う値を指すと", reason)
                 self.assertIn("その option を外すか、固定と同じ値にしてください", reason)
+                # v0.36.11: sudo の後ろでの直し方 (静的な 1 文。sudo の無いコマンドの deny にも出る)
+                self.assertEqual(reason.count("sudo の後ろでは、"), 1, reason)
+                self.assertIn("sudo -E か sudo --preserve-env=", reason)
         longest = "aws --profile prod s3 rm s3://b/k; gcloud --account x@example.com run deploy; firebase --project prod-p deploy"
         with mock.patch("subprocess.run", side_effect=FileNotFoundError):
             reason = _reason(dispatch(longest, str(self.project_dir)))
         self.assertEqual(reason.count("その option を外すか、固定と同じ値にしてください"), 3)
+        self.assertEqual(reason.count("sudo の後ろでは、"), 3)
         self.assertLess(len(reason.encode("utf-8")), 8192)
         for value in ("prod-p", "x@example.com", "a@example.com"):
             self.assertNotIn(value, reason)

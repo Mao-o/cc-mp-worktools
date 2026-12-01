@@ -380,6 +380,16 @@ QUERY が緩めるのは「アカウントが期待値と違う」「期待値�
   `_sudo_preserves_env(..., whole_env=True)` が偽) の後ろのシェル経由 wrapper の中身は従来どおり印を付ける。
   収集 env と前置きの印の破棄では、`--preserve-env=LIST` は従来どおり保持に倒す (安全な向きが逆なので
   `whole_env` で切り替える)
+- **env を消す sudo の後ろの CLI が見る env の記録** (v0.36.11): `sudo_env_candidates` が、候補ごとに
+  (sudo が残す起動時の env の名前, CLI に届く代入の値) の記録の集合を返す。残す名前は `_sudo_kept_env`
+  (`_parse_wrapper_flags` で flag 領域を読む。`-E` / 値の無い `--preserve-env` なら記録しない、`--preserve-env=LIST`
+  は LIST の名前)。代入の値は剥がした代入と、自己参照で起動時の値のままの代入 (`_parse_leading_env` の
+  `launch_kept`)。sudo を剥がすたびに `_compose_sudo_env` で重ねる (残す名前は共通部分、前の代入は LIST の外が
+  消える)。分割し直した段は、先頭の段が正規化の最後の記録、2 つ目以降の段がシェル経由 wrapper の中身を取り出した
+  時点の記録、heredoc の行の引用符の外の区切りの後ろの段は記録なし。置換の中のパス付きコマンドを basename に
+  揃えた候補 (0.29.9 / 0.36.7 / 0.36.9 の読み) は、この行を読むシェルの記録に戻す。消費者は
+  `dispatcher._pinned` だけで、hook の env の `is_pinned` に記録ごとの env の `is_pinned` を AND で足す (固定と
+  みなす候補は増えない。候補・読み・照合の env・ほかの印は変えない)。`sudo` の綴りの無いコマンドは分解しない
 - **分割し直した段への前置きの代入の継ぎ方** (v0.30.3): 正規化した結果をもう一度分割する段
   (`_segment_candidates`) は、外側の前置きの代入 (env と印) を由来ごとに継ぐ。heredoc の本文を落とした行
   (`AWS_PROFILE=prod cat <<EOF | aws ...`) は先頭の段だけ (前置きの代入はそのコマンドにだけ効く)。

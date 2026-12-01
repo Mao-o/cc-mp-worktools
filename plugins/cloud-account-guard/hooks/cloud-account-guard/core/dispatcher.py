@@ -868,7 +868,7 @@ def _wrapper_moves(cands, wrapper_chdir) -> bool:
 
 def _pinned(
     svc, inline_env: dict, cands, env_changes: dict, directories, trace: dict | None,
-    context=None, unread_env: dict | None = None,
+    context=None, unread_env: dict | None = None, sudo_env: dict | None = None,
 ) -> bool:
     """期待値の代わりに、公式のディレクトリ単位の固定で決まっているか (v0.19.0)。
 
@@ -903,6 +903,14 @@ def _pinned(
     (v0.30.3。0.30.2 までは inline_env に入らないこの代入を上書きと見ず、hook の env の値を固定として
     通していた。実際の aws は代入した値で動く)。同じキーの素の参照だけで値が hook の env の値のままの代入
     (`AWS_PROFILE=${AWS_PROFILE:-dev} aws ...`) は、印が付かないので上書きに数えない (v0.36.5)。
+
+    sudo_env (`command_parser.sudo_env_candidates` の結果) は、env を消す sudo (`-E` / `--preserve-env` の無い形) の
+    後ろで走る候補が見る env の記録 (v0.36.11)。hook の env に加えて、記録ごとの env (hook の env のうち sudo が残す
+    名前の値 + sudo に届く代入の値) でも `is_pinned` を確かめ、全部で固定されているときだけ固定とみなす (hook の env
+    だけで確かめた 0.36.10 の判定に条件を足すだけなので、固定とみなす候補は増えない)。0.36.10 までは hook の env
+    だけで確かめ、`sudo aws s3 rm ...` を `AWS_PROFILE` の固定で通していた (aws は `AWS_PROFILE` の無い env で走る)。
+    `sudo AWS_PROFILE=<固定と同じ値> aws ...` / `sudo --preserve-env=AWS_PROFILE aws ...` は固定のまま。firebase の
+    記録は、記録を探す場所 (`HOME` / `XDG_CONFIG_HOME`) を sudo が変えうるので、sudo の後ろでは固定とみなさない。
     """
     fn = getattr(svc, "is_pinned", None)
     if fn is None:
@@ -926,14 +934,37 @@ def _pinned(
         try:
             env = dict(os.environ)
             kwargs = {"context": context} if getattr(svc, "PIN_USES_CONTEXT", False) else {}
+            worlds = [env] + _sudo_worlds(env, cands, sudo_env)
             pinned = all(
-                bool(fn(env, d, **kwargs)) for d in (sorted(directories) if by_dir else [None])
+                bool(fn(world, d, **kwargs))
+                for world in worlds
+                for d in (sorted(directories) if by_dir else [None])
             )
         except Exception:  # noqa: BLE001
             pinned = False
     if trace is not None:
         trace.setdefault("pinned", {})[_service_name(svc)] = pinned
     return pinned
+
+
+def _sudo_worlds(env: dict, cands, sudo_env: dict | None) -> list[dict]:
+    """target の候補が env を消す sudo の後ろで見る env の列 (`_pinned` の sudo_env。v0.36.11)。
+
+    記録 (残す名前, 代入の並び) ごとに、`env` (hook の env) のうち残す名前の値に代入の値を重ねる。同じ env は 1 つに
+    する (`_pinned` は全部の env で確かめるだけなので結果は変わらない。firebase は env ごとに全部のディレクトリで
+    確かめるので、重ねると段の数 × ディレクトリの数の回数になる)。
+    """
+    worlds: list[dict] = []
+    seen: set = set()
+    for orig, _norm in cands:
+        for kept, values in (sudo_env or {}).get(orig, ()):
+            world = {k: env[k] for k in kept if k in env}
+            world.update(values)
+            key = frozenset(world.items())
+            if key not in seen:
+                seen.add(key)
+                worlds.append(world)
+    return worlds
 
 
 def _all_pin_actions(cands, svc) -> bool:
@@ -1019,6 +1050,15 @@ def _dispatch_impl(
             unread_memo.append(command_parser.unread_env_candidates(command))
         return unread_memo[0]
 
+    # env を消す sudo の後ろの候補が見る env の記録 (v0.36.11。`_pinned` の sudo_env)。unread_env と同じく固定の判定に
+    # 来たときだけ分解する。
+    sudo_memo: list[dict] = []
+
+    def sudo_env() -> dict:
+        if not sudo_memo:
+            sudo_memo.append(command_parser.sudo_env_candidates(command))
+        return sudo_memo[0]
+
     # ディレクトリ単位の固定を確かめるディレクトリ (v0.29.3)。`cd` が確実に順に走る形なら
     # seg_dirs と同じ。そうでなければ、確実に走って後続に効く `cd` (`workdir.sure_chdirs`) 以外は
     # 走らなかった可能性を残した和で確かめる (`(cd sub && true); firebase deploy` は起動側でも
@@ -1089,7 +1129,7 @@ def _dispatch_impl(
                 continue
             if _pinned(
                 svc, inline_env, cands, env_changes, pin_dirs(cands), trace, context=ctx,
-                unread_env=unread_env(),
+                unread_env=unread_env(), sudo_env=sudo_env(),
             ) or _all_pin_actions(cands, svc):
                 continue
             remaining.append(t)
@@ -1249,7 +1289,7 @@ def _dispatch_impl(
             # 効いていれば止めない (v0.19.0)。gh / kubectl は固定の仕組みが無いので登録を促す。
             if _pinned(
                 svc, inline_env, cands, env_changes, pin_dirs(cands), trace, context=ctx,
-                unread_env=unread_env(),
+                unread_env=unread_env(), sudo_env=sudo_env(),
             ) or _all_pin_actions(cands, svc):
                 continue
             problems.append(_unregistered_error(svc, shell_word.escape_controls(accounts_path), stops=stops))

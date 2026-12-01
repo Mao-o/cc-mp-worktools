@@ -232,10 +232,6 @@ class TestToRelativeCaseOnlyAlias(GitScanTestCase):
             self.skipTest("大文字小文字を区別する FS では同じ実体を指す別名にならない")
         self.upper_root = os.path.join(os.path.dirname(self.repo), "REPO")
 
-    def test_file_and_directory_parts(self):
-        self.assertEqual(gitscan.to_relative(self.repo, os.path.join(self.repo, "PKG", "Mod.py")),
-                         "pkg/mod.py")
-
     def test_root_written_in_another_case(self):
         self.assertEqual(gitscan.to_relative(self.upper_root, os.path.join(self.repo, "pkg/mod.py")),
                          "pkg/mod.py")

@@ -106,6 +106,19 @@
 - 通常の書き方の git の書き込み操作や Write / Edit で、別の checkout への書き込みが止まらずに
   通る経路は報告対象です
 
+### `cc-devtool`
+
+- hook は、編集された manifest のパスから決めたディレクトリを `claude plugin validate` に **argv で**渡します
+  (shell を通しません)。ファイルのパスの文字列が shell のコマンドとして解釈される経路は報告対象です
+- hook は block しない通知だけの hook です。validate の error / warning を伝えそこなうこと (`claude` が無い・
+  時間切れのときは何も出さない) は仕様で、報告対象外です
+- hook は validate を `DISABLE_TELEMETRY=1` と `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` を足した環境で起動します。
+  hook が起動する validate がこの 2 つを付けずに走る経路は報告対象です。この 2 つを付けても CLI が外へ接続する
+  ことは CLI 側の挙動で、利用者の環境のまま動く同梱スクリプトの validate とあわせて、報告対象外です
+- ひな形の生成と再 probe はファイルを書きます。指定したディレクトリ (再 probe は自分で作った一時ディレクトリ) の
+  外へ書き込む経路、既に在る plugin のファイルに上書きする経路 (marketplace.json への entry の追記を除く)、失敗時の
+  片付けで実行の前から在ったファイルやディレクトリを消す経路は報告対象です
+
 ### `humanq`
 
 - 画面のサーバーは 127.0.0.1 だけで待ち受けます。**同じ端末で動く別のプロセス**は、

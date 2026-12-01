@@ -541,6 +541,8 @@ PIN_HINT = (
     "(/cloud-account-guard:project-accounts)。"
     "固定済みでも、コマンドの --account / --configuration / --project が固定と違う値を指すと"
     "固定とみなされません。その option を外すか、固定と同じ値にしてください。"
+    "sudo の後ろでは、sudo が既定で環境変数を消すので、sudo -E か sudo --preserve-env=<固定に使う環境変数の名前> を"
+    "付けるか、sudo の引数でその環境変数を渡さないと固定とみなされません。"
 )
 
 

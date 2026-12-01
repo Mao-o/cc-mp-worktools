@@ -652,6 +652,9 @@ PIN_HINT = (
     "(同じ --config を付けて firebase --config <file> use <alias> を実行すると固定できます)。"
     "固定済みでも、コマンドの --project / -P が固定と違う値を指すと固定とみなされません。"
     "その option を外すか、固定と同じ値にしてください。"
+    "sudo の後ろでは、記録を探す場所を決める環境変数 (XDG_CONFIG_HOME / HOME) を sudo が変えうるので、"
+    "sudo -E か sudo --preserve-env=<その環境変数の名前> を付けるか、sudo の引数でその環境変数を渡さないと"
+    "固定とみなされません。"
 )
 
 # 固定がディレクトリ (project root) ごとに決まる (v0.29.3)。dispatcher は target が走りうる全部の

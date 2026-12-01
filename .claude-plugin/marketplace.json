@@ -170,6 +170,22 @@
       ]
     },
     {
+      "name": "cc-devtool",
+      "displayName": "CC Devtool (Plugin Marketplace Kit)",
+      "source": "./plugins/cc-devtool",
+      "description": "Claude Code の marketplace と plugin を作る側の支援。marketplace / plugin のひな形生成、entry のレビュー、一括 validate と警告の読み方、manifest 編集後の自動 validate (PostToolUse)、--plugin-dir と headless 起動での実機検証の手順、確認した CLI の版つきの仕様リファレンスと、その記述を手元の CLI で確かめ直す再 probe スクリプト",
+      "category": "development",
+      "keywords": [
+        "skill",
+        "hooks",
+        "posttooluse",
+        "plugin-development",
+        "marketplace",
+        "validate",
+        "scaffold"
+      ]
+    },
+    {
       "name": "autonomous-dev",
       "displayName": "Autonomous Dev (loops & relentless improvement)",
       "source": "./plugins/autonomous-dev",
