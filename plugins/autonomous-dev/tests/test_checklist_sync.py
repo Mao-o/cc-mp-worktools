@@ -67,5 +67,21 @@ class PluginVariables(unittest.TestCase):
         self.assertEqual(offenders, [])
 
 
+
+class PluginRootPaths(unittest.TestCase):
+    """SKILL.md の ${CLAUDE_PLUGIN_ROOT}/... は plugin 内の実在するファイルを指す。"""
+
+    def test_plugin_root_paths_exist(self) -> None:
+        root = SKILLS.parent
+        found, missing = 0, []
+        for path in SKILLS.rglob("SKILL.md"):
+            for rel in re.findall(r"\$\{CLAUDE_PLUGIN_ROOT\}/([^`\s）)]+)", path.read_text(encoding="utf-8")):
+                found += 1
+                if not (root / rel).exists():
+                    missing.append(f"{path.relative_to(SKILLS)}: {rel}")
+        self.assertGreaterEqual(found, 2)
+        self.assertEqual(missing, [])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+import importlib.util
 import os
 import pathlib
 import shutil
@@ -85,6 +86,115 @@ class LoopctlIntegrateLaneName(unittest.TestCase):
         self.assertTrue((self.victim / "keep.txt").exists())
 
 
+@unittest.skipUnless(shutil.which("git"), "git が無い")
+class LoopctlGuards(LoopctlIntegrateLaneName):
+    """integrate の CI のゲート、cleanup の持ち主の確かめ、壊れた記録の読み飛ばし。"""
+
+    test_lane_with_parent_refs_is_rejected_and_nothing_is_removed = None  # 親の検査は親で流す
+    test_lane_with_slash_or_dots_is_rejected = None
+    test_plain_lane_passes_dry_run = None
+
+    def ctl_run(self, *args: str) -> subprocess.CompletedProcess[str]:
+        return run([sys.executable, "-B", str(self.ctl), *args], self.proj)
+
+    def test_ci_pass_cannot_be_written_by_hand(self) -> None:
+        r = self.ctl_run("event", "lane1", "ci_pass", f"sha={self.sha}")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("ci-wait", r.stderr)
+        events = self.proj / ".claude/loop/events.jsonl"
+        self.assertFalse(events.exists() and "ci_pass" in events.read_text(encoding="utf-8"))
+        r = self.ctl_run("integrate", "lane1", self.sha, "loop/lane1", "--scope", "root",
+                         "--msg-file", str(self.msg))
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("ci_pass が無い", r.stderr)
+
+    def test_other_events_can_still_be_written(self) -> None:
+        r = self.ctl_run("event", "lane1", "note", "k=v")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def _user_worktree(self, name: str) -> pathlib.Path:
+        wt = self.proj.parent / name
+        r = run(["git", "worktree", "add", "-q", "-b", f"feature/{name}", str(wt)], self.proj)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        (wt / "wip.txt").write_text("wip\n", encoding="utf-8")
+        return wt
+
+    def test_cleanup_force_refuses_worktree_not_recorded_as_a_lane(self) -> None:
+        wt = self._user_worktree("user-work")
+        r = self.ctl_run("cleanup", str(wt), "--force")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("wt=", r.stderr)
+        self.assertEqual((wt / "wip.txt").read_text(encoding="utf-8"), "wip\n")
+        branches = run(["git", "branch", "--list", "feature/user-work"], self.proj).stdout
+        self.assertIn("feature/user-work", branches)
+
+    def test_cleanup_force_removes_recorded_lane_worktree(self) -> None:
+        wt = self._user_worktree("lane1")
+        self.assertEqual(self.ctl_run("event", "lane1", "dispatched", f"wt={wt}").returncode, 0)
+        r = self.ctl_run("cleanup", str(wt), "--force")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertFalse(wt.exists())
+
+    def test_status_skips_lines_that_are_not_event_objects(self) -> None:
+        self.assertEqual(self.ctl_run("event", "lane1", "dispatched").returncode, 0)
+        events = self.proj / ".claude/loop/events.jsonl"
+        with events.open("a", encoding="utf-8") as f:
+            f.write('["hand", "written"]\n{"lane": "x"}\nnot json\n')
+        for sub in ("status", "report"):
+            with self.subTest(sub=sub):
+                r = self.ctl_run(sub)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertNotIn("Traceback", r.stderr)
+                self.assertEqual(r.stderr.count("WARN"), 3)
+
+
+class LoopctlMergeLock(unittest.TestCase):
+    """integrate の排他。kill で残ったロック (pid が死んでいる) は取り直し、生きている pid のロックは取らない。"""
+
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.addCleanup(self._td.cleanup)
+        tools = pathlib.Path(self._td.name).resolve() / "proj/.claude/loop/tools"
+        tools.mkdir(parents=True)
+        shutil.copy(LOOPCTL, tools / "loopctl.py")
+        spec = importlib.util.spec_from_file_location("loopctl_under_test", tools / "loopctl.py")
+        self.mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.mod)
+        self.lock = tools.parent / "merge.lock"
+
+    @staticmethod
+    def dead_pid() -> int:
+        p = subprocess.Popen([sys.executable, "-c", "pass"])
+        p.wait()
+        return p.pid
+
+    def test_acquire_and_release(self) -> None:
+        self.assertEqual(self.mod.LOCK, self.lock)
+        self.assertTrue(self.mod._lock_acquire())
+        self.assertEqual(self.lock.read_text(encoding="utf-8"), str(os.getpid()))
+        self.mod._lock_release()
+        self.assertFalse(self.lock.exists())
+
+    def test_lock_left_by_dead_process_is_taken_over(self) -> None:
+        self.lock.write_text(str(self.dead_pid()), encoding="utf-8")
+        self.assertTrue(self.mod._lock_acquire())
+        self.assertEqual(self.lock.read_text(encoding="utf-8"), str(os.getpid()))
+
+    def test_lock_held_by_live_process_is_not_taken(self) -> None:
+        self.lock.write_text(str(os.getppid()), encoding="utf-8")
+        self.assertFalse(self.mod._lock_acquire())
+        self.assertEqual(self.lock.read_text(encoding="utf-8"), str(os.getppid()))
+        self.mod._lock_release()  # 自分の物ではないロックは消さない
+        self.assertTrue(self.lock.exists())
+
+    def test_unreadable_lock_is_not_taken(self) -> None:
+        self.lock.write_text("not a pid", encoding="utf-8")
+        self.assertFalse(self.mod._lock_acquire())
+
+    def test_script_does_not_depend_on_an_external_lock_tool(self) -> None:
+        self.assertNotIn("merge-slot", LOOPCTL.read_text(encoding="utf-8"))
+
+
 class LoopctlLocation(unittest.TestCase):
     def test_refuses_to_run_outside_loop_tools_dir(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -138,6 +248,15 @@ class InventoryTiming(unittest.TestCase):
         names = sorted(p.name for p in self.pkg.iterdir())
         self.assertEqual(names, [".timing.json", "mymod.py", "tests"])
         self.assertIn("stale.test", stale.read_text(encoding="utf-8"))
+
+
+    def test_families_reads_files_with_a_coding_declaration(self) -> None:
+        (self.pkg / "tests/test_latin.py").write_bytes(
+            b"# -*- coding: latin-1 -*-\nimport unittest\n\n\nclass L(unittest.TestCase):\n"
+            b"    def test_x(self):\n        self.assertEqual('\xe9', '\xe9')\n")
+        r = run([sys.executable, "-B", str(INVENTORY), "families", str(self.pkg / "tests")], self.pkg)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
 
 
 if __name__ == "__main__":

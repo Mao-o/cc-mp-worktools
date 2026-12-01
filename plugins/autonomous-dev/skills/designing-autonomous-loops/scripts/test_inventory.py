@@ -145,8 +145,8 @@ def cmd_families(a: argparse.Namespace) -> None:
     methods = []
     for f in sorted(tdir.rglob("test_*.py")):
         try:
-            tree = ast.parse(f.read_text(encoding="utf-8"), str(f))
-        except SyntaxError as e:
+            tree = ast.parse(f.read_bytes(), str(f))  # bytes を渡すと coding 宣言に従って読む
+        except (SyntaxError, ValueError, UnicodeDecodeError) as e:
             print(f"WARN: parse 失敗 {f}: {e}", file=sys.stderr)
             continue
         for cls in [n for n in ast.walk(tree) if isinstance(n, ast.ClassDef)]:

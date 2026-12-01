@@ -9,4 +9,6 @@
   - `designing-autonomous-loops`: loop.md の必須要素を `references/unattended-run-checklist.md` に切り出し、項目に ID (`U1`〜`U14`) を振った。SKILL.md には見出しの表だけを残す
   - `improving-relentlessly`: 手順書のひな形が必須要素のどれをどこで満たすかと、欠けている点を `references/charter-conformance.md` に書いた。ひな形そのものは変えていない
   - `improving-relentlessly`: 振り返りが Skill のディレクトリを書き換えるのをやめた。数字の記録は plugin のデータ置き場に書き、Skill の改訂は案として起票する。起票先は固定せず、別リポジトリへ起票する仕組み・ソースのリポジトリのトラッカー・対象リポジトリのトラッカーの順に探して、利用者に確かめる。どれも無いときだけ記録ファイルに残す
-  - 特定の環境のパスと、この plugin の外にある Skill・rule への参照を除いた
+  - 特定の環境のパスと、この plugin の外にある rule・個人の Skill への参照を除いた (同じ marketplace の別 plugin の Skill は plugin 名つきで残した)
+  - 同梱の `loopctl.py`: integrate の排他を pid のロックファイルにした (外部のツールに頼らず、kill で残ったロックは取り直す)。lane 名の検査、置き場所の検査、cleanup は記録したレーンの worktree だけ、`ci_pass` は ci-wait だけが書ける、を足した
+  - 同梱の `test_inventory.py`: import の起点を cwd にし、結果の受け渡しを一時ディレクトリに移した

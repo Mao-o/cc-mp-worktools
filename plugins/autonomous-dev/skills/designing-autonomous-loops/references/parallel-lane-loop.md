@@ -210,7 +210,8 @@ Claude Code plugin の marketplace のリポジトリ 1 つで、この型を運
 - レーン: plugin ディレクトリ単位 + root の排他レーン
 - 前身: 外部 bot の PR 往復を merge 条件にした消化ループ
 - 雛形の `scripts/loopctl.py` に入れていない仕組み: ローカル統合ブランチ + 一括公開 (統合ブランチへの merge・検査中のロック・公開)・
-  同じ単位の 2 本目の衝突の解消・途中成果の退避・run の間のスリープ防止 (caffeinate)・スリープを除いた集計。
+  同じ単位の 2 本目の衝突の解消・途中成果の退避・run の間のスリープ防止 (caffeinate)・スリープを除いた集計・
+  run の開始と終了の記録 (`U10`。雛形の TYPES に run_start / run_end は無い)。
   雛形の `integrate` は branch CI → main push の経路。要るようになったら足す
 
 前身からは、次の 3 点を変えた:

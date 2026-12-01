@@ -8,9 +8,11 @@
   - EXPECTED_GH_LOGIN : gh の active account の期待値 (None なら origin の owner。org の repo では明示)
   - _lane_checks()    : main が前進していたときに merge 結果へ回すレーン範囲の検査
   - GUARDED           : 改変を監視する brief のファイル名
-  - bd merge-slot     : integrate の排他 (--dry-run では呼ばない)。bd を使わないなら別のロックに差し替える
-  - ci-wait の除外    : validate-latest-canary で始まる job を失敗に数えない。自分の CI の job 名に合わせる
+  - cmd_integrate()   : scope の置き場 (plugins/<scope>/) と統合先の branch 名 (main)。cmd_cleanup も main を見る
+  - cmd_ci_wait()     : 失敗に数えない job 名 (validate-latest-canary で始まるもの)。自分の CI の job 名に合わせる
   - loop.md の節番号  : _check_gh_account のエラー文 (§5 の exit 7) と docs guard のコメント (§1)
+  - 排他              : integrate は merge.lock (pid を書いたファイル) で取る。1 台・brain 1 つの前提。
+                        複数の機械や brain で回すなら、共有できるロックに差し替える
 統合経路を「PR + bot」や「直接 push」にするなら ci-start / ci-wait / integrate を差し替える。
 
 brain (main セッション) だけが使う。サブエージェントには使わせない。
@@ -22,11 +24,11 @@ brain (main セッション) だけが使う。サブエージェントには使
     ci-wait LANE RUN            CI の完了を待ち ci_pass / ci_fail を記録する (background で回す)
     integrate LANE SHA BRANCH --scope S --msg-file F [--dry-run]
                                 CI green の SHA を origin/main に merge して push する
-    cleanup WT [--force]        merge 済みレーンの worktree と local branch を消す
+    cleanup WT [--force]        merge 済みレーンの worktree と local branch を消す (event の wt= で記録したレーンだけ)
     docs-snapshot / docs-check  loop.md と .claude/loop/ の改変検出 (subagent は提案のみ)
 
 events.jsonl は append-only。1 行 = {"ts", "lane", "type", "data"}。
-状態はこのファイルと git / bd から毎 tick 再構成する (セッション記憶に依存しない)。
+状態はこのファイルと git / tracker から毎 tick 再構成する (セッション記憶に依存しない)。
 """
 from __future__ import annotations
 
@@ -49,6 +51,7 @@ REPO = LOOP_DIR.parent.parent
 EVENTS = LOOP_DIR / "events.jsonl"
 DOCS_HASH = LOOP_DIR / ".docs.sha256.json"
 TMP = LOOP_DIR / "tmp"
+LOCK = LOOP_DIR / "merge.lock"
 WORKFLOW = "validate.yml"
 BRANCH_PREFIX = "loop/"
 # gh の active account の期待値。None なら origin の owner を使う (org の repo では明示する)
@@ -125,9 +128,14 @@ def load_events() -> list[dict]:
         if not line:
             continue
         try:
-            out.append(json.loads(line))
+            ev = json.loads(line)
         except json.JSONDecodeError:
             print(f"WARN: events.jsonl:{i} を読めない (無視)", file=sys.stderr)
+            continue
+        if not isinstance(ev, dict) or not {"ts", "lane", "type"} <= ev.keys():
+            print(f"WARN: events.jsonl:{i} は ts / lane / type を持つ object ではない (無視)", file=sys.stderr)
+            continue
+        out.append(ev)
     return out
 
 
@@ -160,6 +168,8 @@ def lane_info(evs: list[dict]) -> dict[str, str]:
 # ---------------------------------------------------------------- event / status
 
 def cmd_event(a: argparse.Namespace) -> None:
+    if a.type == "ci_pass":
+        die("ci_pass は ci-wait だけが書く (integrate はこの記録で CI green を判定する)")
     data = {}
     for kv in a.kv:
         if "=" not in kv:
@@ -334,6 +344,44 @@ def _ci_green(lane: str, sha: str) -> bool:
     return False
 
 
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def _lock_acquire() -> bool:
+    """main を進める権利。kill されて解放が走らなかったロック (pid が死んでいる) は 1 回だけ取り直す。"""
+    for _ in range(2):
+        try:
+            fd = os.open(LOCK, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+        except FileExistsError:
+            try:
+                pid = int(LOCK.read_text(encoding="utf-8").strip())
+            except (OSError, ValueError):
+                return False
+            if _pid_alive(pid):
+                return False
+            LOCK.unlink(missing_ok=True)
+            continue
+        with os.fdopen(fd, "w") as f:
+            f.write(str(os.getpid()))
+        return True
+    return False
+
+
+def _lock_release() -> None:
+    try:
+        if LOCK.read_text(encoding="utf-8").strip() == str(os.getpid()):
+            LOCK.unlink()
+    except OSError:
+        pass
+
+
 def _lane_checks(work: Path, scope: str) -> tuple[bool, str]:
     """main が進んでいたときだけ、merge 結果に対してレーン範囲の検査を回す。"""
     env = {"PYTHONDONTWRITEBYTECODE": "1"}
@@ -371,9 +419,8 @@ def cmd_integrate(a: argparse.Namespace) -> None:
     holder = False
     if not a.dry_run:
         _check_gh_account()
-        acq = sh(["bd", "-C", str(REPO), "merge-slot", "acquire", "--holder", "loop"], check=False)
-        if acq.returncode != 0:
-            print("BUSY: merge slot を他が保持中。次の tick で再試行する", file=sys.stderr)
+        if not _lock_acquire():
+            print(f"BUSY: 別の integrate が実行中 ({LOCK})。次の tick で再試行する", file=sys.stderr)
             sys.exit(6)
         holder = True
     work = TMP / f"int-{a.lane}"
@@ -412,16 +459,20 @@ def cmd_integrate(a: argparse.Namespace) -> None:
                 sys.exit(5)
         git("push", "-q", "origin", "--delete", a.branch, check=False)
         append_event(a.lane, "merged", {"merge": merge_sha, "sha": a.sha})
-        print(f"MERGED merge={merge_sha} (main を push 済み。tag は CI が打つ)")
+        print(f"MERGED merge={merge_sha} (main を push 済み)")
     finally:
         if work.exists():
             git("worktree", "remove", "--force", str(work), check=False)
         if holder:
-            sh(["bd", "-C", str(REPO), "merge-slot", "release"], check=False)
+            _lock_release()
 
 
 def cmd_cleanup(a: argparse.Namespace) -> None:
     wt = Path(a.wt).resolve()
+    owned = {str(Path(lane_info(evs)["wt"]).resolve()) for evs in by_lane(load_events()).values()
+             if lane_info(evs).get("wt")}
+    if str(wt) not in owned:
+        die(f"events.jsonl にレーンの wt= として記録されていない worktree は消さない: {wt}")
     listing = git("worktree", "list", "--porcelain").stdout
     if f"worktree {wt}\n" not in listing + "\n":
         die(f"worktree として登録されていない: {wt}")
