@@ -11,8 +11,12 @@
   - cmd_integrate()   : scope の置き場 (plugins/<scope>/) と統合先の branch 名 (main)。cmd_cleanup も main を見る
   - cmd_ci_wait()     : 失敗に数えない job 名 (validate-latest-canary で始まるもの)。自分の CI の job 名に合わせる
   - loop.md の節番号  : _check_gh_account のエラー文 (§5 の exit 7) と docs guard のコメント (§1)
-  - 排他              : integrate は merge.lock (pid を書いたファイル) で取る。1 台・brain 1 つの前提。
-                        複数の機械や brain で回すなら、共有できるロックに差し替える
+  - 排他              : integrate は merge.lock に flock (fcntl) を取る。ロックは OS が持ち、process が
+                        終われば (kill を含む) 外れるので、残ったロックの取り直しは無い。ファイルの中身は
+                        読まない。fcntl の無い環境 (Windows) では integrate は動かない。1 台・1 つの checkout の
+                        前提 (ロックはこの loopctl.py を置いた checkout の merge.lock なので、別の clone から回す
+                        brain どうしは排他されない。ネットワーク FS 上の repo・複数の機械・複数の clone で回すなら、
+                        共有できるロックに差し替える)
 統合経路を「PR + bot」や「直接 push」にするなら ci-start / ci-wait / integrate を差し替える。
 
 brain (main セッション) だけが使う。サブエージェントには使わせない。
@@ -44,6 +48,11 @@ import sys
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+
+try:
+    import fcntl
+except ImportError:  # Windows には無い。integrate だけが使うので、他のサブコマンドは動かす
+    fcntl = None
 
 TOOLS = Path(__file__).resolve().parent
 LOOP_DIR = TOOLS.parent
@@ -356,42 +365,44 @@ def _ci_green(lane: str, sha: str) -> bool:
     return False
 
 
-def _pid_alive(pid: int) -> bool:
+def _lock_acquire() -> int | None:
+    """main を進める権利。merge.lock に排他の flock を待たずに取り、取れたら fd を返す (持っている間は開いたまま)。
+    別の process が持っていれば None。
+
+    ロックは開いた fd に付き、process が終われば (kill を含む) OS が外す。ファイルの中身は読まないので、
+    空・壊れた中身・別の process に再利用された pid が残っていても判定は変わらない。
+    書けないロックファイル (別のユーザーが作った・0444) は読み取りで開く。flock は読み取りの fd でも排他になり、
+    解放してもファイルは消さないので、書けないことでエラーにすると、そのファイルが残る間 integrate が止まり続ける。"""
+    if fcntl is None:
+        die("integrate の排他は fcntl.flock で取る。fcntl の無い環境 (Windows) では integrate は動かない")
+
+    def cannot_open(e: OSError) -> None:
+        die(f"ロックファイルを開けない: {LOCK} ({e})。integrate が動いていないことを確かめてから消す")
+
     try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
-
-
-def _lock_acquire() -> bool:
-    """main を進める権利。kill されて解放が走らなかったロック (pid が死んでいる) は 1 回だけ取り直す。"""
-    for _ in range(2):
+        fd = os.open(LOCK, os.O_RDWR | os.O_CREAT, 0o644)
+    except PermissionError as e:
         try:
-            fd = os.open(LOCK, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
-        except FileExistsError:
-            try:
-                pid = int(LOCK.read_text(encoding="utf-8").strip())
-            except (OSError, ValueError):
-                return False
-            if _pid_alive(pid):
-                return False
-            LOCK.unlink(missing_ok=True)
-            continue
-        with os.fdopen(fd, "w") as f:
-            f.write(str(os.getpid()))
-        return True
-    return False
-
-
-def _lock_release() -> None:
+            fd = os.open(LOCK, os.O_RDONLY)
+        except OSError:
+            cannot_open(e)  # 読み取りでも開けない。ファイルが無いときは、作れなかった理由のほうを出す
+    except OSError as e:
+        cannot_open(e)
     try:
-        if LOCK.read_text(encoding="utf-8").strip() == str(os.getpid()):
-            LOCK.unlink()
-    except OSError:
-        pass
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        os.close(fd)
+        return None
+    except OSError as e:
+        os.close(fd)
+        die(f"ロックを取れない: {LOCK} ({e})")
+    return fd
+
+
+def _lock_release(fd: int) -> None:
+    """fd を閉じると flock が外れる。ファイルは消さない: 消すと、消す前に開いた側と後で作り直した側が
+    別のファイルに flock を取り、2 つが同時に持てる。"""
+    os.close(fd)
 
 
 def _lane_checks(work: Path, scope: str) -> tuple[bool, str]:
@@ -430,13 +441,13 @@ def cmd_integrate(a: argparse.Namespace) -> None:
     if a.scope != "root" and not (REPO / "plugins" / a.scope).is_dir():
         die(f"plugin が無い: plugins/{a.scope}")
 
-    holder = False
+    lock_fd: int | None = None
     if not a.dry_run:
         _check_gh_account()
-        if not _lock_acquire():
+        lock_fd = _lock_acquire()
+        if lock_fd is None:
             print(f"BUSY: 別の integrate が実行中 ({LOCK})。次の tick で再試行する", file=sys.stderr)
             sys.exit(6)
-        holder = True
     work = TMP / f"int-{a.lane}"
     try:
         for attempt in (1, 2):
@@ -477,8 +488,8 @@ def cmd_integrate(a: argparse.Namespace) -> None:
     finally:
         if work.exists():
             git("worktree", "remove", "--force", str(work), check=False)
-        if holder:
-            _lock_release()
+        if lock_fd is not None:
+            _lock_release(lock_fd)
 
 
 def cmd_cleanup(a: argparse.Namespace) -> None:

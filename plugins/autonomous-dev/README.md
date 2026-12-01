@@ -109,6 +109,9 @@ Skill `improving-implementer-agent` は、この記録を集計して定義の�
 | `skills/pacing-dev-workflows/scripts/sweep_mark.py` | 後追いレビューの「ここまで読んだ」の印。ローカルの git ref `refs/dev-review/reviewed` に持ち、追跡ファイルは足さない |
 | `skills/improving-implementer-agent/scripts/feedback_report.py` | 実装役のフィードバックの集計 (読むだけ) |
 
+`loopctl.py` の integrate は `fcntl.flock` で排他を取るので、macOS / Linux で使います (Windows は対象外。
+fcntl の無い環境では integrate だけがエラーで止まります)。
+
 ## 外部送信
 
 plugin のコード (hook・同梱スクリプト) が送るものはありません。hook は、プロジェクトの 4 つのファイルを読んで結果を会話に出すことと、
