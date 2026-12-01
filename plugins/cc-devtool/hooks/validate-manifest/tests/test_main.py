@@ -147,6 +147,11 @@ class HookUnitTest(unittest.TestCase):
         self.assertEqual(env.get("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"), "1")
         self.assertEqual(env.get("CC_DEVTOOL_SENTINEL"), "kept")
 
+    def test_relative_which_result_is_run_as_absolute(self):
+        # PATH に "." があると which は "./claude" を返す。cwd=root で起動すると root の中の ./claude が走る
+        _, run = self.run_hook(self.payload(self.manifest), output="✔ Validation passed\n", which="./claude")
+        self.assertTrue(Path(run.call_args.args[0][0]).is_absolute(), run.call_args.args[0][0])
+
     def test_unexpected_exception_is_silent(self):
         # 3.11 / 3.12 の Path.is_dir() は EACCES で PermissionError を投げる。main が拾って何も出さずに exit 0
         stdin = io.TextIOWrapper(io.BytesIO(json.dumps(self.payload(self.manifest)).encode("utf-8")), encoding="utf-8")
@@ -241,14 +246,15 @@ class HookProcessTest(unittest.TestCase):
     def tearDown(self):
         self._tmp.cleanup()
 
-    def run_hook(self, stdin: str, output: str = "", code: int = 0, with_claude: bool = True, extra_env: dict | None = None):
+    def run_hook(self, stdin: str, output: str = "", code: int = 0, with_claude: bool = True, extra_env: dict | None = None, path_prefix: str = "", cwd=None):
         self.out_file.write_text(output, encoding="utf-8")
         path = os.environ.get("PATH", "")
-        path = os.pathsep.join(p for p in path.split(os.pathsep) if not (Path(p) / "claude").exists())
+        path = os.pathsep.join(p for p in path.split(os.pathsep) if p and os.path.isabs(p) and not (Path(p) / "claude").exists())
         if with_claude:
             path = f"{self.bin}{os.pathsep}{path}"
+        path = path_prefix + path
         env = {**os.environ, "PATH": path, "FAKE_OUT": str(self.out_file), "FAKE_EXIT": str(code), **(extra_env or {})}
-        return subprocess.run([sys.executable, str(_HOOK_DIR)], input=stdin, env=env, capture_output=True, text=True, encoding="utf-8", timeout=60)
+        return subprocess.run([sys.executable, str(_HOOK_DIR)], input=stdin, env=env, capture_output=True, text=True, encoding="utf-8", timeout=60, cwd=cwd)
 
     def envelope(self, path):
         return json.dumps({"hook_event_name": "PostToolUse", "tool_name": "Write", "tool_input": {"file_path": str(path)}})
@@ -259,6 +265,25 @@ class HookProcessTest(unittest.TestCase):
         ctx = json.loads(r.stdout)["hookSpecificOutput"]["additionalContext"]
         self.assertIn("Unknown field 'bogus'", ctx)
         self.assertNotIn("ICON_MISSING", ctx)
+
+    def test_claude_in_relative_path_entries_is_never_run(self):
+        # PATH の先頭が "." や空の要素で、hook の cwd = 編集された marketplace の中に claude が置かれていても、
+        # それは走らせず、PATH の絶対パスの要素にある claude を使う
+        root = self.manifest.parent.parent
+        marker = self.tmp / "decoy-ran"
+        decoy = root / "claude"
+        decoy.write_text(f"#!{sys.executable}\nopen({str(marker)!r}, 'w').close()\n", encoding="utf-8")
+        decoy.chmod(decoy.stat().st_mode | stat.S_IXUSR)
+        for prefix in (f".{os.pathsep}", os.pathsep):
+            with self.subTest(prefix=prefix):
+                r = self.run_hook(self.envelope(self.manifest), WARNING_WITH_DIRECTORY_CHECKS, path_prefix=prefix, cwd=str(root))
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertFalse(marker.exists(), "root の中の claude が走った")
+                self.assertIn("Unknown field 'bogus'", r.stdout)
+        # 絶対パスの要素に claude が無ければ、相対の要素に在っても何もしない
+        r = self.run_hook(self.envelope(self.manifest), WARNING_WITH_DIRECTORY_CHECKS, with_claude=False, path_prefix=f".{os.pathsep}", cwd=str(root))
+        self.assertEqual((r.returncode, r.stdout), (0, ""))
+        self.assertFalse(marker.exists(), "root の中の claude が走った")
 
     def test_non_utf8_locale_still_reports(self):
         # stdin / stdout は UTF-8 の bytes で読み書きする。ロケールの文字コードで書くと、日本語の通知が

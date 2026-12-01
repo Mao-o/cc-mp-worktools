@@ -84,6 +84,19 @@ class NewMarketplaceTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("既に在る", err)
 
+    @unittest.skipIf(os.name == "nt", "symlink を作る")
+    def test_dangling_symlink_dir_is_refused(self):
+        # リンク先がまだ無い symlink を <dir> に渡しても、リンク先に marketplace を作らない
+        outside = self.tmp / "outside"
+        outside.mkdir()
+        link = self.tmp / "link"
+        link.symlink_to(outside / "new-mp", target_is_directory=True)
+        code, _, err = _run(new_marketplace, str(link), "--owner", "o", "--description", "d", "--name", "ok-mp")
+        self.assertEqual(code, 1, err)
+        self.assertIn("既に在る", err)
+        self.assertEqual(list(outside.iterdir()), [])
+        self.assertTrue(link.is_symlink())
+
     def test_missing_parent_creates_nothing(self):
         # 書いてよいのは作るディレクトリの中だけ。その親が無ければ、親を作らずに止まる
         code, _, err = _run(new_marketplace, str(self.tmp / "no" / "such" / "team-tools"), "--owner", "o", "--description", "d")
@@ -319,12 +332,29 @@ class NewPluginTest(unittest.TestCase):
 
     @unittest.skipIf(os.name == "nt", "symlink を作る")
     def test_symlink_loop_is_refused_without_traceback(self):
+        # 3.11 / 3.12 の Path.resolve() は symlink の輪で RuntimeError を投げる。plugins/ と pluginRoot の両方
         (self.root / "plugins").rmdir()
         (self.root / "plugins").symlink_to(self.root / "plugins")
+        (self.root / "loop").symlink_to(self.root / "loop")
+        for plugin_root in (None, "loop"):
+            with self.subTest(plugin_root=plugin_root):
+                if plugin_root:
+                    self._set_plugin_root(plugin_root)
+                try:
+                    code, _, err = self.create("demo", "--description", "d")
+                except RuntimeError as exc:
+                    self.fail(f"traceback で落ちた: {exc!r}")
+                self.assertEqual(code, 1, err)
+                self.assertIn("ERROR", err)
+
+    def test_marketplace_json_that_cannot_be_rewritten_is_left_alone(self):
+        # 1e400 は JSON として正しいが、読むと inf になり、そのまま書くと厳密な JSON でない Infinity になる
+        text = self.mp_json.read_text(encoding="utf-8").rstrip().rstrip("}") + ', "x-big": 1e400}\n'
+        self.mp_json.write_text(text, encoding="utf-8")
         code, _, err = self.create("demo", "--description", "d")
         self.assertEqual(code, 1, err)
-        self.assertIn("ERROR", err)
-        self.assertNotIn("Traceback", err)
+        self.assertEqual(self.mp_json.read_text(encoding="utf-8"), text)
+        self.assertEqual(list((self.root / "plugins").iterdir()), [])
 
     def test_symlinked_plugins_dir_outside_root_is_refused(self):
         outside = Path(self._tmp.name) / "outside"
@@ -393,6 +423,8 @@ class NewPluginTest(unittest.TestCase):
         code, _, err = self.create("demo", "--description", "d")
         self.assertEqual(code, 1, err)
         self.assertIn("--root の外", err)
+        # 書く段の失敗で片付けたのではなく、事前確認で止まった
+        self.assertIn("marketplace.json を書き換えられない", err)
         self.assertEqual(victim.read_text(encoding="utf-8"), before)
         self.assertEqual(sorted(p.name for p in outside.iterdir()), ["marketplace.json"])
         # 何かを作る前に止まる (書く部品が最後に止めて片付けるのではなく、置き場所の packages/ も作らない)

@@ -135,11 +135,15 @@ def is_within(path: Path, root: Path) -> bool:
 
 
 def load_json(path: Path) -> object:
+    """JSON のファイルを読む。通常のファイルでなければ (FIFO など。開くと書き手を待ち続ける) ValueError。"""
+    if not path.is_file():
+        raise ValueError(f"通常のファイルでない (無い・ディレクトリ・FIFO など): {path}")
     return json.loads(path.read_text(encoding="utf-8"))
 
 
 def dump_json(data: object) -> str:
-    return json.dumps(data, ensure_ascii=False, indent=2) + "\n"
+    """字下げ 2 の JSON。有限でない数 (`1e400` を読んだ inf など) は厳密な JSON に書けないので ValueError。"""
+    return json.dumps(data, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
 
 
 class OutsideRootError(ValueError):

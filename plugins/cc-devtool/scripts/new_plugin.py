@@ -168,6 +168,12 @@ def create_plugin(
         raise ValueError("marketplace.json の plugins が配列でない")
     if update_marketplace and any(isinstance(p, dict) and p.get("name") == name for p in plugins):
         raise ValueError(f"entry {name!r} は marketplace.json に既にある")
+    if update_marketplace:
+        try:
+            kit_common.dump_json(marketplace)
+        except ValueError as exc:
+            # 何かを作る前に確かめる (書き直すと元の値を保てない。`1e400` は Infinity になり厳密な JSON でなくなる)
+            raise ValueError(f"marketplace.json を同じ値で書き直せない ({exc})。有限でない数などを直してから作る") from None
 
     location, source = _plugin_location(root, marketplace, name)
     # 何かに触る前に、書き込み先をすべて実体のパスに解決する。以降は解決したパスだけを使う

@@ -79,12 +79,23 @@ def build_message(kit_common, root: Path, returncode: int, output: str) -> str |
     return f"{head}\n{stripped}"
 
 
+def find_claude() -> str | None:
+    """PATH の絶対パスの要素だけから claude を探し、絶対パスで返す。
+
+    "." や空の要素 (相対の要素) は使わない。使うと、hook の cwd や cwd=root の起動先 (編集された marketplace。
+    他人の clone でもありうる) に置かれた claude を走らせうる。
+    """
+    dirs = [p for p in os.environ.get("PATH", "").split(os.pathsep) if p and os.path.isabs(p)]
+    found = shutil.which("claude", path=os.pathsep.join(dirs))
+    return os.path.abspath(found) if found else None
+
+
 def run(payload: dict) -> str | None:
     """出力する JSON 文字列 (何も出さないときは None)。"""
     root = target_dir(payload)
     if root is None:
         return None
-    claude = shutil.which("claude")
+    claude = find_claude()
     if claude is None:
         return None
     kit_common = _load_common()

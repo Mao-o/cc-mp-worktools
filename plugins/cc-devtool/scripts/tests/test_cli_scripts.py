@@ -68,7 +68,7 @@ class CliScriptTest(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(data), encoding="utf-8")
 
-    def run_script(self, name: str, *args: str, table=None, default="", path_without_claude=False):
+    def run_script(self, name: str, *args: str, table=None, default="", path_without_claude=False, timeout=120):
         env = dict(self.env)
         env["FAKE_CLAUDE_TABLE"] = json.dumps(table or {})
         env["FAKE_CLAUDE_DEFAULT"] = default
@@ -76,7 +76,7 @@ class CliScriptTest(unittest.TestCase):
             env["PATH"] = os.pathsep.join(p for p in env["PATH"].split(os.pathsep) if not (Path(p) / "claude").exists())
         return subprocess.run(
             [sys.executable, str(_SCRIPTS / name), *args],
-            env=env, capture_output=True, text=True, encoding="utf-8", timeout=120,
+            env=env, capture_output=True, text=True, encoding="utf-8", timeout=timeout,
         )
 
     def calls(self):
@@ -187,6 +187,7 @@ class CliScriptTest(unittest.TestCase):
         # 壊れた marketplace.json でも traceback を出さず、marketplace の validate だけは走らせる
         cases = [
             ({"name": "mp", "plugins": 5}, "plugins が配列でない"),
+            ({"name": "mp", "plugins": True}, "plugins が配列でない"),
             ({"name": "mp", "plugins": [{"name": "nul", "source": "./a\u0000b"}]}, "source のパスを解決できない"),
             ({"name": "mp", "metadata": {"pluginRoot": "a\u0000"}, "plugins": [{"name": "p", "source": "p"}]}, "source のパスを解決できない"),
         ]
@@ -200,6 +201,32 @@ class CliScriptTest(unittest.TestCase):
                 self.assertIn(needle, r.stdout)
                 self.assertEqual(r.returncode, 0, r.stderr)
                 self.assertEqual([Path(c[-1]).name for c in self.calls()], ["mp"])
+
+    @unittest.skipIf(not hasattr(os, "mkfifo"), "FIFO を作る")
+    def test_fifo_manifests_do_not_hang(self):
+        # FIFO を開くと書き手を待ち続ける。読む前に通常のファイルかを確かめる
+        good_pj = self.root / "plugins" / "good" / ".claude-plugin" / "plugin.json"
+        good_pj.unlink()
+        os.mkfifo(good_pj)
+        try:
+            r = self.run_script("list_plugins.py", "--root", str(self.root), "--json", timeout=15)
+        except subprocess.TimeoutExpired:
+            self.fail("plugin.json の FIFO で止まった")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        good = next(p for p in json.loads(r.stdout)["plugins"] if p["name"] == "good")
+        self.assertTrue(any("plugin.json" in i for i in good["issues"]), good)
+        mp_json = self.root / ".claude-plugin" / "marketplace.json"
+        mp_json.unlink()
+        os.mkfifo(mp_json)
+        for script in ("list_plugins.py", "validate_all.py", "new_plugin.py"):
+            with self.subTest(script=script):
+                args = ("demo", "--description", "d") if script == "new_plugin.py" else ()
+                try:
+                    r = self.run_script(script, *args, "--root", str(self.root), timeout=15)
+                except subprocess.TimeoutExpired:
+                    self.fail(f"{script} が marketplace.json の FIFO で止まった")
+                self.assertIn(r.returncode, (1, 2), r.stderr)
+                self.assertNotIn("Traceback", r.stderr)
 
     def test_list_plugins_json(self):
         r = self.run_script("list_plugins.py", "--root", str(self.root), "--json")
