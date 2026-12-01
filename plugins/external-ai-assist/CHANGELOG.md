@@ -7,15 +7,15 @@ version 据え置きで main に入った後続 commit はその version の節�
 
 ## 0.18.4
 
-**テスト整理 (挙動の変更なし)。`post-implementation-review` のテストの時間を縮め、重複 13 件を削除した。製品のコードは変えていない。patch bump。**
+**テスト整理 (挙動の変更なし)。`post-implementation-review` のテストの時間を縮め、重複 12 件を削除した。製品のコードは変えていない。patch bump。**
 
 ### テスト
 
-- `tests/_testutil.py` の `load_entry`: `__main__.py` (約 160 KB) の code object をプロセスで 1 回だけ作り、module はテストごとに新しく作って実行する。bytecode の cache を書かない設定 (`PYTHONDONTWRITEBYTECODE=1`) で流すと、setUp のたびに compile し直していた。覚えるのは不変の code object だけで、関数・既定引数・module 変数の状態はテスト間で共有しない。毎回 compile し直して比べる検証版 (code object の `==` と入れ子の code の名前・バイト列・行表・定数の比較、関数の globals が新しい module の dict であること、`mock.patch` した定数が別の module に漏れないこと) で suite を流し、443 回の呼び出しすべてで一致した
-- `tests/test_claimed_name_carry.py`: 出口 6 つ × 配置の直積から、claim の名前が実体名と同じになる配置 (実名の対照・hard link) の 12 件を削除した。この 12 件が殺していた変異 (上限超過の繰り越しを pending に戻さない・claim と同じ名前のパスを落とす) は、別名の配置の行と `test_stop_flow` などが殺す。出口ごとの写し戻しの変異は元から別名の配置だけが殺しており、12 件は殺していない。module docstring の配置の列挙も直した
+- `tests/_testutil.py` の `load_entry`: `__main__.py` (約 160 KB) の code object をプロセスで 1 回だけ作り、module はテストごとに新しく作って実行する。bytecode の cache を書かない設定 (`PYTHONDONTWRITEBYTECODE=1`) で流すと、setUp のたびに compile し直していた。覚えるのは不変の code object だけで、関数・既定引数・module 変数の状態はテスト間で共有しない。毎回 compile し直して比べる検証版 (code object の `==` と入れ子の code の名前・バイト列・行表・定数の比較、関数の globals が新しい module の dict であること、`mock.patch` した定数が別の module に漏れないこと) で suite を流し、443 回の呼び出しすべてで一致した (実名の 1 件を戻す前の suite で)
+- `tests/test_claimed_name_carry.py`: 出口 6 つ × 配置の直積から、claim の名前が実体名と同じになる配置 (実名の対照・hard link) の 11 件を削除した。この 11 件が殺していた変異 (上限超過の繰り越しを pending に戻さない・claim した名前が実体名と同じパスを落とす) は、別名の配置の行と `test_stop_flow` などが殺す。時間予算で繰り越した実名のパスを pending に戻さない変異はほかに殺すテストが無いので、実名の配置を時間予算の出口の 1 件 (`test_deferred_time__real`) だけ残した。出口ごとの写し戻しの変異は元から別名の配置だけが殺しており、消した行は殺していない。module docstring の配置の列挙も直した
 - `tests/test_gitscan.py`: `TestToRelativeCaseOnlyAlias.test_file_and_directory_parts` を削除した (本体もクラスも `test_untracked_alias_uses_the_disk_spelling` と同じ完全な重複)
-- 実行は 648 件 → 635 件 (−13)、テストメソッドの定義は 604 → 603、assert 呼び出しは 1467 → 1466 (AST で数えた)。suite の実時間は約 60 秒 → 約 56 秒 (同じ機械で 3 回ずつ)
-- 削除の前後で同じ変異 16 個を流し、落ちる件数が削除した分を除いて一致することを確かめた
+- 実行は 648 件 → 636 件 (−12)、テストメソッドの定義は 605 → 604、assert 呼び出しは 1467 → 1466 (AST で数えた。内側の `def test` を含む。直積の行は `setattr` で作るので定義の数には出ない)。suite の実時間は約 60 秒 → 約 56 秒 (同じ機械で 3 回ずつ)
+- 削除の前後で同じ変異 16 個を流し、落ちる件数が削除した分を除いて一致することを確かめた。claim した名前が実体名と同じパスを落とす変異は、6 つの出口に分けた変異をそれぞれ流し、どの出口でも残りのテストが assertion で殺すことを確かめた
 
 ## 0.18.3
 

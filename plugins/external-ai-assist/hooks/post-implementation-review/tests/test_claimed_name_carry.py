@@ -9,8 +9,9 @@ Write / Edit の `file_path` が symlink を通る名前 (repo 内の `link -> r
 Stop は「差分が空」と通知して、内容がどこにも送られなかった。
 
 経路 (pending に戻す出口) × 配置の形 (repo 内の symlink / 祖先の symlink /
-大文字小文字だけ違う名前。claim の名前が実体名と同じになる実名・hard link の配置は、
-写し戻しが恒等で別名の配置が同じ変異を殺すので直積から外した) の直積を回す。外部 AI CLI は起動しない
+大文字小文字だけ違う名前) の直積を回す。claim の名前が実体名と同じになる配置 (実名・hard link) は
+写し戻しが恒等なので直積から外し、実名の配置を時間予算の出口にだけ残す (時間切れで繰り越した
+実名のパスを pending に戻すことを確かめるテストが、直積の外に無いため)。外部 AI CLI は起動しない
 (`cursor.review` を fake に差し替える)。
 """
 from __future__ import annotations
@@ -60,6 +61,11 @@ class _CarryCase(CommitFlowTestCase):
 
     # -- 配置の形 ------------------------------------------------------------
     # 返り値: (編集に使う base dir, a の名前, b の名前, commit する b の rel)
+
+    def layout_real(self):
+        os.mkdir(os.path.join(self.repo, "real"))
+        base = os.path.join(self.repo, "real")
+        return base, os.path.join(base, "a.py"), os.path.join(base, "b.py"), "real/b.py"
 
     def layout_in_repo_symlink(self):
         os.mkdir(os.path.join(self.repo, "real"))
@@ -260,6 +266,10 @@ def _make(layout: str, exit_: str):
 for _layout in LAYOUTS:
     for _exit in EXITS:
         setattr(TestCarriedPathKeepsClaimedName, f"test_{_exit}__{_layout}", _make(_layout, _exit))
+
+# 実名の配置は時間予算の出口だけ残す: 時間切れで繰り越した実名のパスを pending に戻すことを
+# 確かめるテストは、直積の外に無い (上限超過・MIN_LINES・送信失敗の出口は test_stop_flow などが確かめる)
+setattr(TestCarriedPathKeepsClaimedName, "test_deferred_time__real", _make("real", "deferred_time"))
 
 
 class TestAsClaimed(_CarryCase):

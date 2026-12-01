@@ -202,6 +202,8 @@ PINNED_VERSION_ENV = {"CLAUDE_CODE_VERSION": "9.9.9"}
 # (`PYTHONDONTWRITEBYTECODE=1`) で流すと cache が無く、setUp のたびに compile し直していた。
 # 覚えるのは不変の code object だけで、module はテストごとに新しく作って実行する
 # (関数・既定引数・module 変数の状態はテスト間で共有しない)。
+# 鍵は持たないので、`__main__.py` を書き換えるテスト・読み込む path を差し替えるテストは、
+# この関数ではなく自前の loader を使う (test_posix_guard と同じ)。
 _ENTRY_CODE = None
 
 
