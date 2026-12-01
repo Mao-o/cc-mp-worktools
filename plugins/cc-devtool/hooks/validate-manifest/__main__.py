@@ -8,10 +8,13 @@
 - `claude plugin validate` が毎回出す「Plugin directory checks ...」の塊 (README / LICENSE / icon など、
   終了コードを変えない提出向けの検査) は落とす。整形と分類は scripts/kit_common.py と共有する
 - validate にはパスを argv で渡す (shell を通さない)
+- validate は DISABLE_TELEMETRY=1 と CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 を足した環境で起動する
+  (自動で走る validate を外へ接続させない。ほかの環境変数は引き継ぐ)
 """
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -22,6 +25,9 @@ from pathlib import Path
 VALIDATE_TIMEOUT = 20
 MAX_OUTPUT_CHARS = 6000
 TARGET_NAMES = ("marketplace.json", "plugin.json")
+# 既定の設定の validate は api.anthropic.com とログの受け口へ接続する。この 2 つで接続が 0 件になり、
+# 出力と終了コードは変わらないことを 2.1.333 で確かめた (README の「外部送信」)。
+QUIET_ENV = {"DISABLE_TELEMETRY": "1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}
 
 _SCRIPTS_DIR = Path(__file__).resolve().parent.parent.parent / "scripts"
 
@@ -87,6 +93,7 @@ def run(payload: dict) -> str | None:
             stdin=subprocess.DEVNULL,
             timeout=VALIDATE_TIMEOUT,
             cwd=str(root),
+            env={**os.environ, **QUIET_ENV},
         )
     except (OSError, subprocess.SubprocessError):
         return None

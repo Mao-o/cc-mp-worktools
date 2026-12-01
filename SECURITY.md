@@ -112,6 +112,9 @@
   (shell を通しません)。ファイルのパスの文字列が shell のコマンドとして解釈される経路は報告対象です
 - hook は block しない通知だけの hook です。validate の error / warning を伝えそこなうこと (`claude` が無い・
   時間切れのときは何も出さない) は仕様で、報告対象外です
+- hook は validate を `DISABLE_TELEMETRY=1` と `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` を足した環境で起動します。
+  hook が起動する validate がこの 2 つを付けずに走る経路は報告対象です。この 2 つを付けても CLI が外へ接続する
+  ことは CLI 側の挙動で、利用者の環境のまま動く同梱スクリプトの validate とあわせて、報告対象外です
 - ひな形の生成と再 probe はファイルを書きます。指定したディレクトリ (再 probe は自分で作った一時ディレクトリ) の
   外へ書き込む経路は報告対象です
 

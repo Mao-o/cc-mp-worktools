@@ -136,6 +136,16 @@ class HookUnitTest(unittest.TestCase):
         self.assertIs(run.call_args.kwargs["stdin"], subprocess.DEVNULL)
         self.assertNotIn("shell", run.call_args.kwargs)
 
+    def test_validate_runs_without_telemetry_and_nonessential_traffic(self):
+        # 自動で走る validate は外へ接続しない設定で起動する。利用者の他の環境変数は引き継ぐ
+        with mock.patch.dict(os.environ, {"CC_DEVTOOL_SENTINEL": "kept", "DISABLE_TELEMETRY": "0"}):
+            _, run = self.run_hook(self.payload(self.manifest), output="✔ Validation passed\n")
+        env = run.call_args.kwargs.get("env")
+        self.assertIsNotNone(env)
+        self.assertEqual(env["DISABLE_TELEMETRY"], "1")
+        self.assertEqual(env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"], "1")
+        self.assertEqual(env["CC_DEVTOOL_SENTINEL"], "kept")
+
     def test_relative_path_resolves_against_cwd(self):
         _, run = self.run_hook(self.payload("p/.claude-plugin/plugin.json", cwd=self.tmp), output="✔ Validation passed\n")
         self.assertEqual(Path(run.call_args.args[0][3]), self.plugin)

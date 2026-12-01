@@ -25,4 +25,6 @@
 - Hook (PostToolUse `Write|Edit`): `.claude-plugin/marketplace.json` / `plugin.json` を編集したあとに `claude plugin validate`
   をかけ、error / warning のときだけ `additionalContext` で伝える。block しない。毎回出る「Plugin directory checks」の塊
   (README / LICENSE / icon など、終了コードを変えない提出向けの検査) は落としてから判定する。`claude` が無い・時間切れ・
-  想定外の例外のときは何も出さない
+  想定外の例外のときは何も出さない。validate は `DISABLE_TELEMETRY=1` と `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` を
+  足した環境で起動する (ほかの環境変数は引き継ぐ。2.1.333 の観測で外への接続は 0 件、出力と exit code は付けない
+  ときと同じ)。同梱スクリプトが起動する validate は利用者の環境のまま

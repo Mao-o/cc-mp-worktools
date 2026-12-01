@@ -64,8 +64,10 @@ exit 1 で止まります。
 - validate が毎回出す「Plugin directory checks ...」の塊 (README・LICENSE・icon など、公式の plugin directory への
   提出向けの検査。終了コードを変えない) は落とします
 - 対象のパスは argv で渡します (shell を通しません)
-- **manifest を編集するたびに `claude plugin validate` を自動で起動します。** この validate は外へ接続することがあります
-  (下の「外部送信」)。望まないときは plugin を無効にするか、下の環境変数で接続を止めてください
+- **manifest を編集するたびに `claude plugin validate` を自動で起動します。** この validate は
+  `DISABLE_TELEMETRY=1` と `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` を足した環境で起動します (ほかの環境変数は
+  そのまま引き継ぎます)。この 2 つで、観測した範囲では外への接続は 0 件でした (下の「外部送信」)。validate を
+  自動で走らせたくないときは plugin を無効にしてください
 
 ## 仕様の記述は古くなります
 
@@ -79,8 +81,13 @@ exit 1 で止まります。
 
 ## 外部送信
 
-plugin 自身のコードは何も送りません。ただし hook (manifest を編集するたびに自動で起動) と `validate_all.py` /
-`probe_cli_spec.py` が起動する `claude plugin validate` は、外へ接続することがあります。
+plugin 自身のコードは何も送りません。外へ接続しうるのは、plugin が起動する `claude plugin validate` です。
+
+- **hook が自動で走らせる validate** は、`DISABLE_TELEMETRY=1` と `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` を
+  付けて起動します。2026-12-01・CLI 2.1.333 の観測では接続は 0 件でした
+- **利用者が手で打つ validate と、同梱スクリプト (`validate_all.py` / `probe_cli_spec.py`) が起動する validate** は、
+  利用者の環境のまま動きます。既定の設定では外へ接続します (下の表)。止めたいときは、利用者の環境に上の
+  どちらかの変数を設定してください
 
 観測の範囲 (2026-12-01、CLI 2.1.333、macOS): HTTPS のプロキシを、外へ転送しない手元の待ち受け (接続先を記録して
 切るだけ) に向けて、validate を 3 回ずつ走らせました。
@@ -90,9 +97,11 @@ plugin 自身のコードは何も送りません。ただし hook (manifest を
 | 既定の設定 | 3 回とも、`api.anthropic.com:443` と `http-intake.logs.us5.datadoghq.com:443` (ログの受け口) に 1 回ずつ |
 | `DISABLE_TELEMETRY=1` | 0 件 |
 | `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` | 0 件 |
+| hook が起動した validate (2 つの変数つき。error / warning / 成功の manifest を 1 回ずつ) | 0 件 (同じ観測で、変数を付けない版の hook は `api.anthropic.com:443` とログの受け口に 3 回ずつ接続した) |
 
 - 送っている中身は確かめていません (TLS のため)
-- 接続を拒否しても、validate の結果 (exit code) は変わりませんでした
+- 2 つの変数を付けても付けなくても、validate の出力と exit code は同じでした (成功・warning・error の manifest で比較)。
+  接続を拒否しても、validate の結果 (exit code) は変わりませんでした
 - 接続の有無は CLI の版と、利用者の設定や環境変数で変わりえます。上の表は観測した範囲の結果です
 
 ひな形の生成 (`new_marketplace.py` / `new_plugin.py`) は外へ接続しません。書くのは `--root` (または作るディレクトリ)
