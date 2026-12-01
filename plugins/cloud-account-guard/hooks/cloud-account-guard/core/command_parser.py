@@ -1065,7 +1065,8 @@ def _scan_value_end(cmd: str, start: int) -> int | None:
     0.29.9 までの読み。0.29.10 からは、先頭の代入を剥がす `_parse_leading_env` は値の終端を
     `_assignment_value_end` で求め、この関数は「0.29.9 が剥がすのをやめた値か」の判定
     (値を集めない・`_LEGACY_VALUE_READING`) と、代入だけのセグメントの判定
-    (`_strip_command_path`) に使う。
+    (`_strip_command_path`) に使う。区切りで値を終える読み (`_GLUED_SEPARATOR_READING`。v0.36.12) では、
+    `_assignment_value_end` と同じく空白なしで次の語を続けた区切りでも値を終える。
     """
     i = start
     n = len(cmd)
@@ -1103,11 +1104,44 @@ def _scan_value_end(cmd: str, start: int) -> int | None:
             return None
         if ch in " \t":
             return i
+        if _GLUED_SEPARATOR_READING and _glued_separator_at(cmd, i):
+            return i
         i += 1
     return i
 
 
-def _assignment_value_end(cmd: str, start: int) -> int:
+# 値の直後に空白なしで区切りを続けたとき、値を終える区切りの文字 (`_glued_separator_at`。v0.36.12)
+_GLUE_CHARS = ";&|\n"
+
+
+def _glued_separator_at(cmd: str, i: int) -> bool:
+    """`cmd[i]` が分割 (`split_with_separators`) の区切りの文字で、区切りの文字の並びの直後に空白・タブ以外の
+    文字が続くか (v0.36.12。`_GLUED_SEPARATOR_READING`)。
+
+    `&` は fd の複製 (`>&` / `<&`。エスケープした `\\>` の後ろは除く) とリダイレクト (`&>`) のときは区切りではない
+    (分割と同じ)。並びの後ろが空白か末尾の形 (`X=1; aws ...` / `X=1;`) は当たらない (既定の読みのまま)。呼び出し側は
+    引用符・置換の外の位置で呼ぶ。
+    """
+    ch = cmd[i:i + 1]
+    if not ch or ch not in _GLUE_CHARS:
+        return False
+    if ch == "&" and (cmd[i + 1:i + 2] == ">" or (i > 0 and cmd[i - 1] in "<>" and not _escaped(cmd, i - 1))):
+        return False
+    j, n = i, len(cmd)
+    while j < n and cmd[j] in _GLUE_CHARS:
+        j += 1
+    return j < n and cmd[j] not in " \t"
+
+
+def _escaped(cmd: str, j: int) -> bool:
+    """`cmd[j]` の直前に `\\` が奇数個並ぶか (`cmd[j]` がエスケープされているか。v0.36.12)。"""
+    k = j
+    while k > 0 and cmd[k - 1] == "\\":
+        k -= 1
+    return (j - k) % 2 == 1
+
+
+def _assignment_value_end(cmd: str, start: int, glued: bool | None = None) -> int:
     """先頭の代入の値の終端 index (引用符・置換・展開の外の空白かタブの位置。無ければ末尾) (v0.29.10)。
 
     値の中のコマンド置換 `$(...)`・backtick・算術展開 `$((...))`・閉じたパラメータ展開 `${...}`・
@@ -1119,12 +1153,19 @@ def _assignment_value_end(cmd: str, start: int) -> int:
     `(` は 1 文字として読む (`_skip_opaque` の算術評価 `((...))` の読みを値に当てない。0.29.9 と
     同じく、配列の値の形にならない `(` は値の一部)。閉じない引用符・`$(`・backtick は末尾までを
     値とする (呼び出し側は後ろにコマンドが無いとして剥がさない)。
+
+    `glued` が真なら、引用符・置換の外の、空白なしで次の語を続けた区切り (`_glued_separator_at`) でも値を終える
+    (v0.36.12)。None なら区切りで値を終える読み (`_GLUED_SEPARATOR_READING`) のときだけ。
     """
+    if glued is None:
+        glued = _GLUED_SEPARATOR_READING
     i = start
     n = len(cmd)
     while i < n:
         ch = cmd[i]
         if ch in " \t":
+            return i
+        if glued and _glued_separator_at(cmd, i):
             return i
         if ch != "(":
             end = _skip_opaque(cmd, i)
@@ -1400,6 +1441,17 @@ _ASSIGNMENT_TAIL_SEEN = False
 # (`AWS_PROFILE=$(/bin/cat .p)` の `cat .p)`) が候補になり、`core/workdir.py` の `_env_names_changed` が代入の名前を
 # 読めない (0.36.7 までは、この形の AWS_PROFILE を後ろの aws への上書きに数えていなかった)。
 _ASSIGNMENT_ONLY_RETURNED = False
+# 区切りで値を終える読み (`_GLUED_SEPARATOR_READING`。v0.36.12)。既定の読みは代入の値を空白とタブでしか終えないので、
+# 値の直後に空白なしで区切りと次の語を続けた形 (シェル経由の wrapper の中身の `watch 'X=1;aws s3 rm ...'` /
+# `npx -c 'X=1&&aws ...'`) では、値を `1;aws` と読んで後ろの CLI を候補にしていなかった (最上位の `X=1;aws ...` は
+# 先に区切りで分けるので当たらない)。
+# シェル (bash 3.2 / zsh -f) は区切りで語を終え、`X=1` の代入だけの段と aws の段に分ける。この読みでは、引用符・置換の
+# 外の区切り (`_glued_separator_at`) で値を終え、その代入の行を代入だけの段として返す (呼び出し側が区切りで分け直す)。
+# 既定の読みがその形の値を読んだとき (`_GLUED_SEPARATOR_SEEN`) だけ、この読みでも分解して候補の和集合を取る
+# (`extract_candidate_readings`。既定の読みの候補は落とさない)。区切りの後ろに空白がある形 (`watch 'X=1; aws ...'`) は
+# 既定の読みが後ろの CLI を候補にしているので、この読みを足さない (0.36.11 と同じ)。
+_GLUED_SEPARATOR_READING = False
+_GLUED_SEPARATOR_SEEN = False
 _COMMAND_NAME = re.compile(r"[A-Za-z0-9_.@+-]+")
 # gh の token と host を決める env (`services/github.py` の `_TOKEN_ENV_VARS` と `_HOST_ENV_VAR`。
 # 一致は tests/test_assignment_value_skip.py が確かめる)。この env に読めない値 (検証の env に入れない
@@ -1542,6 +1594,9 @@ def _parse_leading_env(
       0.36.7 までの候補が置換の中のパス付き CLI を basename で拾っていた形 (`X=1 Y=$(/usr/bin/firebase deploy)`
       の `firebase deploy)`。`_strip_command_path`) は、0.36.7 までの読み (`_ASSIGNMENT_TAIL_READING`) を足して
       候補に残す。その読みの間は 0.36.7 と同じく、最初に値を飛ばした代入から後ろと、それより前の収集 env を返す
+    - 区切りで値を終える読み (`_GLUED_SEPARATOR_READING`。v0.36.12) では、値の直後に空白なしで区切りと次の語が続く
+      形 (`X=1;aws ...`) も代入だけの行と同じく、先頭の代入から後ろをそのまま返す (呼び出し側が区切りで分け直す)。
+      既定の読みでその形の値を読んだら `_GLUED_SEPARATOR_SEEN` を立てる (`extract_candidate_readings` がこの読みを足す)
     収集 env には静的に解決できた値のみ入る (`$VAR` を含む値と、`$(` / backtick を含む値は
     キーごと除外)。検証は hook の env で行う。ただし前に同じキーへの静的な代入があれば、
     その値が残る (`AWS_PROFILE=dev AWS_PROFILE=$(z) aws ...` は dev で照合する。0.29.9 から)。
@@ -1567,7 +1622,7 @@ def _parse_leading_env(
     受け取る。`_normalize_segment_chdir` の sudo の env の記録)。代入だけのセグメントは、呼んだときの状態に戻す。
     同じキーへの静的な代入とは並ばない (`_self_reference_env` は、ほかの場所に名前があるキーを返さない)。
     """
-    global _LEGACY_VALUE_SEEN, _GH_UNREAD_SEEN, _ASSIGNMENT_TAIL_SEEN, _ASSIGNMENT_ONLY_RETURNED
+    global _LEGACY_VALUE_SEEN, _GH_UNREAD_SEEN, _ASSIGNMENT_TAIL_SEEN, _ASSIGNMENT_ONLY_RETURNED, _GLUED_SEPARATOR_SEEN
     _ASSIGNMENT_ONLY_RETURNED = False
     collected: dict[str, str] = {}
     # 代入だけのセグメントで返す、先頭の代入から後ろの文字列と、呼んだときの `unread` / `launch_kept` (v0.36.8)
@@ -1615,6 +1670,10 @@ def _parse_leading_env(
                     # 展開の結果を語に分けるので、その語が走ることがある (`env X=${Y:- aws s3 rm x} gh ...`
                     # は bash で aws が走る)。
                     _LEGACY_VALUE_SEEN = True
+        if _assignment_value_end(cmd, m.end(), glued=True) < end:
+            # 値の中に、空白なしで次の語を続けた区切りがある (`X=1;aws ...`)。区切りで値を終える読みを足す (v0.36.12。
+            # その読みの中では値を区切りで終えているので当たらない)
+            _GLUED_SEPARATOR_SEEN = True
         rest = cmd[end:]
         if not rest:
             # 代入だけ (コマンド語が無い)。`AWS_PROFILE=prod X=1; aws ...` / `AWS_PROFILE=$(z) X=1; aws ...` の
@@ -1643,6 +1702,18 @@ def _parse_leading_env(
             _ASSIGNMENT_ONLY_RETURNED = True
             return origin, {}
         if rest[0] not in " \t":
+            if _GLUED_SEPARATOR_READING and _glued_separator_at(cmd, end):
+                # 区切りで値を終える読み (v0.36.12) で、値の直後が区切り (`X=1;aws ...`)。シェルは区切りの前までを
+                # 代入だけの段にする。上の代入だけの行と同じく先頭の代入から後ろを返し、呼び出し側
+                # (`_segment_candidates_once`) が区切りで分け直す (`X=1` の段と `aws ...` の段)
+                if unread is not None:
+                    unread.clear()
+                    unread.update(unread_at_origin)
+                if launch_kept is not None:
+                    launch_kept.clear()
+                    launch_kept.update(launch_kept_at_origin)
+                _ASSIGNMENT_ONLY_RETURNED = True
+                return origin, {}
             return cmd, collected
         key = m.group(1)
         # 配列の代入 (`a=(1 2)`)・追記 (`a+=x`)・要素の代入 (`a[1]=x`) は剥がすが、値は集めない
@@ -2824,6 +2895,11 @@ def extract_candidate_readings(
       0.36.7 の候補 (最初に値を飛ばした代入から後ろ) が置換の中のパス付き CLI を basename で拾っていた代入だけの行
       (`X=1 Y=$(/usr/bin/firebase deploy)`) を読んだとき、その読みを 0.36.7 までの読みでもう一度分解する。
       0.29.9 の読みと同じく、シェルの読み方ではないので `legacy_values=False` では足さない
+    - 区切りで値を終える読み (`_GLUED_SEPARATOR_READING`。v0.36.12): 上の読み (既定の読みと zsh / bash / ANSI-C の読み) の
+      分解で、代入の値の直後に空白なしで区切りと次の語を続けた形 (`watch 'X=1;aws s3 rm ...'` の中身) を読んだとき、
+      その読みを、区切りで値を終える読みでもう一度分解する (`X=1` の段と aws の段)。bash も zsh も区切りで語を終える
+      ので、シェルの読み方の違いではない (0.36.11 までの候補を落とさないために、既定の読みを残して和を取る)。
+      `legacy_values=False` では足さない (`sure_chdirs` の読みの数を変えない)
     - 0.36.9 の読み (env の引数を飛ばさない読み。v0.36.10): 上の読みのどれかが option の無い `env` の引数の
       名前=値と読めない語を飛ばしたとき (`_ENV_OPERANDS_USED`。`_skip_unreadable_env_operands`)、飛ばさずに上の読みを
       全部取り直して足す。取り直した読みは 0.36.9 の `extract_candidate_readings` の結果と同じなので、0.36.9 の読みの
@@ -2855,22 +2931,25 @@ def _candidate_readings(
     command: str, legacy_values: bool,
 ) -> list[list[tuple[str, dict[str, str], str]]]:
     """`extract_candidate_readings` の、0.36.9 の読みを足す前の読みの列 (今の `_ENV_OPERAND_SKIP` で分解する)。"""
-    global _LEGACY_VALUE_SEEN, _ASSIGNMENT_TAIL_SEEN
-    saved_seen = (_LEGACY_VALUE_SEEN, _ASSIGNMENT_TAIL_SEEN)
-    _LEGACY_VALUE_SEEN = _ASSIGNMENT_TAIL_SEEN = False
+    global _LEGACY_VALUE_SEEN, _ASSIGNMENT_TAIL_SEEN, _GLUED_SEPARATOR_SEEN
+    saved_seen = (_LEGACY_VALUE_SEEN, _ASSIGNMENT_TAIL_SEEN, _GLUED_SEPARATOR_SEEN)
+    _LEGACY_VALUE_SEEN = _ASSIGNMENT_TAIL_SEEN = _GLUED_SEPARATOR_SEEN = False
     try:
         readings = [extract_candidates_with_separators(command)]
         legacy = [None] if _LEGACY_VALUE_SEEN else []
         tails = [None] if _ASSIGNMENT_TAIL_SEEN else []
+        glued = [None] if _GLUED_SEPARATOR_SEEN else []
         alternatives = _alternative_readings(command)
         for zsh, bash in alternatives:
-            _LEGACY_VALUE_SEEN = _ASSIGNMENT_TAIL_SEEN = False
+            _LEGACY_VALUE_SEEN = _ASSIGNMENT_TAIL_SEEN = _GLUED_SEPARATOR_SEEN = False
             with _reading(zsh, bash):
                 other = extract_candidates_with_separators(command)
             if _LEGACY_VALUE_SEEN:
                 legacy.append((zsh, bash))
             if _ASSIGNMENT_TAIL_SEEN:
                 tails.append((zsh, bash))
+            if _GLUED_SEPARATOR_SEEN:
+                glued.append((zsh, bash))
             if other not in readings:
                 readings.append(other)
         for config in legacy if legacy_values else ():
@@ -2883,8 +2962,13 @@ def _candidate_readings(
                 other = extract_candidates_with_separators(command)
             if other not in readings:
                 readings.append(other)
+        for config in glued if legacy_values else ():
+            with _glued_separator_reading(config):
+                other = extract_candidates_with_separators(command)
+            if other not in readings:
+                readings.append(other)
     finally:
-        _LEGACY_VALUE_SEEN, _ASSIGNMENT_TAIL_SEEN = saved_seen
+        _LEGACY_VALUE_SEEN, _ASSIGNMENT_TAIL_SEEN, _GLUED_SEPARATOR_SEEN = saved_seen
     return readings
 
 
@@ -2942,6 +3026,25 @@ def _assignment_tail_reading(config: tuple[bool, bool] | None):
                 yield
     finally:
         _ASSIGNMENT_TAIL_READING = saved
+
+
+@contextlib.contextmanager
+def _glued_separator_reading(config: tuple[bool, bool] | None):
+    """区切りで値を終える読み (`_GLUED_SEPARATOR_READING`) に切り替える (v0.36.12)。
+
+    `config` は重ねる別の読み (`_reading` の (zsh, bash))。None なら既定の読みのまま。
+    """
+    global _GLUED_SEPARATOR_READING
+    saved = _GLUED_SEPARATOR_READING
+    _GLUED_SEPARATOR_READING = True
+    try:
+        if config is None:
+            yield
+        else:
+            with _reading(*config):
+                yield
+    finally:
+        _GLUED_SEPARATOR_READING = saved
 
 
 @contextlib.contextmanager

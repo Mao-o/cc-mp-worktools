@@ -701,13 +701,14 @@ class RegisteredTests(_Base):
 
     def test_path_sudo_is_verified_with_the_scrubbed_env(self):
         """パス付きの sudo の語 (`env $D/sudo aws ...`) は飛ばさない。sudo は env を scrub するので、前の代入の値 (`prod`)
-        では照合しない (0.36.9 と同じく hook の env で 1 回)。"""
+        では照合しない (0.36.9 と同じく hook の env で照合する)。v0.36.12 から、sudo が消した後の env (`AWS_PROFILE` の
+        無い env) でも照合する。"""
         self._write_accounts({"aws": "123456789012"})
         for command in (f"AWS_PROFILE=prod env $D/sudo {AWS}", f"env AWS_PROFILE=prod $D/sudo {AWS}"):
             with self.subTest(command=command):
                 decision, seen = self._verify("aws", command)
                 self.assertEqual(decision, ("allow", ""))
-                self.assertEqual([env.get("AWS_PROFILE") for env in seen], ["dev"])
+                self.assertEqual([env.get("AWS_PROFILE") for env in seen], ["dev", None])
 
     def test_cli_in_a_substitution_after_an_unread_value(self):
         """前に値を読めない代入 (`X=$(date)`) がある形も、置換の中のパス付き CLI (実際に走る) を照合する (0.36.9 と同じ)。"""

@@ -967,6 +967,57 @@ def _sudo_worlds(env: dict, cands, sudo_env: dict | None) -> list[dict]:
     return worlds
 
 
+# sudo の後ろの env の照合が不一致だったときに deny の文面へ足す 1 文 (v0.36.12。値は出さない)。
+_SUDO_VERIFY_NOTE = (
+    "(env を消す sudo の後ろで走る CLI なので、sudo が消した後の環境変数でも照合しました。"
+    "起動時の環境変数のまま走らせるには sudo -E か sudo --preserve-env=<名前> を付け、"
+    "値を指定するには sudo の引数で渡します (sudo NAME=値 <CLI> ...))"
+)
+
+
+def _sudo_verify_envs(svc, cands, inline_env: dict, sudo_env: dict | None) -> list[dict]:
+    """target の候補が env を消す sudo の後ろで走るとき、CLI が見る env で照合するための env の列 (v0.36.12)。
+
+    0.36.11 までの照合は、env を消す sudo (`-E` / `--preserve-env` (値の無い形) の無い sudo) の後ろの CLI でも
+    hook の env (と sudo の引数の代入) で走り、`sudo aws s3 rm ...` を hook の env の `AWS_PROFILE=dev` で照合していた
+    (aws は `AWS_PROFILE` の無い env、つまり既定の profile で走る)。
+
+    記録 (`command_parser.sudo_env_candidates` の値。`_pinned` の sudo_env と同じ) ごとに、照合に渡す env
+    (hook の env + 行頭の代入 = `inline_env`) のうち service の identity の変数 (`IDENTITY_ENV_VARS` /
+    `IDENTITY_ENV_PREFIXES`。`HOME` を除く) を、sudo が残す名前の hook の env の値と、CLI に届く代入の値に置き換える
+    (`--preserve-env=LIST` の外の前置きの代入も、ここで消える)。identity でない変数 (`PATH` など) は置き換えない
+    (CLI を起動できるように残す。照合の結果を変えない)。
+
+    `HOME` は置き換えない: macOS の既定の sudoers は `HOME` を残す (env_keep)。Linux の既定は root の `HOME` にするが、
+    hook は root の設定を読めない。消すと設定ファイルを探せず、どの sudo の後ろの CLI も照合に失敗する。
+
+    元の env と identity の変数が同じになる env は返さない (同じ照合になる。`sudo aws ...` で hook の env に `AWS_*` が
+    無いときなど)。同じ identity の env は 1 つにまとめ、記録の並びで決まる順に返す。
+    """
+    if not sudo_env:
+        return []
+    base = {**os.environ, **(inline_env or {})}
+    names = frozenset(getattr(svc, "IDENTITY_ENV_VARS", frozenset())) - {"HOME"}
+    prefixes = tuple(getattr(svc, "IDENTITY_ENV_PREFIXES", ()))
+
+    def scrubbed(name: str) -> bool:
+        return name in names or (bool(prefixes) and name.startswith(prefixes))
+
+    seen = {frozenset(cache.identity_env(svc, base).items())}
+    envs: list[dict] = []
+    for orig, _norm in cands:
+        records = sorted(sudo_env.get(orig, ()), key=lambda r: (sorted(r[0]), r[1]))
+        for kept, values in records:
+            env = {k: v for k, v in base.items() if not scrubbed(k)}
+            env.update({k: os.environ[k] for k in sorted(kept) if scrubbed(k) and k in os.environ})
+            env.update({k: v for k, v in values if scrubbed(k)})
+            key = frozenset(cache.identity_env(svc, env).items())
+            if key not in seen:
+                seen.add(key)
+                envs.append(env)
+    return envs
+
+
 def _all_pin_actions(cands, svc) -> bool:
     """target の全セグメントが、未登録時に案内する固定の操作 (`firebase use <x>`) か。
 
@@ -1385,7 +1436,13 @@ def _dispatch_impl(
         # 検証の**前**に取り、書く側も同じ値を使う (検証の後に取ると、その間の切替後の指紋で
         # 旧状態の成功を記録する)。
         state = _cache_state(svc, {**os.environ, **(inline_env or {})}, ctx, trace)
-        if not switching_here and state is not None and cache.get_success(
+        # env を消す sudo の後ろで走る候補が見る env のうち、上の env と identity の変数が違うもの (v0.36.12。
+        # `_sudo_verify_envs`)。上の env の照合に加えて、この env でも照合する。あれば成功 cache を読まず書かない
+        # (cache のキーは上の env の identity で、sudo の後ろの env の照合を経ていない成功で通さない)。
+        sudo_envs = _sudo_verify_envs(svc, cands, inline_env, sudo_env())
+        if trace is not None and sudo_envs:
+            trace.setdefault("sudo_verify", {})[svc_name] = len(sudo_envs)
+        if not switching_here and not sudo_envs and state is not None and cache.get_success(
             svc_name, project_dir, entry, accounts_mtime, inline_env, cache_ctx,
             identity_env=ident, state=state,
         ):
@@ -1433,10 +1490,31 @@ def _dispatch_impl(
                 # 切り替えた後の再検証が一致した = このコマンドは止めない。切替直後
                 # なので成功 cache には書かない (attempt が invalidate 済みで、
                 # in-flight 窓の間は書いても publish されない)。
+                # sudo の後ろの env の照合が残っていれば、切り替えた後の状態でそれも確かめる (下)。
+                # sudo_envs があると下の成功 cache の書き込みも飛ばすので、書かないのは同じ。
+                if not sudo_envs:
+                    continue
+                err = None
+            else:
+                if outcome.error:
+                    err = outcome.error
+                switch_note = outcome.note or ""
+        if not err and sudo_envs:
+            # env を消す sudo の後ろの CLI は、sudo が消した後の env で走る (v0.36.12)。上の env の照合 (0.36.11 と
+            # 同じ) が通ったときだけ、この env でも照合する (上が不一致なら、その deny のまま。照合を足すだけなので
+            # 旧 deny は残る)。この env の不一致では自動切替しない (切替は上の env の不一致の経路だけ)。
+            expired = False
+            for sudo_proc_env in sudo_envs:
+                if budget.expired():
+                    expired = True
+                    break
+                err = svc.verify(entry, project_dir, env=sudo_proc_env, context=ctx)
+                if err:
+                    err = f"{err}\n{_SUDO_VERIFY_NOTE}"
+                    break
+            if expired:
+                problems.append(_budget_expired_error(svc.ACCOUNT_KEY, stops=stops))
                 continue
-            if outcome.error:
-                err = outcome.error
-            switch_note = outcome.note or ""
         if err:
             # 注記の要否は verify() の出力だけで決める (検出コマンドを足す前)。
             # 値の一部を許容形から外れるためコマンドの形で案内しなかった deny (shell_word.UNSAFE
@@ -1467,7 +1545,7 @@ def _dispatch_impl(
                 f"{err}\n(検出コマンド: {_detected(cands)})"
                 + (f"\n{switch_note}" if switch_note else "")
             )
-        elif not switching_here and state is not None:
+        elif not switching_here and not sudo_envs and state is not None:
             cache.set_success(
                 svc_name, project_dir, entry, accounts_mtime, inline_env, cache_ctx,
                 epoch=epoch, identity_env=ident, state=state,

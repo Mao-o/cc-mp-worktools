@@ -363,7 +363,12 @@ QUERY が緩めるのは「アカウントが期待値と違う」「期待値�
   名前を読めなかった)。0.36.7 までの候補の先頭の語を `_strip_command_path` が basename に揃えていた形
   (`X=1 Y=$(/usr/bin/firebase deploy)` / `X=$(/usr/bin/firebase deploy)`) は、0.36.7 までの読み
   (`_ASSIGNMENT_TAIL_READING`) を足して置換の中の CLI を候補に残す (0.29.9 の読みと同じく `sure_chdirs` の読みの数
-  には数えない)。gh の token / host の env (`_GH_IDENTITY_ENV`) に
+  には数えない)。値の直後に空白なしで区切りと次の語を続けた形 (シェル経由の wrapper の中身の
+  `watch 'X=1;aws ...'`) は、既定の読みが値を `1;aws` と読む (後ろの CLI が候補にならない) ので、その形を読んだとき
+  (`_GLUED_SEPARATOR_SEEN`) だけ、引用符・置換の外の区切り (`_glued_separator_at`。`&>` / `>&` / `<&` の `&` と、後ろが
+  空白か末尾の区切りは当たらない) で値を終える読み (`_GLUED_SEPARATOR_READING`。v0.36.12) を足して候補の和集合を取る
+  (代入の行は代入だけの段として返し、`_segment_candidates_once` が区切りで分け直す。bash / zsh とも区切りで語を
+  終えるが、既定の読みの候補を落とさないために和を取る。`sure_chdirs` の読みの数には数えない)。gh の token / host の env (`_GH_IDENTITY_ENV`) に
   読めない値を代入したセグメントの gh は、セグメントごと 0.29.9 の読みで分解し直す
   (書き込むアカウントを hook から決められない。`GH_TOKEN=$(cmd) gh ...` は 0.29.9 と同じく照合も
   自動切替もしない)
@@ -388,8 +393,11 @@ QUERY が緩めるのは「アカウントが期待値と違う」「期待値�
   消える)。分割し直した段は、先頭の段が正規化の最後の記録、2 つ目以降の段がシェル経由 wrapper の中身を取り出した
   時点の記録、heredoc の行の引用符の外の区切りの後ろの段は記録なし。置換の中のパス付きコマンドを basename に
   揃えた候補 (0.29.9 / 0.36.7 / 0.36.9 の読み) は、この行を読むシェルの記録に戻す。消費者は
-  `dispatcher._pinned` だけで、hook の env の `is_pinned` に記録ごとの env の `is_pinned` を AND で足す (固定と
-  みなす候補は増えない。候補・読み・照合の env・ほかの印は変えない)。`sudo` の綴りの無いコマンドは分解しない
+  `dispatcher._pinned` (hook の env の `is_pinned` に記録ごとの env の `is_pinned` を AND で足す。固定とみなす候補は
+  増えない) と、`dispatcher._sudo_verify_envs` (v0.36.12。期待値を登録した service の照合で、hook の env の照合が
+  通ったときに、記録ごとに identity の変数 (`HOME` を除く) を置き換えた env でも照合する。identity が同じ env は
+  1 つにまとめ、hook の env と同じなら足さない。この env がある target は成功 cache を読まず書かず、自動切替は hook の
+  env の不一致の経路だけ) の 2 つ。候補・読み・ほかの印は変えない。`sudo` の綴りの無いコマンドは分解しない
 - **分割し直した段への前置きの代入の継ぎ方** (v0.30.3): 正規化した結果をもう一度分割する段
   (`_segment_candidates`) は、外側の前置きの代入 (env と印) を由来ごとに継ぐ。heredoc の本文を落とした行
   (`AWS_PROFILE=prod cat <<EOF | aws ...`) は先頭の段だけ (前置きの代入はそのコマンドにだけ効く)。
