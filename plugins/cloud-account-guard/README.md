@@ -433,7 +433,10 @@ v0.19.0 から、その CLI に**ディレクトリ単位でアカウントを�
   `AWS_PROFILE+=x; aws ...` / `HOME+=/x; aws ...`)。名前を読めない `unset` (`unset $V` /
   `unset $(env | grep -o '^AWS_PROFILE')`) の後ろはどの service も固定とみなさず、`export HOME+=/x` の名前は `HOME` と
   数える (v0.36.8。0.36.7 までは、代入だけのセグメントの最後の代入と、置換の中に空白もパスも無い値だけを数え、
-  `unset $V` は `$V` を名前と読んでいた)
+  `unset $V` は `$V` を名前と読んでいた)。option の無い `env` の引数に名前=値と読めない語 (`$` か backtick を含む語。
+  `env $(cat .env | xargs) aws ...` / `` env `cat .env` aws ... `` / `env $V aws ...` / `env "AWS_PROFILE=$P" aws ...`)
+  がある CLI も、どの環境変数を変えたか決められないので、どの service も固定とみなさない (v0.36.10。0.36.9 までは
+  その CLI を候補にせず、照合も固定の判定もせずに通していた。実際の CLI は展開した値で走る)
 - コマンドの [context option](#コンテキスト指定-flag-の反映-v090) が固定と違う値を指すときも固定とみなさない
   (v0.36.6。0.36.5 までは option を見ず、`aws --profile prod s3 rm ...` を `AWS_PROFILE=dev` の固定で通していた。
   CLI は option の値で動く)。固定と同じ値を指す option は固定のまま。違うとみなす条件:
@@ -761,7 +764,14 @@ QUERY の不一致も止めたい場合は `accounts.local.json` に書く:
   (パラメータ展開の中の素の `{`、配列代入の閉じの直後の `#`) と ANSI-C 引用符 `$'...'` を含む
   コマンドは、別の読みでも分解して候補の和集合を検証する
 - **透過的 wrapper**: `sudo` / `time` / `nohup` / `command` / `builtin` / `exec` /
-  `env [KEY=val...]` (ただし `env -i` / `env --` など option 付きは不透明扱い)
+  `env [KEY=val...]` (ただし `env -i` / `env --` など option 付きは不透明扱い)。v0.36.10 から、option の無い `env` の
+  引数のうち名前=値と読めない語 (`$` か backtick を含む語。`env $(cat .env | xargs) aws ...`) も飛ばして、後ろの CLI
+  (gh を除く) を照合する。飛ばした後ろが CLI でない形 (`env $(cat .env) node app.js` / `env $(cat .env) cd sub`) は
+  0.36.8 と同じく読む。代入の形の語 (`env X=$(cmd) aws ...`)・語の頭のリダイレクト (`env FOO=1 2>$LOG aws ...`)・
+  パス付きのコマンドの語 (`env $D/aws ...` / `env $D/sudo aws ...`) は読めない語に数えない。語を飛ばす読みは、
+  飛ばさない読み (0.36.9 の読み) と並べて両方の候補を照合するので、0.36.9 が照合していた CLI と照合の env はそのまま
+  残る (置換の中のパス付き CLI の語 `env $(/usr/bin/firebase deploy) aws ...` は、置換の中の firebase と後ろの aws の
+  両方を照合する)
 - **実行ラッパ** (v0.9.0): `timeout` (先頭の DURATION 引数も消費) / `nice` /
   `stdbuf` / `setsid` / `caffeinate` / `watch` / `xargs`。
   `timeout 30 gh pr create` や `... | xargs -I{} gh pr close {}` の後段も検証する
@@ -1682,7 +1692,28 @@ hook は `hooks/hooks.json` の `timeout` (20 秒) を超えると Claude Code �
 - 配列の閉じの直後に語の断片が続く代入 (`a=(1 2)y aws ...`) の後ろのクラウド CLI
 - 期待値を登録した service で、identity env に値を読めない代入をした形 (`AWS_PROFILE=$(cmd) aws ...`)。
   代入した値ではなく起動時の値で照合する (起動時の値が期待どおりなら通る)。期待値が未登録でディレクトリ単位の
-  固定で通す service では、この形を固定とみなさない
+  固定で通す service では、この形を固定とみなさない。option の無い `env` の引数に名前=値と読めない語を置いた形
+  (`env $(cat .env | xargs) aws ...` / `env $V aws ...`) も同じで、展開した値ではなく起動時の値と読めた代入
+  (`env $(cat .env) AWS_PROFILE=prod aws ...` の `prod`) で照合する (v0.36.10)
+- option の無い `env` の引数に名前=値と読めない語を置いた形のうち、次のもの。gh (`env $(cat .env) gh pr create`。
+  展開した値が token / host の env を決めうるので、値を読めない `GH_TOKEN=$(cmd) gh ...` と同じく照合も自動切替も
+  しない)、シェル経由の wrapper の中身の段に CLI でないコマンドが並ぶ形 (`env $(cat .env) watch 'aws ... && echo done'`)、
+  heredoc の宣言行に、読めない語を置いた env が CLI でないコマンドを起動する段が並ぶ形
+  (`cat <<EOF > c.json && env $(cat .env) aws s3 cp c.json s3://b/k && env $(cat .env) node notify.js` + 改行 + 本文 +
+  `EOF`。同じ行の aws も照合しない。heredoc の無い行は段ごとに読むので照合する)、heredoc の宣言行とシェル経由の
+  wrapper の中身で、読めない語の後ろに gh の token / host の値を読めない代入を置いた段と gh の段が並ぶ形
+  (`cat <<EOF && env $(cat .env) GH_TOKEN=$(cmd) wrangler deploy && gh pr create` + 改行 + 本文 + `EOF`。行ごと
+  0.29.9 の読みで分解するので、その段の CLI は候補にならない)、展開の無い引用符付きの代入
+  (`env 'AWS_PROFILE=prod' aws ...`) と glob・brace 展開の語 (`env {A,B}=x aws ...`)、引用符で包んだパス付きの
+  コマンドの語 (`env $(cat .env) "$BIN/aws" s3 ls` / `env $(cat .env) "/usr/bin/aws" s3 ls`)。
+  後ろのクラウド CLI は候補にならず検証されない (0.36.9 と同じ)。前に読めない語を置いた置換の中のパス付き CLI
+  (`env $(cat .env) $(/usr/bin/firebase deploy) aws ...` の firebase。後ろの aws は照合する) も、0.36.9 と同じく
+  候補にならない。逆に、展開した語が名前=値でない形 (`env "$CMD" aws ...` / `env 'x$y' aws ...` /
+  `env $((1)) aws ...`。env は展開した語をコマンドとして起動し、aws は走らない) の aws と、引用符で包んだパス付きの
+  コマンドの語の後ろの CLI の名前 (`env "$BIN/aws" kubectl get pods` の kubectl。走るのは aws) も照合する (止める側)。
+  同じ文字列の CLI の候補が、読めない語を置いた env の後ろのシェル経由の wrapper の中身や sudo -D の中にもある形
+  (`kubectl --kubeconfig ~/k apply ...; env $(cat .env) watch 'kubectl --kubeconfig ~/k apply ...'`) は、Bash の
+  シェルが読む側の候補も ~ を展開せず、相対パスの context を決められない側に読む (止める側)
 - コマンド語の無い heredoc に演算子が続く形 (`<<E && aws ...`) の後ろのクラウド CLI
 - heredoc と、シェル経由の wrapper (`watch` / `sudo -s` / `sudo -i` / `npx -c`) に引用符で包んで渡す
   複合コマンドを組み合わせた形 (`cat <<EOF && watch 'true && kubectl ...'` + 改行 + 本文 + `EOF` /

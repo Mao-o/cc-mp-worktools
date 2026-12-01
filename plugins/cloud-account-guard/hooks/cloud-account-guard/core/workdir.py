@@ -37,8 +37,10 @@ from core.command_parser import (
     _ASSIGNMENT_HEAD,
     BACKGROUND,
     LIST_TERMINATORS,
+    UNKNOWN_ENV,
     _ansi_c_quote_end,
     _array_value_end,
+    _double_quote_end,
     _skip_opaque,
     extract_candidate_readings,
     extract_candidates,
@@ -187,7 +189,9 @@ _ASSIGN_BUILTINS = frozenset({"export", "declare", "typeset", "readonly", "local
 _UNSET_BUILTINS = frozenset({"unset"})
 # 何を変えるか静的に読めないもの (ファイルや文字列を評価する)。
 _OPAQUE_ENV_BUILTINS = frozenset({"source", ".", "eval", "set"})
-ANY_ENV = "*"
+# どの環境変数を変えたか決められない印。`command_parser.unread_env_candidates` の印 (option の無い `env` の引数に
+# 名前=値と読めない語がある候補。v0.36.10) と同じ値で、`core/dispatcher.py` の `_touches_identity` はどちらも同じに数える。
+ANY_ENV = UNKNOWN_ENV
 # シェルの変数名。
 _SHELL_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 # 代入の組み込みの引数の名前の形 (`NAME` / `NAME[添字]` / 追記の `NAME+`)。
@@ -356,32 +360,6 @@ def _shell_words(segment: str) -> list[str]:
     if start is not None:
         words.append(segment[start:])
     return words
-
-
-def _double_quote_end(text: str, i: int) -> int:
-    """`text[i]` の `"` の閉じの直後。閉じなければ末尾 (v0.36.7)。
-
-    中の `$(...)` / `${...}` / backtick は `_skip_opaque` で 1 つの塊として飛ばす (シェルは置換の中を新しい引用の
-    文脈として読むので、`"$(printf "%s %s" "$A")"` は 1 語)。`_skip_opaque` の `"` は中の次の `"` で閉じるので、
-    それで語を分けると置換の中の引用符の中の空白で語を切り、`%s" "$A")"` を名前を読めない語と読む。
-    `$$` は PID で、後ろの `(` / `{` を置換の始まりと読まない (`_skip_opaque` と同じ。`"$$(" a ")"` を zsh -f は
-    ここで語に分け、bash 3.2 は 1 語に読む。語を多く分ける側 = 名前を読めない語を見落とさない側に倒す)。
-    """
-    j, n = i + 1, len(text)
-    while j < n:
-        ch = text[j]
-        if ch == "\\" or (ch == "$" and text[j + 1:j + 2] == "$"):
-            j += 2
-            continue
-        if ch == '"':
-            return j + 1
-        if ch == "`" or (ch == "$" and text[j + 1:j + 2] in ("(", "{")):
-            end = _skip_opaque(text, j)
-            if end is not None and end > j:
-                j = end
-                continue
-        j += 1
-    return n
 
 
 def _read_names(args: list[str]) -> set[str]:
