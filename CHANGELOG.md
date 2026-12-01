@@ -22,6 +22,8 @@
 - plugin `cc-devtool` を追加した (marketplace entry、README の Plugins / Privacy / Codex の表、SECURITY.md の前提)。
   marketplace / plugin のひな形生成・entry のレビュー・一括 validate・manifest 編集後の自動 validate・実機検証の手順と、
   CLI の版つきの仕様リファレンスをまとめる
+- plugin `autonomous-dev` を追加した (marketplace entry、README の Plugins / Privacy / Codex の表)。無人で回す開発の設計と準備の
+  Skill 集で、`designing-autonomous-loops` と `improving-relentlessly` を同梱する。hook は無い
 
 ## 2026-11-28
 

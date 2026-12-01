@@ -71,6 +71,7 @@ plugin 個々のバージョンは marketplace の ref とは別管理で、各 
 | `codex-pr-review` | GitHub PR の Codex 自動レビューを待ち、指摘対応と `@codex review` での再レビューを回す手順とスクリプト | Skill (on-demand) | [README](plugins/codex-pr-review/README.md) |
 | `humanq` | beads (bd / br) の判断待ち (`human` ラベル) を端末の全プロジェクト分 localhost の画面に出し、そこでの回答を bd / br に書き戻す | SessionStart + UserPromptSubmit | [README](plugins/humanq/README.md) |
 | `cc-devtool` | marketplace / plugin を作る側の支援。ひな形生成・entry のレビュー・一括 validate・実機検証の手順・CLI の版つきの仕様リファレンスと、manifest 編集後の自動 validate | Skill (on-demand) + PostToolUse (Write/Edit) | [README](plugins/cc-devtool/README.md) |
+| `autonomous-dev` | 無人で回す開発の設計と準備の Skill 集。`/loop` の自律ループの設計ガイドと、観点を替えて何巡も監査して直す `/goal` 駆動の改善の準備 | Skill (on-demand) | [README](plugins/autonomous-dev/README.md) |
 
 ## Privacy & data flow
 
@@ -92,6 +93,7 @@ plugin 個々のバージョンは marketplace の ref とは別管理で、各 
 | `codex-pr-review` | **あり** (GitHub API) | `gh` 経由で GitHub | 状態確認は読み取りのみ。`pr-codex-trigger.sh` は引数のサマリと `@codex review` を PR にコメントとして投稿する | Skill を呼ばなければ何もしない |
 | `humanq` | なし | — | 127.0.0.1 で待ち受ける画面のサーバーを常駐させ、登録したプロジェクトで `bd` か `br` (プロジェクトごとに決まる) を起動して読み書きする (書き込みは画面で回答・取り消しを押したときだけ) | plugin を無効化し、サーバーは state dir の `server.json` の pid を kill する |
 | `cc-devtool` | **あり** (間接。同梱スクリプト経由) | `claude plugin validate` 経由。hook が manifest の編集のたびに自動で走らせる validate は、`DISABLE_TELEMETRY=1` と `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` を付けて起動する。2026-12-01・CLI 2.1.333 (macOS) の観測では接続は 0 件。利用者が手で打つ validate と、同梱スクリプト (`validate_all.py` / `probe_cli_spec.py`) が起動する validate は利用者の環境のままで、同じ日・同じ版を既定の設定で観測したところ、3 回とも `api.anthropic.com` とログの受け口 (`http-intake.logs.us5.datadoghq.com`) へ接続した | plugin 自身は何も渡さない (validate に渡すのはローカルのディレクトリのパスだけ)。CLI が送る中身は TLS のため確かめていない。ひな形の生成は外へ接続せず、`--root` の中だけに書く | スクリプトは Skill を呼ばなければ走らない。スクリプトが起動する validate も、利用者の環境に `DISABLE_TELEMETRY=1` か `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` があれば、同じ観測で接続は 0 件だった。hook を止めるなら plugin を無効化する (専用の無効化変数は無い) |
+| `autonomous-dev` | なし | — | plugin のコードは送らない。Skill の指示で Claude が、対象リポジトリに手順書と状態ファイル (`.claude/improve/`) を書き、振り返りの記録を plugin のデータ置き場に書く。利用者が選んだときだけ、振り返りの改訂案を `gh` で GitHub Issues (この plugin のソース repo を含む) に起票し、監査役に Codex を選ぶと Codex CLI が対象リポジトリを読む。同梱の `loopctl.py` は、利用者が対象リポジトリへ写して起動したときだけ `git push` と `gh` (CI の起動・アカウントの確認) を使う。hook は無い | Skill を呼ばなければ何もしない |
 
 `external-ai-assist` には送信内容の除外規則 (`.env*` / `*.pem` / `*service-account*.json`
 など) がありますが、**これは plugin が渡す差分の範囲を絞るだけ**です。起動された外部 AI
@@ -123,6 +125,7 @@ CLI は読み取り権限を持つエージェントなので、作業ツリー�
 | `codex-pr-review` | 非対応 | Skill 主体。Codex 向けの配線・検証は未実施 |
 | `humanq` | 非対応 | SessionStart / UserPromptSubmit hook が主体。Codex 側の対応可否は未検証 |
 | `cc-devtool` | 非対応 | Claude Code の plugin / marketplace の開発支援 (`claude plugin validate` 前提) |
+| `autonomous-dev` | 非対応 | Skill 主体。`/loop`・`/goal` など Claude Code の機能を前提にしている |
 
 ### Install for Codex (session-facts)
 
