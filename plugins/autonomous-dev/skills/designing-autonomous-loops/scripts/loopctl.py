@@ -132,8 +132,16 @@ def load_events() -> list[dict]:
         except json.JSONDecodeError:
             print(f"WARN: events.jsonl:{i} を読めない (無視)", file=sys.stderr)
             continue
-        if not isinstance(ev, dict) or not {"ts", "lane", "type"} <= ev.keys():
-            print(f"WARN: events.jsonl:{i} は ts / lane / type を持つ object ではない (無視)", file=sys.stderr)
+        if (not isinstance(ev, dict) or not {"ts", "lane", "type"} <= ev.keys()
+                or not all(isinstance(ev[k], str) for k in ("ts", "lane", "type"))
+                or not isinstance(ev.get("data", {}), dict)):
+            print(f"WARN: events.jsonl:{i} は ts / lane / type (文字列) と data (object) を持つ行ではない (無視)",
+                  file=sys.stderr)
+            continue
+        try:
+            parse_ts(ev["ts"])
+        except ValueError:
+            print(f"WARN: events.jsonl:{i} の ts が読めない (無視)", file=sys.stderr)
             continue
         out.append(ev)
     return out
@@ -168,8 +176,8 @@ def lane_info(evs: list[dict]) -> dict[str, str]:
 # ---------------------------------------------------------------- event / status
 
 def cmd_event(a: argparse.Namespace) -> None:
-    if a.type == "ci_pass":
-        die("ci_pass は ci-wait だけが書く (integrate はこの記録で CI green を判定する)")
+    if a.type in ("ci_pass", "ci_started"):
+        die(f"{a.type} は ci-start / ci-wait だけが書く (integrate はこの記録で CI green を判定する)")
     data = {}
     for kv in a.kv:
         if "=" not in kv:
@@ -311,13 +319,17 @@ def cmd_ci_start(a: argparse.Namespace) -> None:
                 run_id = str(r["databaseId"])
                 break
     if not run_id:
-        die("CI run を見つけられない (gh run list で確認すること)")
+        die("CI run を見つけられない。ci-start をやり直す (ci-wait は ci-start が記録した run だけを受け付ける)")
     append_event(a.lane, "ci_started", {"run": run_id, "sha": sha, "branch": a.branch})
     print(f"run={run_id} sha={sha} branch={a.branch}")
     print(f"次: loopctl.py ci-wait {a.lane} {run_id}  (Bash の run_in_background で)")
 
 
 def cmd_ci_wait(a: argparse.Namespace) -> None:
+    started = {ev.get("data", {}).get("run") for ev in by_lane(load_events()).get(a.lane, [])
+               if ev["type"] == "ci_started"}
+    if a.run not in started:
+        die(f"run {a.run} は lane {a.lane} の ci-start が起動した run ではない。ci-start をやり直す")
     sh(["gh", "run", "watch", a.run, "--interval", "20"], cwd=REPO, check=False)
     v = sh(["gh", "run", "view", a.run, "--json", "conclusion,headSha,jobs"], cwd=REPO)
     info = json.loads(v.stdout)
@@ -413,6 +425,8 @@ def cmd_integrate(a: argparse.Namespace) -> None:
         die(f"lane {a.lane} の SHA {a.sha[:10]} に ci_pass が無い。CI green の SHA だけを統合する")
     if not a.branch.startswith(BRANCH_PREFIX):
         die(f"branch 名は {BRANCH_PREFIX} で始めること")
+    if a.scope != "root" and (not LANE_RE.fullmatch(a.scope) or ".." in a.scope):
+        die(f"scope は plugin 名 (英数字と . _ -) か root にする: {a.scope}")
     if a.scope != "root" and not (REPO / "plugins" / a.scope).is_dir():
         die(f"plugin が無い: plugins/{a.scope}")
 
@@ -487,7 +501,10 @@ def cmd_cleanup(a: argparse.Namespace) -> None:
         die(f"未 merge か未 commit がある (merged={merged} dirty={dirty})。中止レーンなら --force")
     git("worktree", "remove", *(["--force"] if a.force else []), str(wt))
     if branch not in ("HEAD", "main"):
-        git("branch", "-D", branch, check=False)
+        if merged:
+            git("branch", "-D", branch, check=False)
+        else:
+            print(f"branch {branch} は origin/main に入っていないので残した (不要なら git branch -D {branch})")
     print(f"removed {wt} ({branch})")
 
 

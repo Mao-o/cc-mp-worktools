@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import pathlib
 import shutil
@@ -80,7 +81,7 @@ class LoopctlIntegrateLaneName(unittest.TestCase):
         self.assertTrue((self.victim / "keep.txt").exists())
 
     def test_plain_lane_passes_dry_run(self) -> None:
-        r = self.integrate("1202-adev-1")
+        r = self.integrate("lane-1")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("DRY-RUN OK", r.stdout)
         self.assertTrue((self.victim / "keep.txt").exists())
@@ -146,6 +147,74 @@ class LoopctlGuards(LoopctlIntegrateLaneName):
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
                 self.assertNotIn("Traceback", r.stderr)
                 self.assertEqual(r.stderr.count("WARN"), 3)
+
+
+    def _ci_pass(self, lane: str, sha: str) -> None:
+        """ci-wait が書く形の記録 (event では書けないので直接書く)。"""
+        ev = {"ts": "2026-01-01T00:00:00Z", "lane": lane, "type": "ci_pass", "data": {"run": "1", "sha": sha}}
+        with (self.proj / ".claude/loop/events.jsonl").open("a", encoding="utf-8") as f:
+            f.write(json.dumps(ev) + "\n")
+
+    def test_integrate_takes_and_releases_the_merge_lock(self) -> None:
+        self._ci_pass("lane1", self.sha)
+        lock = self.proj / ".claude/loop/merge.lock"
+        lock.write_text(str(os.getppid()), encoding="utf-8")
+        args = ("integrate", "lane1", self.sha, "loop/lane1", "--scope", "root", "--msg-file", str(self.msg))
+        r = self.ctl_run(*args)
+        self.assertEqual(r.returncode, 6, r.stdout + r.stderr)
+        self.assertEqual(lock.read_text(encoding="utf-8"), str(os.getppid()))
+        lock.unlink()
+        r = self.ctl_run(*args)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("MERGED", r.stdout)
+        self.assertFalse(lock.exists())
+
+    def test_ci_wait_refuses_a_run_not_started_by_ci_start(self) -> None:
+        r = self.ctl_run("event", "lane1", "ci_started", "run=4242", f"sha={self.sha}")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        # 本物の gh を呼ばない。偽物は success を返すので、検査が無ければ ci_pass が書かれる
+        fake = self.proj.parent / "fakebin"
+        fake.mkdir()
+        view = json.dumps({"conclusion": "success", "headSha": self.sha, "jobs": []})
+        (fake / "gh").write_text(f"#!/bin/sh\n[ \"$1 $2\" = \"run view\" ] && echo '{view}'\nexit 0\n",
+                                 encoding="utf-8")
+        (fake / "gh").chmod(0o755)
+        r = subprocess.run([sys.executable, "-B", str(self.ctl), "ci-wait", "lane1", "4242"], cwd=str(self.proj),
+                           env={**GIT_ENV, "PATH": f"{fake}{os.pathsep}{GIT_ENV['PATH']}"},
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("ci-start", r.stderr)
+        events = self.proj / ".claude/loop/events.jsonl"
+        self.assertFalse(events.exists() and "ci_pass" in events.read_text(encoding="utf-8"))
+
+    def test_scope_with_parent_refs_is_rejected(self) -> None:
+        r = run([sys.executable, str(self.ctl), "integrate", "lane1", self.sha, "loop/x", "--scope", "../.claude",
+                 "--msg-file", str(self.msg), "--dry-run"], self.proj)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("scope", r.stderr)
+
+    def test_status_skips_rows_with_wrong_field_types(self) -> None:
+        events = self.proj / ".claude/loop/events.jsonl"
+        events.parent.mkdir(parents=True, exist_ok=True)
+        events.write_text('{"ts": "x", "lane": "l", "type": "dispatched"}\n'
+                          '{"ts": "2026-01-01T00:00:00Z", "lane": "l", "type": "dispatched", "data": "s"}\n'
+                          '{"ts": "2026-01-01T00:00:00Z", "lane": ["l"], "type": "dispatched"}\n', encoding="utf-8")
+        for sub in ("status", "report"):
+            with self.subTest(sub=sub):
+                r = self.ctl_run(sub)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertEqual(r.stderr.count("WARN"), 3)
+
+    def test_cleanup_keeps_unmerged_branch_of_recorded_lane(self) -> None:
+        wt = self._user_worktree("lane2")
+        for cmd in (["git", "add", "wip.txt"], ["git", "commit", "-q", "-m", "wip"]):
+            self.assertEqual(run(cmd, wt).returncode, 0)
+        self.assertEqual(self.ctl_run("event", "lane2", "dispatched", f"wt={wt}").returncode, 0)
+        r = self.ctl_run("cleanup", str(wt), "--force")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertFalse(wt.exists())
+        self.assertIn("feature/lane2", run(["git", "branch", "--list", "feature/lane2"], self.proj).stdout)
+        self.assertIn("残した", r.stdout)
 
 
 class LoopctlMergeLock(unittest.TestCase):

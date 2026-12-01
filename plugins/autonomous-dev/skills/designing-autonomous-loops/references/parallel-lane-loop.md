@@ -55,7 +55,7 @@ stateDiagram-v2
 3. **統合経路を決める** (下の表)。外向きの操作なので、ユーザーに確認する
 4. **機械ゲートを作り、負の例で smoke してから使う** (下の「ゲート」)
 5. **brief を自己完結で書く**。L1・reviewer・fix のそれぞれについて、禁止事項 (理由つき)、完了条件、中断条件、報告の形式、提案の欄を入れる。brief は tracker やループのファイルが無い worktree から読まれるので、絶対パスで渡す
-6. **制御スクリプトを用意する**: [`scripts/loopctl.py`](../scripts/loopctl.py) をコピーし、プロジェクト固有の部分 (docstring の冒頭に列挙。workflow 名・branch の接頭辞・統合後の検査・排他の取り方など) を書き換える。統合は `--dry-run` で検証する
+6. **制御スクリプトを用意する**: [`scripts/loopctl.py`](../scripts/loopctl.py) をコピーし、プロジェクト固有の部分 (docstring の冒頭に列挙。workflow 名・branch の接頭辞・統合後の検査・排他の取り方など) を書き換える。統合は `--dry-run` で検証する。cleanup は event の `wt=` で記録したレーンの worktree だけを消す。worktree のパスが分かった時点 (dispatch か L1 の報告) で `loopctl.py event <lane> <種別> wt=<絶対パス>` を記録する
 7. **loop.md を書く**:
    - 毎 tick の手順と停止条件
    - パラメータ表 (可変)
