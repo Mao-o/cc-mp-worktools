@@ -70,6 +70,7 @@ plugin 個々のバージョンは marketplace の ref とは別管理で、各 
 | `worktree-cwd-guard` | linked worktree で動く session が、同じ repo の別の checkout (main 側や他の worktree) を git の書き込み操作や Write/Edit で書き換えるのを止める hook | PreToolUse (Bash/Write/Edit/MultiEdit/NotebookEdit) | [README](plugins/worktree-cwd-guard/README.md) |
 | `codex-pr-review` | GitHub PR の Codex 自動レビューを待ち、指摘対応と `@codex review` での再レビューを回す手順とスクリプト | Skill (on-demand) | [README](plugins/codex-pr-review/README.md) |
 | `humanq` | beads (bd / br) の判断待ち (`human` ラベル) を端末の全プロジェクト分 localhost の画面に出し、そこでの回答を bd / br に書き戻す | SessionStart + UserPromptSubmit | [README](plugins/humanq/README.md) |
+| `autonomous-dev` | 無人で回す開発の設計と準備の Skill 集。`/loop` の自律ループの設計ガイドと、観点を替えて何巡も監査して直す `/goal` 駆動の改善の準備 | Skill (on-demand) | [README](plugins/autonomous-dev/README.md) |
 
 ## Privacy & data flow
 
@@ -90,6 +91,7 @@ plugin 個々のバージョンは marketplace の ref とは別管理で、各 
 | `worktree-cwd-guard` | なし | — | ローカルの read-only な `git` 呼び出し (`rev-parse` / `worktree list`) のみ | 該当なし |
 | `codex-pr-review` | **あり** (GitHub API) | `gh` 経由で GitHub | 状態確認は読み取りのみ。`pr-codex-trigger.sh` は引数のサマリと `@codex review` を PR にコメントとして投稿する | Skill を呼ばなければ何もしない |
 | `humanq` | なし | — | 127.0.0.1 で待ち受ける画面のサーバーを常駐させ、登録したプロジェクトで `bd` か `br` (プロジェクトごとに決まる) を起動して読み書きする (書き込みは画面で回答・取り消しを押したときだけ) | plugin を無効化し、サーバーは state dir の `server.json` の pid を kill する |
+| `autonomous-dev` | なし | — | Skill の指示に従って、対象リポジトリに手順書と状態ファイル (`.claude/improve/`) を書き、振り返りの記録を plugin のデータ置き場に書く。hook は無い | Skill を呼ばなければ何もしない |
 
 `external-ai-assist` には送信内容の除外規則 (`.env*` / `*.pem` / `*service-account*.json`
 など) がありますが、**これは plugin が渡す差分の範囲を絞るだけ**です。起動された外部 AI
@@ -120,6 +122,7 @@ CLI は読み取り権限を持つエージェントなので、作業ツリー�
 | `worktree-cwd-guard` | 非対応 | PreToolUse hook 専用。Codex 側の対応可否は未検証 |
 | `codex-pr-review` | 非対応 | Skill 主体。Codex 向けの配線・検証は未実施 |
 | `humanq` | 非対応 | SessionStart / UserPromptSubmit hook が主体。Codex 側の対応可否は未検証 |
+| `autonomous-dev` | 非対応 | Skill 主体。`/loop`・`/goal` など Claude Code の機能を前提にしている |
 
 ### Install for Codex (session-facts)
 

@@ -15,6 +15,13 @@
 (更新判定のキーは各 plugin の `plugin.json` の `version`)、semver を振ると
 「plugin のバージョン」と混同されるため採っていません。
 
+## 2026-12-01
+
+### Added
+
+- plugin `autonomous-dev` を足した (marketplace entry、README の Plugins / Privacy / Codex の表)。無人で回す開発の設計と準備の
+  Skill 集で、`designing-autonomous-loops` と `improving-relentlessly` を同梱する。hook は無い
+
 ## 2026-11-28
 
 ### Added

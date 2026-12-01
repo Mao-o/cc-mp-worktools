@@ -168,6 +168,21 @@
         "human-in-the-loop",
         "decision-queue"
       ]
+    },
+    {
+      "name": "autonomous-dev",
+      "displayName": "Autonomous Dev (loops & relentless improvement)",
+      "source": "./plugins/autonomous-dev",
+      "description": "無人で回す開発の設計と準備をまとめた Skill 集。/loop と loop.md の自律ループの設計ガイド (designing-autonomous-loops) と、観点を替えながら何巡も監査して直す /goal 駆動の改善の準備 (improving-relentlessly) を同梱し、無人運転の必須要素のチェックリストを 2 つで共有する",
+      "category": "workflow",
+      "keywords": [
+        "skill",
+        "autonomous-loop",
+        "loop",
+        "goal",
+        "unattended",
+        "workflow"
+      ]
     }
   ]
 }
