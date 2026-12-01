@@ -8,8 +8,9 @@ Write / Edit の `file_path` が symlink を通る名前 (repo 内の `link -> r
 そのファイルを書き換えずに commit すると commit レビューはファイル名だけを通知し、次の
 Stop は「差分が空」と通知して、内容がどこにも送られなかった。
 
-経路 (pending に戻す出口) × 配置の形 (実名の対照 / repo 内の symlink / 祖先の symlink /
-hard link / 大文字小文字だけ違う名前) の直積を回す。外部 AI CLI は起動しない
+経路 (pending に戻す出口) × 配置の形 (repo 内の symlink / 祖先の symlink /
+大文字小文字だけ違う名前。claim の名前が実体名と同じになる実名・hard link の配置は、
+写し戻しが恒等で別名の配置が同じ変異を殺すので直積から外した) の直積を回す。外部 AI CLI は起動しない
 (`cursor.review` を fake に差し替える)。
 """
 from __future__ import annotations
@@ -60,11 +61,6 @@ class _CarryCase(CommitFlowTestCase):
     # -- 配置の形 ------------------------------------------------------------
     # 返り値: (編集に使う base dir, a の名前, b の名前, commit する b の rel)
 
-    def layout_real(self):
-        os.mkdir(os.path.join(self.repo, "real"))
-        base = os.path.join(self.repo, "real")
-        return base, os.path.join(base, "a.py"), os.path.join(base, "b.py"), "real/b.py"
-
     def layout_in_repo_symlink(self):
         os.mkdir(os.path.join(self.repo, "real"))
         os.symlink("real", os.path.join(self.repo, "link"))
@@ -78,14 +74,6 @@ class _CarryCase(CommitFlowTestCase):
         self.addCleanup(os.unlink, alias)
         base = os.path.join(alias, os.path.basename(self.repo))
         return base, os.path.join(base, "a.py"), os.path.join(base, "b.py"), "b.py"
-
-    def layout_hard_link(self):
-        # b.py と h.py は同じ inode。編集は h.py の名前で行い、h.py を commit する
-        _testutil.write(self.repo, "b.py", "old\n")
-        os.link(os.path.join(self.repo, "b.py"), os.path.join(self.repo, "h.py"))
-        self.commit("seed hard link")
-        base = self.repo
-        return base, os.path.join(base, "a.py"), os.path.join(base, "h.py"), "h.py"
 
     def layout_case_alias(self):
         if not _case_insensitive_fs(self.repo):
@@ -144,7 +132,7 @@ class _CarryCase(CommitFlowTestCase):
         )
 
 
-LAYOUTS = ("real", "in_repo_symlink", "symlinked_ancestor", "hard_link", "case_alias")
+LAYOUTS = ("in_repo_symlink", "symlinked_ancestor", "case_alias")
 EXITS = ("unsent_chunk", "failed_chunk", "all_failed", "overflow", "deferred_time", "min_lines")
 
 

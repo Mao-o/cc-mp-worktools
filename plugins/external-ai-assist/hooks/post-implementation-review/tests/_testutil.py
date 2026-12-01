@@ -198,12 +198,22 @@ NEUTRAL_EXCLUSION_ENV = {
 PINNED_VERSION_ENV = {"CLAUDE_CODE_VERSION": "9.9.9"}
 
 
+# `__main__.py` (約 160 KB) の compile は 1 回約 7 ms。bytecode の cache を書かない設定
+# (`PYTHONDONTWRITEBYTECODE=1`) で流すと cache が無く、setUp のたびに compile し直していた。
+# 覚えるのは不変の code object だけで、module はテストごとに新しく作って実行する
+# (関数・既定引数・module 変数の状態はテスト間で共有しない)。
+_ENTRY_CODE = None
+
+
 def load_entry():
     """`__main__.py` を `__main__` 以外の名前で読み込む (main() の自動実行を避ける)。"""
+    global _ENTRY_CODE
     spec = importlib.util.spec_from_file_location("post_review_entry", _ENTRY_PATH)
     assert spec is not None and spec.loader is not None
     mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    if _ENTRY_CODE is None:
+        _ENTRY_CODE = spec.loader.get_code(spec.name)
+    exec(_ENTRY_CODE, mod.__dict__)
     return mod
 
 
