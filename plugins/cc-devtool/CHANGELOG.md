@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.1.1
+
+0.1.0 の再レビューで残った軽微な指摘 7 件を直した。
+
+- 修正: `validate_all.py` が、読めない `plugins/` や、中の検索できないディレクトリで traceback を出していた。
+  読めないものは飛ばして、marketplace の validate は走らせる
+- 修正: `kit_common.load_json` が、入れ子が深すぎる JSON (RecursionError) と、読む権限が無いファイル (OSError) を
+  ValueError にしていなかった。`new_plugin.py` / `validate_all.py` が traceback を出さず、理由を出して止まる
+- 削除: どこからも呼ばれていない `kit_common.is_within` (書き込み先の判定は `resolve_within` に一本化済み)
+- 文書: README の scaffold の段落が、`..` や絶対パスなら必ず止まるように読めた。実体が `--root` の外になるときだけ
+  止まる、という実際の挙動に合わせた
+- テスト整理 (挙動の変更なし): hook のテストの stdin を非 ASCII のまま送り、stdin の文字コードを固定した。
+  「書き直せない marketplace.json では何も作る前に止まる」のエラー文を assert。壊れた入力で traceback を出さない
+  テストを足した。権限を奪うテストは root で実行すると偽の失敗・空振りになるので skip する
+
 ## 0.1.0
 
 初版。Claude Code の marketplace と plugin を作る側の支援をまとめた。

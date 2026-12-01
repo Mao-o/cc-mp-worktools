@@ -49,9 +49,10 @@ skill からは `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/<名前>.py"` で呼び�
 すると実測で確かめた規則だけを見ます。網羅ではありません。最後は `claude plugin validate` の結果に任せてください。
 
 ひな形の生成は `--root` (marketplace を作るときは作るディレクトリ) の外に書きません。何かに触る前に、書き込み先を
-すべて実体のパス (symlink と `..` を解決した先) にし、以降はそのパスだけを使います。`metadata.pluginRoot` の `..`・
-絶対パス、外を指す `plugins/` の symlink、外を指す `.claude-plugin/marketplace.json` や `.claude-plugin/` の symlink の
-ときは、何も作らず何も書かずに止まります (root の内側を指す symlink は、リンク先を更新します)。
+すべて実体のパス (symlink と `..` を解決した先) にし、以降はそのパスだけを使います。実体が `--root` の外になるとき
+(`metadata.pluginRoot` の `..`・絶対パス、外を指す `plugins/` の symlink、外を指す `.claude-plugin/marketplace.json` や
+`.claude-plugin/` の symlink) は、何も作らず何も書かずに止まります (`..` や絶対パスでも、実体が root の内側ならそこに
+作ります。root の内側を指す symlink は、リンク先を更新します)。
 
 - 既に在る plugin のディレクトリやファイルには上書きしません (「既に在る」で止まります)。書き換えるのは
   marketplace.json だけです

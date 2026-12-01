@@ -196,11 +196,9 @@ class WriterInvariantTest(unittest.TestCase):
     def test_unresolvable_paths_are_outside(self):
         with self.assertRaises(kit_common.OutsideRootError):
             self.writer.write_text(self.root / "a\x00b", "x")
-        self.assertFalse(kit_common.is_within(self.root / "a\x00b", self.root))
         if os.name != "nt":
             loop = self.root / "loop"
             loop.symlink_to(loop)
-            self.assertIsInstance(kit_common.is_within(loop / "x", self.root), bool)
             try:
                 self.writer.write_text(loop / "x", "x")
             except (kit_common.OutsideRootError, OSError):

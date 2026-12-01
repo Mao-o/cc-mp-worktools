@@ -122,23 +122,16 @@ def check_plugin_name(name: str) -> str | None:
     return None
 
 
-def is_within(path: Path, root: Path) -> bool:
-    """symlink と `..` を解決したうえで、path が root の内側 (root 自身を含む) にあるか。
-
-    解決できないもの (NUL を含むパス、symlink の循環など) は外として扱う (= 書かない側に倒す)。
-    """
-    try:
-        path.resolve().relative_to(root.resolve())
-    except (ValueError, OSError, RuntimeError):
-        return False
-    return True
-
-
 def load_json(path: Path) -> object:
     """JSON のファイルを読む。通常のファイルでなければ (FIFO など。開くと書き手を待ち続ける) ValueError。"""
     if not path.is_file():
         raise ValueError(f"通常のファイルでない (無い・ディレクトリ・FIFO など): {path}")
-    return json.loads(path.read_text(encoding="utf-8"))
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except RecursionError:  # 入れ子が深すぎる JSON (json.loads は ValueError でなく RecursionError を投げる)
+        raise ValueError(f"入れ子が深すぎて読めない: {path}") from None
+    except OSError as exc:  # 読む権限が無いなど (呼び出し側は ValueError だけを拾う)
+        raise ValueError(f"読めない: {path} ({exc.strerror or exc})") from None
 
 
 def dump_json(data: object) -> str:
