@@ -95,7 +95,9 @@ stateDiagram-v2
 - **検査中は統合ブランチへの merge を止める**: 公開側がロックを持ち、統合側はロックが
   持たれていれば「次の tick で再試行」の終了コードで返す。loop.md の文で禁じるだけだと、
   background で回した公開と次の tick が普通に重なる
-- **ロックは OS が持つもの (`fcntl.flock` など) にする**: process が終われば kill でも外れる。
+- **ロックは OS が持つもの (`fcntl.flock` など) にする**: process が終われば kill でも外れる
+  (ロックの fd を子 process に継がせないときに限る。Python の `os.open` は既定で継がないが、
+  shell の `exec 9>merge.lock` は継ぐので、background に残った子が持ち続け、親を kill しても外れない)。
   pid を書いたファイルでは、空や壊れたファイル・別の process に再利用された pid が残ると
   再試行が永久に続き、死んだ pid を 2 つが同時に取り直すと両方が持てる。flock のファイルは
   解放しても消さない (消すと、消す前に開いた側と作り直した側が別のファイルに flock を取る)

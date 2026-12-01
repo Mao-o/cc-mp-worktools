@@ -13,8 +13,10 @@
   - loop.md の節番号  : _check_gh_account のエラー文 (§5 の exit 7) と docs guard のコメント (§1)
   - 排他              : integrate は merge.lock に flock (fcntl) を取る。ロックは OS が持ち、process が
                         終われば (kill を含む) 外れるので、残ったロックの取り直しは無い。ファイルの中身は
-                        読まない。fcntl の無い環境 (Windows) では integrate は動かない。1 台の前提
-                        (ネットワーク FS 上の repo や複数の機械で回すなら、共有できるロックに差し替える)
+                        読まない。fcntl の無い環境 (Windows) では integrate は動かない。1 台・1 つの checkout の
+                        前提 (ロックはこの loopctl.py を置いた checkout の merge.lock なので、別の clone から回す
+                        brain どうしは排他されない。ネットワーク FS 上の repo・複数の機械・複数の clone で回すなら、
+                        共有できるロックに差し替える)
 統合経路を「PR + bot」や「直接 push」にするなら ci-start / ci-wait / integrate を差し替える。
 
 brain (main セッション) だけが使う。サブエージェントには使わせない。
@@ -368,13 +370,24 @@ def _lock_acquire() -> int | None:
     別の process が持っていれば None。
 
     ロックは開いた fd に付き、process が終われば (kill を含む) OS が外す。ファイルの中身は読まないので、
-    空・壊れた中身・別の process に再利用された pid が残っていても判定は変わらない。"""
+    空・壊れた中身・別の process に再利用された pid が残っていても判定は変わらない。
+    書けないロックファイル (別のユーザーが作った・0444) は読み取りで開く。flock は読み取りの fd でも排他になり、
+    解放してもファイルは消さないので、書けないことでエラーにすると、そのファイルが残る間 integrate が止まり続ける。"""
     if fcntl is None:
         die("integrate の排他は fcntl.flock で取る。fcntl の無い環境 (Windows) では integrate は動かない")
+
+    def cannot_open(e: OSError) -> None:
+        die(f"ロックファイルを開けない: {LOCK} ({e})。integrate が動いていないことを確かめてから消す")
+
     try:
         fd = os.open(LOCK, os.O_RDWR | os.O_CREAT, 0o644)
+    except PermissionError as e:
+        try:
+            fd = os.open(LOCK, os.O_RDONLY)
+        except OSError:
+            cannot_open(e)  # 読み取りでも開けない。ファイルが無いときは、作れなかった理由のほうを出す
     except OSError as e:
-        die(f"ロックファイルを開けない: {LOCK} ({e})。integrate が動いていないことを確かめてから消す")
+        cannot_open(e)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
