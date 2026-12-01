@@ -1710,7 +1710,10 @@ hook は `hooks/hooks.json` の `timeout` (20 秒) を超えると Claude Code �
   (`env $(cat .env) $(/usr/bin/firebase deploy) aws ...` の firebase。後ろの aws は照合する) も、0.36.9 と同じく
   候補にならない。逆に、展開した語が名前=値でない形 (`env "$CMD" aws ...` / `env 'x$y' aws ...` /
   `env $((1)) aws ...`。env は展開した語をコマンドとして起動し、aws は走らない) の aws と、引用符で包んだパス付きの
-  コマンドの語の後ろの CLI の名前 (`env "$BIN/aws" kubectl get pods` の kubectl。走るのは aws) も照合する (止める側)
+  コマンドの語の後ろの CLI の名前 (`env "$BIN/aws" kubectl get pods` の kubectl。走るのは aws) も照合する (止める側)。
+  同じ文字列の CLI の候補が、読めない語を置いた env の後ろのシェル経由の wrapper の中身や sudo -D の中にもある形
+  (`kubectl --kubeconfig ~/k apply ...; env $(cat .env) watch 'kubectl --kubeconfig ~/k apply ...'`) は、Bash の
+  シェルが読む側の候補も ~ を展開せず、相対パスの context を決められない側に読む (止める側)
 - コマンド語の無い heredoc に演算子が続く形 (`<<E && aws ...`) の後ろのクラウド CLI
 - heredoc と、シェル経由の wrapper (`watch` / `sudo -s` / `sudo -i` / `npx -c`) に引用符で包んで渡す
   複合コマンドを組み合わせた形 (`cat <<EOF && watch 'true && kubectl ...'` + 改行 + 本文 + `EOF` /

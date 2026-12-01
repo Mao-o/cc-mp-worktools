@@ -63,7 +63,9 @@
   14,054 / 起動 repo の外 19,267 / 自動切替 14,765 / env を見分ける 2 つの世界 9,893 / 7,227 形)。全部、語を飛ばす読みが
   足した候補・印・照合の env で説明できる: 印の付いた CLI の候補が増えた 20,159 形、後ろに `sudo` がある CLI の候補が
   増えた 967 形 (sudo が env を scrub するので印は付かない)、同じ文字列の候補が別の段にあって印が付いた 656 形
-  (`env $(cat .env) aws ... && aws ...`)、シェル経由の wrapper の中身の後ろの段を hook の env でも照合する 8 形
+  (`env $(cat .env) aws ... && aws ...`。同じ文字列の候補の、~ を展開しない印・作業ディレクトリを変える wrapper の
+  印も同じく効き、その候補の照合先の context が変わる: `kubectl --kubeconfig ~/k ...; env $(cat .env) watch
+  'kubectl --kubeconfig ~/k ...'`)、シェル経由の wrapper の中身の後ろの段を hook の env でも照合する 8 形
   (`watch 'env A=1 $(cat .env) $D/sudo && kubectl ...'`。後ろの段の kubectl は実際に hook の env で走る)
 - 締まった形のうち実シェルで走らせられる 11,798 形から乱択した 4,000 形を bash 3.2 と zsh -f で走らせた (偽の CLI。
   起動時の env は AWS_PROFILE=dev、`.env` と `$V` は AWS_PROFILE=prod):
