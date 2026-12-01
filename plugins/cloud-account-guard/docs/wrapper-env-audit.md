@@ -146,6 +146,11 @@ option 表を取り違えた場合の劣化方向は**片側だけ**である点
 判定では、保持と読むと印が外れる側になり、安全な向きが逆になる。そこでは `--preserve-env=LIST` を scrub に
 数える (`_sudo_preserves_env(..., whole_env=True)`。LIST の外は scrub される。LIST の中身は読まない)。
 
+例外 (v0.36.11): 期待値が未登録の service のディレクトリ単位の固定 (`dispatcher._pinned`) は、hook の env に
+加えて、sudo の後ろで CLI が見る env (`--preserve-env=LIST` の名前の hook の env の値 + sudo の引数の代入) でも
+確かめる (`command_parser.sudo_env_candidates`。LIST の中身を読む。束ねた `-nE` は `-E` と読む)。固定とみなすのを
+減らす向きにしか働かないので、上の伝播 (検証に渡す env) と、自己参照の代入の印は変えない。
+
 ### 3. env のリセット系 — wrapper として剥がさない (opaque)
 
 `env -i` / `env -u NAME` / `env --` は **透過 wrapper として剥がさない**。剥がして

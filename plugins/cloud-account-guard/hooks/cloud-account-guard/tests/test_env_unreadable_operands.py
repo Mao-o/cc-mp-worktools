@@ -545,7 +545,6 @@ KEPT = [
     f"env {AWS}",
     f"env X=$(cat f) {AWS}",
     f"env $(cat .env) cd sub && {AWS}",
-    f"env $(cat .env) sudo {AWS}",
     "env FOO=bar gcloud run deploy x",
     # 名前を読める代入の値の置換・語の頭のリダイレクト・パス付きのコマンドの語 (aws は起動時の値で走る。実測)
     f"env X=$(/bin/date +%s) {AWS}",
@@ -554,7 +553,11 @@ KEPT = [
     f'env FOO=1 <<<"$x" {AWS}',
     f"env FOO=1 &>$L {AWS}",
     f"env $D/{AWS}",
-    # パス付きの sudo の語 (sudo が前置きの代入を scrub する。`sudo aws ...` と同じ判定)
+]
+# 読めない語の後ろの sudo とパス付きの sudo の語 (sudo が前置きの代入を scrub する。`sudo aws ...` と同じ判定。
+# v0.36.11 から、env を消す sudo の後ろの CLI は起動時の env の固定で通さないので、`sudo aws ...` と同じく deny)
+SAME_AS_SUDO = [
+    f"env $(cat .env) sudo {AWS}",
     f"AWS_PROFILE=prod env $D/sudo {AWS}",
     f"env AWS_PROFILE=prod $D/sudo {AWS}",
 ]
@@ -579,6 +582,17 @@ class PinnedTests(_Base):
             for command in KEPT:
                 with self.subTest(command=command, accounts=accounts):
                     self.assertEqual(self._decision(command), ("allow", ""))
+
+    def test_sudo_forms_are_judged_like_a_plain_sudo(self):
+        for accounts in (None, {"github": "me"}):
+            if accounts is not None:
+                self._write_accounts(accounts)
+            plain = self._decision(f"sudo {AWS}")
+            self.assertEqual(plain[0], "deny", plain[1])
+            self.assertIn("キーがありません" if accounts else "未設定です", plain[1])
+            for command in SAME_AS_SUDO:
+                with self.subTest(command=command, accounts=accounts):
+                    self.assertEqual(self._decision(command), plain)
 
     def test_query_tier_only_warns(self):
         self._write_accounts({"github": "me"})

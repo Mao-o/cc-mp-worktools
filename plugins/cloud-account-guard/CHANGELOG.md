@@ -1,5 +1,79 @@
 # Changelog
 
+## 0.36.11
+
+### Fixed: env を消す `sudo` の後ろの aws / gcloud / firebase を、hook の環境変数の固定を根拠に通していた
+
+- 期待値が未登録の aws / gcloud / firebase は、ディレクトリ単位の固定 (aws / gcloud の環境変数・firebase の
+  `firebase use` の記録) があれば照合せずに通す (v0.19.0)。固定は hook の環境変数だけで確かめていたので、
+  `sudo aws s3 rm s3://b/k` / `sudo watch 'aws s3 rm ...'` / `sudo gcloud ...` / `sudo firebase deploy` を、起動時の
+  `AWS_PROFILE` などの固定で通していた。sudo は `-E` / `--preserve-env` が無いと環境変数を消す (sudoers の env_reset)
+  ので、後ろの CLI は固定の無い env で走る。v0.19.0 から同じ
+- 実測: env_reset を模した偽の sudo (PATH と HOME だけを残し、`--preserve-env=LIST` の名前と sudo の引数の `NAME=値` を
+  足す。sudo 自体は起動しない) と偽の CLI を PATH の先頭に置き、bash 3.2 と zsh -f で 74 形を走らせて、CLI が見た固定の
+  変数 (aws は `AWS_PROFILE`、gcloud は `CLOUDSDK_CORE_ACCOUNT`、firebase は記録を探す `XDG_CONFIG_HOME`) を記録した。
+  CLI が固定の値で走らない 40 形を 0.36.10 は全部通していた。0.36.11 の判定は 74 形すべてで実測と一致 (固定の値で走る
+  34 形は 0.36.10 も 0.36.11 も通す)。sudo が `HOME` を root の HOME にする Linux の模型でも、74 形の正誤は同じ
+- 0.36.11 は、env を消す `sudo` (`-E` / 値の無い `--preserve-env` の無い形。束ねた `-nE` / `-En` は `-E` と読み、`-uE` の
+  `E` は `-u` の値) の後ろで走る候補に、CLI が見る env の記録 (sudo が残す起動時の env の名前 = `--preserve-env=LIST` の
+  名前と、sudo に届く代入の値) を付け、hook の環境変数に加えて記録ごとの env でも固定を確かめ、全部で固定されている
+  ときだけ固定とみなす:
+  - 固定のまま通る形: `sudo -E aws ...` / `sudo --preserve-env aws ...` / `sudo --preserve-env=AWS_PROFILE aws ...` /
+    `sudo AWS_PROFILE=<固定と同じ値> aws ...` / `sudo AWS_PROFILE=$AWS_PROFILE aws ...` (Bash のシェルが起動時の値に
+    展開する)
+  - sudo の前の代入も `--preserve-env=LIST` の外は消える (`AWS_PROFILE=prod sudo --preserve-env=OTHER aws ...` /
+    `AWS_PROFILE=$AWS_PROFILE sudo --preserve-env=OTHER aws ...` は固定とみなさない)
+  - sudo を重ねた形は、残す名前を共通部分にする (`sudo sudo -E aws ...` / `sudo -E sudo aws ...` は固定とみなさない)
+  - sudo の後ろのシェル経由 wrapper の中身 (`sudo watch '...'` / `sudo sh -c '...'` / `sudo npx -c '...'`) と、シェル経由
+    wrapper の中の sudo (`watch 'sudo aws ...'`) も同じ。`watch 'sudo true && aws ...'` の aws と、heredoc の行
+    `sudo cat <<EOF && aws ...` の aws は sudo の外で走るので変えない
+  - sudoers の env_keep が残す名前と、LIST を読めない形 (`--preserve-env=$KEYS`) の名前は、残らない側に数える
+  - firebase の `firebase use` の記録は、記録を探す場所 (`XDG_CONFIG_HOME` / `HOME`) を sudo が変えうるので、sudo の後ろ
+    では固定とみなさない (`sudo --preserve-env=XDG_CONFIG_HOME firebase ...` のように残す形は固定のまま)。macOS の既定の
+    sudoers は `HOME` を残すので、記録を `HOME` の下で探す世界の `sudo firebase deploy` は締めすぎになる (hook は sudoers を
+    読まない)
+  - sudo の後ろの置換の中の CLI (`sudo X=$(/usr/bin/firebase deploy)`) は sudo の前にシェルが走らせるので、hook の環境
+    変数だけで確かめる (0.36.10 と同じ)
+- 記録を読むのは固定の判定 (`core/dispatcher.py` の `_pinned`) だけで、hook の環境変数で確かめた 0.36.10 の判定に条件を
+  AND で足す。固定とみなす候補は増えない。候補・読み・verify に渡す service と env と context・ほかの印は変えていない。
+  gh / kubectl は固定の仕組みが無いので変わらない。期待値を登録した service の照合も変わらない
+- 0.36.10 のテストで固定のまま通る形に数えていた `env $(cat .env) sudo aws ...` / `AWS_PROFILE=prod env $D/sudo aws ...` /
+  `env AWS_PROFILE=prod $D/sudo aws ...` は、`sudo aws ...` と同じ判定 (未登録の deny) になった
+- README の「守らない範囲」から「`-E` の無い `sudo` の後ろの aws / gcloud」を外した
+
+### 比較
+
+- 候補の分解の比較 (0.36.10 と入力ごとに比べる。計 858,894 形): sudo の位置の前後に、値を読めない代入 (`X=$(date)` /
+  backtick)・パス付きの語 (`$D/` / `\`)・`env $(cat .env)`・リダイレクト・heredoc の宣言行・シェル経由の wrapper の中身
+  (`watch` / `sh -c` / `npx -c`)・自己参照の代入・`cd`・サブシェル・`if` を置いた前置き 22 種 × sudo の形 29 種 (`-E` /
+  束ねた `-nE` / `-uE` / `--preserve-env` の 7 形 / 二重の sudo / `-s` / `-i` / `-D` / sudo なし など) × sudo の後ろ 21 種
+  (代入・自己参照・`env`・wrapper・置換・パス付きの語・sudo) × CLI 7 種 × 後置き 7 種の直積の全部 (重複を除いて
+  650,524 形)、前の版の比較の入力 128,757 形、乱択 fuzz 79,613 形。既存の消費者が読む出力 (読みの和・値の読みを切った
+  読み・値を読めない代入の印・作業ディレクトリを変える wrapper / シェル経由 wrapper / 外部プログラムの印・セグメントごとの
+  env の変化・確実に走る `cd`) は、全部の入力で 0.36.10 と同じ。記録が付いたのは 500,603 形で、どれも `sudo` の綴りを含む
+- 世界の比較 (dispatch を 8 つの世界で流す。CLI は起動しない。世界は、全 service を登録・環境変数の固定・sub だけの
+  `firebase use` の記録・起動 repo の外・自動切替・照合の env を見分ける 2 つ (verify が、渡された identity の env が hook の
+  env と違うときだけ / 同じときだけ一致する)・`HOME` の下の固定 (gcloud の構成名と `HOME` の下の firebase の記録))。入力は
+  49,937 形 (前の版の比較の入力のうち `sudo` の綴りを含む 30,937 形と含まない 4,000 形、直積から乱択した 15,000 形):
+  - deny → 非deny、verify を呼ぶ service・渡す identity の env・context の縮み (増えも)、自動切替の回数の違い、例外は、
+    どれも 8 つの世界で 0 形。`sudo` の綴りを含まない 4,372 形は、判定も verify も 0.36.10 と同じ
+  - 判定が締まった入力は 10,798 形で、全部が固定の世界だけ (環境変数の固定の世界で allow → 警告 1,687 / allow → deny
+    7,276 / 警告 → deny 1,755 形)。どれも env を消す sudo の後ろの候補の記録を持つ。記録を空にした 0.36.11 は、この
+    10,798 形の全部の世界で 0.36.10 と同じ判定・verify・切替になる (締まったのは記録による固定の判定の変化だけ)
+- 締まった形のうち実シェルで走らせられる 5,800 形から乱択した 4,000 形を bash 3.2 と zsh -f で走らせた (上の偽の sudo
+  と CLI。起動時の env は環境変数の固定の世界と同じ)。env を消す sudo の後ろで走った CLI で数える:
+  - 固定の値で走らない CLI がある (締めて正しい) 2,664 形
+  - sudo の後ろの CLI が手元で走らない 935 形 (引数の展開が語に割れる `X=$(date)` 509 形、未定義の置換・変数 169 形、
+    `${N}=x` など 63 形、手元に無い偽のコマンド・`$((1))` など 194 形)。走るときは env を消す sudo の後ろで走る
+  - `aws --profile prod` が sudo の後ろにある 356 形 (締めすぎ。option だけでは固定とみなさない、環境変数の固定の無い
+    世界と同じ判定)
+  - `--preserve-env=$KEYS` の 45 形 (締めすぎ。手元の `KEYS` は `AWS_PROFILE`。LIST を読めない形は残らない側に数える)
+- `HOME` の下の固定の世界で判定が締まった、firebase だけを含む 1,331 形は、macOS の既定の sudoers (`HOME` を残す) では
+  締めすぎ (`HOME` を root の HOME にする Linux では正しい)
+- 性質テスト (suite に入れた。固定 seed で 500 回引いた前置き・sudo・後ろ・CLI・後置きの組み合わせ × 2 つの世界): 記録を足しても deny は残り、verify に渡す
+  service・env・context は同じ
+- 大きなコマンド (sudo の段 200〜300 個、19KB まで) で、固定の世界の dispatch の所要は 0.36.10 の 1.1〜1.25 倍 (最大 0.22 秒)
+
 ## 0.36.10
 
 ### Fixed: option の無い `env` の引数に値を読めない語を置いた CLI (`env $(cat .env | xargs) aws ...`) を、照合も固定の判定もせずに通していた

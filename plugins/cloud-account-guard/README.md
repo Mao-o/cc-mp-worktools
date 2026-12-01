@@ -456,6 +456,17 @@ v0.19.0 から、その CLI に**ディレクトリ単位でアカウントを�
   - 固定の案内の文面 (deny に付く) にも、固定済みでも固定と違う値を指す option (aws は `--profile`、gcloud は
     `--account` / `--configuration` / `--project`、firebase は `--project` / `-P`) は固定とみなされず、その option を外すか
     固定と同じ値にすればよいことを書いている (v0.36.9。静的な 1 文で、判定は変えない。固定の無い世界の deny にも出る)
+- env を消す `sudo` (`-E` / `--preserve-env` (値の無い形) の無い `sudo`。束ねた `-nE` は `-E` と読む) の後ろの CLI は、
+  hook の環境変数に加えて、sudo の後ろで CLI が見る環境変数 (`--preserve-env=LIST` の名前の値と、sudo の引数の
+  `NAME=値`) でも固定を確かめ、両方で固定されているときだけ固定とみなす (v0.36.11。0.36.10 までは hook の環境変数
+  だけで確かめ、`sudo aws s3 rm ...` / `sudo watch 'aws ...'` を `AWS_PROFILE` の固定で通していた。sudo は既定で
+  環境変数を消す (sudoers の env_reset) ので、aws は `AWS_PROFILE` の無い env で走る)。sudoers の env_keep が残す
+  名前と、LIST を読めない形 (`--preserve-env=$KEYS`) の名前は、残らない側に数える。sudo の前の代入 (`AWS_PROFILE=prod sudo --preserve-env=OTHER aws ...`) も
+  LIST の外は消える。固定のまま通る形: `sudo -E aws ...` / `sudo --preserve-env=AWS_PROFILE aws ...` /
+  `sudo AWS_PROFILE=<固定と同じ値> aws ...` / `sudo AWS_PROFILE=$AWS_PROFILE aws ...` (Bash のシェルが展開する)。
+  firebase の `firebase use` の記録も、記録を探す場所 (`XDG_CONFIG_HOME` / `HOME`) を sudo が変えうるので、sudo の
+  後ろでは固定とみなさない (macOS の既定の sudoers は `HOME` を残すが、hook は sudoers を読まない)。sudo の後ろの
+  置換の中の CLI (`sudo X=$(/usr/bin/firebase deploy)`) は sudo の前に走るので、hook の環境変数だけで確かめる
 - gcloud の `CLOUDSDK_ACTIVE_CONFIG_NAME` が指す構成は、gcloud の設定ディレクトリ (macOS / Linux は
   `~/.config/gcloud`、Windows は `%APPDATA%\gcloud`。v0.35.1) の下で読む。Windows では行頭の `APPDATA=...` も
   設定ディレクトリを変えるので、その場だけ指定した値として固定とみなさない (名前をこの綴りで書いたとき。
@@ -1183,6 +1194,8 @@ AWS_PROFILE=prod aws s3 ls
   届かない。検証側もこれに合わせ pre-sudo env を伝播せず、検証はデフォルト env で
   走る (= 「検証は prod / 実行は別アカウント」の誤 allow を防ぐ)。`sudo -E` /
   `--preserve-env` を付けた場合は env が保持されるので検証にも反映される
+- 期待値が未登録の service のディレクトリ単位の固定も、env を消す `sudo` の後ろでは sudo が残す環境変数でも
+  確かめる (v0.36.11。[期待値の代わりにディレクトリ単位の固定を使う](#期待値の代わりにディレクトリ単位の固定を使う--v0190) の節)
 - `env -i` / `env -u` / `env --` は環境をリセット/縮小するため透過剥がしの対象外
   (そのセグメントは検証スキップ)
 
@@ -1770,8 +1783,6 @@ hook は `hooks/hooks.json` の `timeout` (20 秒) を超えると Claude Code �
   (`kubectl -An --context x apply`)。hook は `x` で照合し、kubectl は既定の context で動く
 - 読み取り権限の無いディレクトリへの、大文字小文字だけ違う綴りの `cd` (大文字小文字を区別しない
   FS)。firebase の `firebase use` の記録の照合で、綴りが firebase-tools と食い違いうる
-- `-E` の無い `sudo` の後ろの aws / gcloud。`sudo` は環境変数を消すが、固定の判定は hook の
-  環境変数 (`AWS_PROFILE` など) で固定とみなす
 - `case` 文の分岐 (`case x in x) kubectl ...;; esac`) と関数定義 (`f() { kubectl ...; }; f`) の中の
   クラウド CLI。分岐や定義の先頭の語を含む 1 つの断片として読むので候補にならず、検証されない
   (`if` / `then` / `else` / `do` の中は検証する)
