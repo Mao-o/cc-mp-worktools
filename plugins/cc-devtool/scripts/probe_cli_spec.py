@@ -16,7 +16,8 @@
 - version-entry-only: version を entry にだけ書き、plugin.json に書かない
 - relevance-bad-type: entry の relevance に object でない値を入れる
 - reserved-<name>: 予約名の一部で marketplace を作る (validate が予約名をどこまで見るか)
-- plugin-name-<name>: Anthropic 自身の plugin と見間違えうる plugin 名 (接頭辞 / 語として含む / 語の一部に含むだけ)
+- plugin-name-<name>: Anthropic 自身の plugin と見間違えうる plugin 名 (接頭辞 / `official` と隣り合う・離れている /
+  語として含む / 語の一部に含むだけ)
 
 ファイルを書くのは一時ディレクトリの中だけ (終わったら消す。`--keep` で残す)。
 validate は manifest を読むだけで、install はしない。
@@ -84,8 +85,8 @@ KNOWN_ENTRY = {
 }
 
 RESERVED_SAMPLES = ("inline", "claude-plugins-official", "first-party-plugins", "healthcare", "claudeai-foo", "constructor")
-# plugin 名の予約: 接頭辞 / 語として含む / 語の一部に含むだけ
-PLUGIN_NAME_SAMPLES = ("claude-helper", "my-claude-notes", "claudenotes")
+# plugin 名の予約: 接頭辞 / official と隣り合う / official と離れている / 語として含む / 語の一部に含むだけ
+PLUGIN_NAME_SAMPLES = ("claude-helper", "my-claude-official", "official-x-claude", "my-claude-notes", "claudenotes")
 
 
 def _scenarios() -> list[dict]:
@@ -153,10 +154,10 @@ def _scenarios() -> list[dict]:
 def _write_fixture(base: Path, scenario: dict) -> Path:
     root = base / scenario["name"]
     plugin_dir = root / "plugins" / "probe-plugin"
-    kit_common.write_json(root / ".claude-plugin" / "marketplace.json", scenario["marketplace"])
-    kit_common.write_json(plugin_dir / ".claude-plugin" / "plugin.json", scenario["plugin"])
+    kit_common.write_json(root / ".claude-plugin" / "marketplace.json", scenario["marketplace"], root=base)
+    kit_common.write_json(plugin_dir / ".claude-plugin" / "plugin.json", scenario["plugin"], root=base)
     readme = "# probe-plugin\n\nprobe_cli_spec.py が作った試験用の plugin。\n\n```\n/plugin install probe-plugin@cli-spec-probe\n```\n"
-    (plugin_dir / "README.md").write_text(readme, encoding="utf-8")
+    kit_common.write_text(plugin_dir / "README.md", readme, root=base)
     return root
 
 

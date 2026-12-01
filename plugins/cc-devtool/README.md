@@ -48,9 +48,11 @@ skill からは `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/<名前>.py"` で呼び�
 名前の検査 (kebab-case と予約名) は、marketplace 名は公式 docs の一覧、plugin 名は validate が error / warning に
 すると実測で確かめた規則だけを見ます。網羅ではありません。最後は `claude plugin validate` の結果に任せてください。
 
-ひな形の生成は `--root` (marketplace を作るときは作るディレクトリ) の外に書きません。`metadata.pluginRoot` の `..`・
-絶対パスや、外を指す symlink で置き場所が外になるときは何も作らずに止まります。途中で書き込みに失敗したときは、
-作りかけを消して exit 1 で止まります。
+ひな形の生成は `--root` (marketplace を作るときは作るディレクトリ) の外に書きません。書く前に、書き込み先の実体
+(symlink と `..` を解決した先) が内側かを確かめます。`metadata.pluginRoot` の `..`・絶対パス、外を指す `plugins/` の
+symlink、外を指す `.claude-plugin/marketplace.json` や `.claude-plugin/` の symlink のときは、何も作らず何も書かずに
+止まります (root の内側を指す symlink は、リンク先を更新します)。途中で書き込みに失敗したときは、作りかけを消して
+exit 1 で止まります。
 
 ### Hook (PostToolUse `Write|Edit`)
 
@@ -62,10 +64,12 @@ skill からは `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/<名前>.py"` で呼び�
 - validate が毎回出す「Plugin directory checks ...」の塊 (README・LICENSE・icon など、公式の plugin directory への
   提出向けの検査。終了コードを変えない) は落とします
 - 対象のパスは argv で渡します (shell を通しません)
+- **manifest を編集するたびに `claude plugin validate` を自動で起動します。** この validate は外へ接続することがあります
+  (下の「外部送信」)。望まないときは plugin を無効にするか、下の環境変数で接続を止めてください
 
 ## 仕様の記述は古くなります
 
-仕様リファレンスの記述は、確かめた時点 (CLI 2.1.332、2026-12-01) のものです。
+仕様リファレンスの記述は、確かめた時点 (CLI 2.1.332 / 2.1.333、2026-12-01。項目ごとに版を書いています) のものです。
 
 - 食い違ったら `claude plugin validate` の結果を信じてください
 - validate が何も言わないことは、その設定が効く根拠になりません (未知のキーも load 時に無視されるだけです)
@@ -75,13 +79,24 @@ skill からは `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/<名前>.py"` で呼び�
 
 ## 外部送信
 
-plugin 自身のコードは何も送りません。ただし hook と `validate_all.py` / `probe_cli_spec.py` が起動する
-`claude plugin validate` は、実行のたびに外へ接続します。CLI 2.1.333 で、HTTPS のプロキシを手元の待ち受けに向けて
-観測したところ、1 回の validate ごとに `api.anthropic.com:443` と `http-intake.logs.us5.datadoghq.com:443` (ログの
-受け口) への接続がありました。暗号化されているので中身は見ていません。接続を拒否しても validate の結果は変わりませんでした。
+plugin 自身のコードは何も送りません。ただし hook (manifest を編集するたびに自動で起動) と `validate_all.py` /
+`probe_cli_spec.py` が起動する `claude plugin validate` は、外へ接続することがあります。
 
-ひな形の生成 (`new_marketplace.py` / `new_plugin.py`) は外へ接続しません。書くのは指定したディレクトリの中だけで、
-`probe_cli_spec.py` が書くのは一時ディレクトリの中だけです (終わったら消します)。
+観測の範囲 (2026-12-01、CLI 2.1.333、macOS): HTTPS のプロキシを、外へ転送しない手元の待ち受け (接続先を記録して
+切るだけ) に向けて、validate を 3 回ずつ走らせました。
+
+| 設定 | 接続 |
+|---|---|
+| 既定の設定 | 3 回とも、`api.anthropic.com:443` と `http-intake.logs.us5.datadoghq.com:443` (ログの受け口) に 1 回ずつ |
+| `DISABLE_TELEMETRY=1` | 0 件 |
+| `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` | 0 件 |
+
+- 送っている中身は確かめていません (TLS のため)
+- 接続を拒否しても、validate の結果 (exit code) は変わりませんでした
+- 接続の有無は CLI の版と、利用者の設定や環境変数で変わりえます。上の表は観測した範囲の結果です
+
+ひな形の生成 (`new_marketplace.py` / `new_plugin.py`) は外へ接続しません。書くのは `--root` (または作るディレクトリ)
+の中だけで、`probe_cli_spec.py` が書くのは自分で作った一時ディレクトリの中だけです (終わったら消します)。
 
 ## 要件
 

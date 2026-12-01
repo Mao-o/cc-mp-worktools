@@ -7,9 +7,12 @@
 
 - marketplace root は `--root` で受ける (既定は cwd)。root に `.claude-plugin/marketplace.json` が要る
 - plugin の置き場所は `<root>/plugins/<name>`。marketplace.json に `metadata.pluginRoot` があれば
-  その下に置き、entry の `source` は plugin 名だけにする。置き場所が (`..`・絶対パス・symlink をたどった結果)
-  `--root` の外になるなら何も作らない
-- 書き込みに失敗したら、作りかけの plugin のディレクトリを消して exit 1 (marketplace.json は最後に書くので変わらない)
+  その下に置き、entry の `source` は plugin 名だけにする
+- 書き込み先の実体 (symlink と `..` を解決した先) が `--root` の外なら、何も作らず何も書かずに exit 1。plugin の
+  置き場所 (pluginRoot の `..`・絶対パス、plugins/ の symlink) と marketplace.json (ファイルの symlink、
+  .claude-plugin/ ごとの symlink) の両方が対象。root の内側を指す symlink はリンク先を更新する
+- 書き込みに失敗したら (OSError に限らない)、作りかけの plugin のディレクトリを消して exit 1
+  (marketplace.json は最後に書くので変わらない)
 - `version` は plugin.json にだけ書く (`0.1.0`)。entry には書かない (両方に書くと plugin.json の値が
   使われ、値が食い違うと validate が warning を出す)
 - `description` と `keywords` は plugin.json と entry の両方に同じ値を書く (install 前の一覧は
@@ -120,11 +123,6 @@ def _mcp_json(name: str) -> dict:
     return {"mcpServers": {name: {"command": "TODO-server-command", "args": [], "env": {}}}}
 
 
-def _write_text(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8", newline="\n")
-
-
 def _plugin_location(root: Path, marketplace: dict, name: str) -> tuple[Path, str]:
     """(plugin を作るディレクトリ, entry の source) を返す。"""
     meta = marketplace.get("metadata")
@@ -170,10 +168,17 @@ def create_plugin(
         raise ValueError(f"entry {name!r} は marketplace.json に既にある")
 
     target, source = _plugin_location(root, marketplace, name)
-    # pluginRoot の `..`・絶対パス、root の中の symlink をたどった先が root の外なら作らない
-    # (clone した他人の marketplace で走らせても、--root の外へは書かない)
+    # 書き込み先の実体が root の外なら、何かを作る前に止める (clone した他人の marketplace で走らせても、
+    # --root の外へは書かない)。plugin の置き場所 (pluginRoot の `..`・絶対パス、plugins/ の symlink) と、
+    # marketplace.json (ファイルの symlink、.claude-plugin/ ごとの symlink) の両方を見る。
+    # 書く部品 (kit_common.write_json / write_text / make_dir) も同じ判定をもう一度かける
     if not kit_common.is_within(target, root):
         raise ValueError(f"plugin の置き場所が --root の外になる: {target} (metadata.pluginRoot か plugins/ の symlink を確かめる)")
+    if update_marketplace:
+        try:
+            kit_common.ensure_within(mp_json, root)
+        except kit_common.OutsideRootError as exc:
+            raise ValueError(f"marketplace.json を書き換えられない: {exc}") from None
     if target.exists() or target.is_symlink():
         raise ValueError(f"既に在る: {target}")
 
@@ -195,7 +200,7 @@ def create_plugin(
         manifest["keywords"] = list(keywords)
 
     try:
-        _write_plugin_files(target, name, description, plugin_type, manifest, marketplace)
+        _write_plugin_files(root, target, name, description, plugin_type, manifest, marketplace)
         if update_marketplace:
             entry: dict = {"name": name, "source": source, "description": description}
             if category:
@@ -203,32 +208,39 @@ def create_plugin(
             if keywords:
                 entry["keywords"] = list(keywords)
             # marketplace.json は最後に書く。ここで失敗しても置き換え前なので元の内容のまま
-            kit_common.write_json(mp_json, {**marketplace, "plugins": [*plugins, entry]})
-    except OSError as exc:
+            kit_common.write_json(mp_json, {**marketplace, "plugins": [*plugins, entry]}, root=root)
+    except Exception as exc:
         # 作りかけを残すと、同じコマンドでの作り直しが「既に在る」で止まる。target は上で
-        # 「無い」ことを確かめてから作ったので、丸ごと消してよい
+        # 「無い」ことを確かめてから作ったので、丸ごと消してよい。OSError に限らず、書けない文字
+        # (UnicodeEncodeError) なども同じに扱う
         shutil.rmtree(target, ignore_errors=True)
         raise ValueError(f"書き込みに失敗した (作りかけの {target} は消した): {exc}") from None
     return target
 
 
-def _write_plugin_files(target: Path, name: str, description: str, plugin_type: str, manifest: dict, marketplace: dict) -> None:
-    kit_common.write_json(target / ".claude-plugin" / "plugin.json", manifest)
+def _write_plugin_files(root: Path, target: Path, name: str, description: str, plugin_type: str, manifest: dict, marketplace: dict) -> None:
+    def text(path: Path, body: str) -> None:
+        kit_common.write_text(path, body, root=root)
+
+    def js(path: Path, data: object) -> None:
+        kit_common.write_json(path, data, root=root)
+
+    js(target / ".claude-plugin" / "plugin.json", manifest)
     mp_name = marketplace.get("name") if isinstance(marketplace.get("name"), str) else "<marketplace>"
-    _write_text(target / "README.md", _README.format(name=name, description=description, marketplace=mp_name))
-    _write_text(target / "CHANGELOG.md", f"# Changelog\n\n## {INITIAL_VERSION}\n\n初版。\n")
+    text(target / "README.md", _README.format(name=name, description=description, marketplace=mp_name))
+    text(target / "CHANGELOG.md", f"# Changelog\n\n## {INITIAL_VERSION}\n\n初版。\n")
 
     if plugin_type == "skill":
-        _write_text(target / "skills" / name / "SKILL.md", _SKILL_MD.format(name=name))
+        text(target / "skills" / name / "SKILL.md", _SKILL_MD.format(name=name))
     elif plugin_type == "agent":
-        _write_text(target / "agents" / f"{name}.md", _AGENT_MD.format(name=name))
+        text(target / "agents" / f"{name}.md", _AGENT_MD.format(name=name))
     elif plugin_type == "command":
-        _write_text(target / "commands" / f"{name}.md", _COMMAND_MD)
+        text(target / "commands" / f"{name}.md", _COMMAND_MD)
     elif plugin_type == "hook":
-        kit_common.write_json(target / "hooks" / "hooks.json", _hooks_json())
-        _write_text(target / "hooks" / "example.py", _HOOK_PY)
+        js(target / "hooks" / "hooks.json", _hooks_json())
+        text(target / "hooks" / "example.py", _HOOK_PY)
     elif plugin_type == "mcp":
-        kit_common.write_json(target / ".mcp.json", _mcp_json(name))
+        js(target / ".mcp.json", _mcp_json(name))
 
 
 def _next_steps(target: Path, plugin_type: str) -> list[str]:

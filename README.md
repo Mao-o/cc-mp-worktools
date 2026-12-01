@@ -91,7 +91,7 @@ plugin 個々のバージョンは marketplace の ref とは別管理で、各 
 | `worktree-cwd-guard` | なし | — | ローカルの read-only な `git` 呼び出し (`rev-parse` / `worktree list`) のみ | 該当なし |
 | `codex-pr-review` | **あり** (GitHub API) | `gh` 経由で GitHub | 状態確認は読み取りのみ。`pr-codex-trigger.sh` は引数のサマリと `@codex review` を PR にコメントとして投稿する | Skill を呼ばなければ何もしない |
 | `humanq` | なし | — | 127.0.0.1 で待ち受ける画面のサーバーを常駐させ、登録したプロジェクトで `bd` か `br` (プロジェクトごとに決まる) を起動して読み書きする (書き込みは画面で回答・取り消しを押したときだけ) | plugin を無効化し、サーバーは state dir の `server.json` の pid を kill する |
-| `cc-devtool` | **あり** (間接) | hook と `validate_all.py` / `probe_cli_spec.py` が起動する `claude plugin validate` 経由。CLI 2.1.333 の観測では、1 回ごとに `api.anthropic.com` とログの受け口 (`http-intake.logs.us5.datadoghq.com`) へ接続する | plugin 自身は何も渡さない (validate に渡すのはローカルのディレクトリのパスだけ)。CLI が送る中身は TLS のため未観測。ひな形の生成は外へ接続せず、指定したディレクトリの中だけに書く | hook は plugin を無効化する (専用の無効化変数は無い)。スクリプトは Skill を呼ばなければ走らない |
+| `cc-devtool` | **あり** (間接) | `claude plugin validate` 経由。hook は manifest を編集するたびにこれを自動で起動する (`validate_all.py` / `probe_cli_spec.py` も起動する)。2026-12-01 に CLI 2.1.333 (macOS) を既定の設定で観測したところ、3 回とも `api.anthropic.com` とログの受け口 (`http-intake.logs.us5.datadoghq.com`) へ接続した | plugin 自身は何も渡さない (validate に渡すのはローカルのディレクトリのパスだけ)。CLI が送る中身は TLS のため確かめていない。ひな形の生成は外へ接続せず、`--root` の中だけに書く | `DISABLE_TELEMETRY=1` か `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` で、同じ観測の接続は 0 件だった。hook を止めるなら plugin を無効化する (専用の無効化変数は無い)。スクリプトは Skill を呼ばなければ走らない |
 
 `external-ai-assist` には送信内容の除外規則 (`.env*` / `*.pem` / `*service-account*.json`
 など) がありますが、**これは plugin が渡す差分の範囲を絞るだけ**です。起動された外部 AI

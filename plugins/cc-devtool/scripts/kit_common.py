@@ -86,10 +86,10 @@ def check_marketplace_name(name: str) -> str | None:
 # (2026-12-01、2.1.332 / 2.1.333 で同じ結果)。
 # - error (`is reserved: it passes as one of Anthropic's own`): `claude-` / `anthropic-` / `anthropics-` /
 #   `cc-plugin-` で始まる、`claude` / `anthropic` / `anthropics` / `claude-code` / `claude-mods` そのもの、
-#   `official` と `claude` / `anthropic` の併記 (隣り合っていなくても)
+#   `official` と `claude` / `anthropic` が隣り合う (`x-official-anthropic` / `my-claude-official`)
 # - warning (`reads as one of Anthropic's own`): `claude` / `anthropic` / `anthropics` がハイフンで区切った語として
-#   どこかに入る (`my-claude-notes` / `notes-for-claude` / `x-anthropics-y`)。語の一部に含むだけ
-#   (`claudenotes` / `claudes-notes` / `my-claude2`) は何も出ない
+#   どこかに入る (`my-claude-notes` / `notes-for-claude` / `x-anthropics-y`。`official` と離れている
+#   `official-x-claude` もこちら)。語の一部に含むだけ (`claudenotes` / `claudes-notes` / `my-claude2`) は何も出ない
 # ひな形の生成は warning の名前も作らない (warning を 0 に保つため)。CLI は `ccplugin-kit` のような別綴りも
 # error にするので、ここでの検査は網羅ではない。最後は `claude plugin validate` の結果に任せる。
 RESERVED_PLUGIN_PREFIXES = ("claude-", "anthropic-", "anthropics-", "cc-plugin-")
@@ -109,8 +109,9 @@ def check_plugin_name(name: str) -> str | None:
         if name.startswith(prefix):
             return f"{name!r} は予約された接頭辞 {prefix!r} で始まる ({error_note})"
     words = name.split("-")
-    if "official" in words and {"claude", "anthropic"} & set(words):
-        return f"{name!r} は 'official' と 'claude' / 'anthropic' を併記している ({error_note})"
+    for a, b in zip(words, words[1:]):
+        if {a, b} in ({"official", "claude"}, {"official", "anthropic"}):
+            return f"{name!r} は 'official' と {({a, b} - {'official'}).pop()!r} を隣り合わせに並べている ({error_note})"
     hit = [w for w in words if w in RESERVED_PLUGIN_WORDS]
     if hit:
         return (
@@ -143,12 +144,44 @@ def _current_umask() -> int:
     return mask
 
 
-def write_json(path: Path, data: object) -> None:
+class OutsideRootError(ValueError):
+    """書き込み先の実体 (symlink を解決した先) が、書いてよい範囲 (root) の外にある。"""
+
+
+def ensure_within(path: Path, root: Path) -> None:
+    """path の実体が root の内側でなければ OutsideRootError。書き込む部品はすべて、書く前にこれを通す。
+
+    ファイル自体の symlink も、途中のディレクトリの symlink も、`..` も解決してから判定する。
+    """
+    if not is_within(path, root):
+        raise OutsideRootError(
+            f"書き込み先の実体が --root の外にある: {path} → {path.resolve()} (root: {root.resolve()})。"
+            "symlink か metadata.pluginRoot を確かめる"
+        )
+
+
+def make_dir(path: Path, *, root: Path) -> None:
+    ensure_within(path, root)
+    path.mkdir(parents=True, exist_ok=True)
+
+
+def write_text(path: Path, text: str, *, root: Path) -> None:
+    """UTF-8 のテキストを書く。実体が root の外なら何も書かずに OutsideRootError。"""
+    ensure_within(path, root)
+    payload = text.encode("utf-8")  # 書けない文字 (不正なバイトの引数など) はファイルを作る前に失敗させる
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(payload)
+
+
+def write_json(path: Path, data: object, *, root: Path) -> None:
     """同じディレクトリに一時ファイルを書いてから置き換える (途中で落ちても壊れた JSON を残さない)。
 
+    - 実体 (symlink を解決した先) が root の外なら、何も書かずに OutsideRootError
     - 既存のファイルは mode を保つ。新しいファイルは umask に従う (`open()` で作るのと同じ)
-    - path が symlink なら、リンク先を同じ方法で置き換える (symlink は残る)
+    - path が (root の内側を指す) symlink なら、リンク先を同じ方法で置き換える (symlink は残る)
     """
+    ensure_within(path, root)
+    payload = dump_json(data).encode("utf-8")
     if path.is_symlink():
         path = path.resolve()
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -158,8 +191,8 @@ def write_json(path: Path, data: object) -> None:
         mode = 0o666 & ~_current_umask()
     fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
     try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
-            f.write(dump_json(data))
+        with os.fdopen(fd, "wb") as f:
+            f.write(payload)
         os.chmod(tmp, mode)
         os.replace(tmp, path)
     except BaseException:

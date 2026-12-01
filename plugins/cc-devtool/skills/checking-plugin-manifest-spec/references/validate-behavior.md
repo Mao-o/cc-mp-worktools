@@ -104,6 +104,8 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/probe_cli_spec.py" --json   # 機械で�
 | `reserved-inline` | error |
 | `reserved-claude-plugins-official` / `-first-party-plugins` / `-healthcare` / `-claudeai-foo` / `-constructor` | 何も出ない (`constructor` は 2.1.333 で確認) |
 | `plugin-name-claude-helper`: `claude-` で始まる plugin 名 | error (`is reserved`。2.1.333 で確認) |
+| `plugin-name-my-claude-official`: `official` と `claude` が隣り合う plugin 名 | error (`is reserved`。2.1.333 で確認) |
+| `plugin-name-official-x-claude`: `official` と `claude` が離れている plugin 名 | warning (`reads as one of Anthropic's own`。2.1.333 で確認) |
 | `plugin-name-my-claude-notes`: `claude` を語として含む plugin 名 | warning (`reads as one of Anthropic's own`。2.1.333 で確認) |
 | `plugin-name-claudenotes`: `claude` を語の一部に含むだけの plugin 名 | 何も出ない (2.1.333 で確認) |
 

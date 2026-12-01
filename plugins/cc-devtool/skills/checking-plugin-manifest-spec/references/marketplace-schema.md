@@ -156,15 +156,17 @@ Anthropic 自身の plugin と見間違える名前は、plugin.json でも mark
 - **error** — `Plugin name "..." is reserved: it passes as one of Anthropic's own.` 文面にある規則:
   - `claude-` / `anthropic-` / `anthropics-` / `cc-plugin-` で始まる
   - `claude` / `anthropic` / `anthropics` / `claude-code` / `claude-mods` そのもの
-  - `official` と `claude` / `anthropic` を併記する (隣り合っていなくても弾く。`official-x-claude` は error)
+  - `official` と `claude` / `anthropic` が**隣り合う** (`my-claude-official` / `x-official-anthropic`。文面は
+    `put "official" beside "claude" or "anthropic"`)
 - **warning** (exit 0) — `Plugin name "..." reads as one of Anthropic's own.` `claude` / `anthropic` /
-  `anthropics` が**ハイフンで区切った語として、どの位置にあっても**出る
+  `anthropics` が**ハイフンで区切った語として、どの位置にあっても**出る。`official` と離れている名前
+  (`official-x-claude`) もこちら
 
 | 名前 | 結果 |
 |---|---|
-| `claude-ish` / `anthropic-ish` / `cc-plugin-kit` / `official-x-claude` | error (`is reserved`) |
+| `claude-ish` / `anthropic-ish` / `cc-plugin-kit` / `my-claude-official` / `x-official-anthropic` | error (`is reserved`) |
 | `ccplugin-kit` | error (別綴りも弾く) |
-| `my-claude-notes` / `notes-for-claude` / `my-claude` / `my-anthropic` / `x-anthropics-y` | warning (`reads as one of Anthropic's own`) |
+| `my-claude-notes` / `notes-for-claude` / `my-claude` / `my-anthropic` / `x-anthropics-y` / `official-x-claude` | warning (`reads as one of Anthropic's own`) |
 | `claudenotes` / `claudes-notes` / `my-claude2` / `claudecode-x` / `clauded` | 何も出ない (語の一部に含むだけ) |
 | `cc-devtool` / `cc-plugin` / `plugin-kit` / `official-tools` | 何も出ない |
 

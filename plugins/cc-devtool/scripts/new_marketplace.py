@@ -104,12 +104,14 @@ def create_marketplace(
         "plugins": [],
     }
     try:
-        kit_common.write_json(target / ".claude-plugin" / "marketplace.json", manifest)
-        (target / "plugins").mkdir(parents=True, exist_ok=True)
-        (target / "README.md").write_text(_README.format(name=name, description=description), encoding="utf-8", newline="\n")
-        (target / ".gitignore").write_text(_GITIGNORE, encoding="utf-8", newline="\n")
-    except OSError as exc:
-        # target は上で「無い」ことを確かめてから作ったので、丸ごと消してよい
+        # 書いてよい範囲は target の中だけ (書く部品が実体を確かめる)
+        kit_common.write_json(target / ".claude-plugin" / "marketplace.json", manifest, root=target)
+        kit_common.make_dir(target / "plugins", root=target)
+        kit_common.write_text(target / "README.md", _README.format(name=name, description=description), root=target)
+        kit_common.write_text(target / ".gitignore", _GITIGNORE, root=target)
+    except Exception as exc:
+        # target は上で「無い」ことを確かめてから作ったので、丸ごと消してよい。OSError に限らず、
+        # 書けない文字 (UnicodeEncodeError) なども同じに扱う
         shutil.rmtree(target, ignore_errors=True)
         raise ValueError(f"書き込みに失敗した (作りかけの {target} は消した): {exc}") from None
     return target

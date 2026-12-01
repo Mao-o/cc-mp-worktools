@@ -103,16 +103,28 @@ class NewMarketplaceTest(unittest.TestCase):
         target = self.tmp / "team-tools"
         real_write = new_plugin.kit_common.write_json
 
-        def failing(path, data):
+        def failing(path, data, **kw):
             if path.name == "plugin.json":
                 raise PermissionError(13, "Permission denied", str(path))
-            return real_write(path, data)
+            return real_write(path, data, **kw)
 
         with mock.patch.object(new_plugin.kit_common, "write_json", side_effect=failing):
             code, _, err = _run(new_marketplace, str(target), "--owner", "o", "--description", "d", "--plugin", "first")
         self.assertEqual(code, 1)
         self.assertNotIn("Traceback", err)
         self.assertFalse(target.exists())
+
+    def test_non_oserror_failure_cleans_up(self):
+        # 不正な UTF-8 のバイトを含む引数 (surrogateescape で `\udcff` になる) は書けない。OSError ではない
+        target = self.tmp / "c3"
+        code, _, err = _run(new_marketplace, str(target), "--owner", "o", "--description", "bad\udcff")
+        self.assertEqual(code, 1)
+        self.assertIn("書き込みに失敗した", err)
+        self.assertFalse(target.exists())
+        code, _, err = _run(new_marketplace, str(target), "--owner", "o", "--description", "d", "--plugin", "first", "--plugin-description", "bad\udcff")
+        self.assertEqual(code, 1)
+        self.assertFalse(target.exists())
+        self.assertEqual(_run(new_marketplace, str(target), "--owner", "o", "--description", "d")[0], 0)
 
     def test_requires_owner_and_description(self):
         with self.assertRaises(SystemExit):
@@ -243,10 +255,10 @@ class NewPluginTest(unittest.TestCase):
         before = self.mp_json.read_text(encoding="utf-8")
         real_write = new_plugin.kit_common.write_json
 
-        def failing(path, data):
+        def failing(path, data, **kw):
             if path.name == "marketplace.json":
                 raise PermissionError(13, "Permission denied", str(path))
-            return real_write(path, data)
+            return real_write(path, data, **kw)
 
         with mock.patch.object(new_plugin.kit_common, "write_json", side_effect=failing):
             code, _, err = self.create("demo", "--description", "d")
@@ -257,6 +269,60 @@ class NewPluginTest(unittest.TestCase):
         self.assertEqual(self.mp_json.read_text(encoding="utf-8"), before)
         # 片付けたので、同じコマンドで作り直せる
         self.assertEqual(self.create("demo", "--description", "d")[0], 0)
+
+    def test_non_oserror_failure_cleans_up(self):
+        before = self.mp_json.read_text(encoding="utf-8")
+        code, _, err = self.create("demo", "--description", "bad\udcff")
+        self.assertEqual(code, 1)
+        self.assertIn("書き込みに失敗した", err)
+        self.assertFalse((self.root / "plugins" / "demo").exists())
+        self.assertEqual(self.mp_json.read_text(encoding="utf-8"), before)
+        self.assertEqual(self.create("demo", "--description", "d")[0], 0)
+
+    def _move_outside(self) -> tuple[Path, Path]:
+        """marketplace.json の実体を root の外へ移す準備。(外のディレクトリ, 外の marketplace.json の写し)"""
+        outside = Path(self._tmp.name) / "outside"
+        outside.mkdir()
+        victim = outside / "marketplace.json"
+        victim.write_text(self.mp_json.read_text(encoding="utf-8"), encoding="utf-8")
+        return outside, victim
+
+    def test_marketplace_json_symlink_outside_root_is_refused(self):
+        outside, victim = self._move_outside()
+        before = victim.read_text(encoding="utf-8")
+        self.mp_json.unlink()
+        self.mp_json.symlink_to(victim)
+        code, _, err = self.create("demo", "--description", "d")
+        self.assertEqual(code, 1, err)
+        self.assertIn("--root の外", err)
+        self.assertEqual(victim.read_text(encoding="utf-8"), before)
+        self.assertEqual(sorted(p.name for p in outside.iterdir()), ["marketplace.json"])
+        self.assertFalse((self.root / "plugins" / "demo").exists())
+
+    def test_claude_plugin_dir_symlink_outside_root_is_refused(self):
+        outside, victim = self._move_outside()
+        before = victim.read_text(encoding="utf-8")
+        claude_plugin = self.root / ".claude-plugin"
+        self.mp_json.unlink()
+        claude_plugin.rmdir()
+        claude_plugin.symlink_to(outside, target_is_directory=True)
+        code, _, err = self.create("demo", "--description", "d")
+        self.assertEqual(code, 1, err)
+        self.assertIn("--root の外", err)
+        self.assertEqual(victim.read_text(encoding="utf-8"), before)
+        self.assertEqual(sorted(p.name for p in outside.iterdir()), ["marketplace.json"])
+        self.assertFalse((self.root / "plugins" / "demo").exists())
+
+    def test_marketplace_json_symlink_inside_root_updates_target(self):
+        real = self.root / "manifests" / "marketplace.json"
+        real.parent.mkdir()
+        real.write_text(self.mp_json.read_text(encoding="utf-8"), encoding="utf-8")
+        self.mp_json.unlink()
+        self.mp_json.symlink_to(real)
+        code, _, err = self.create("demo", "--description", "d")
+        self.assertEqual(code, 0, err)
+        self.assertTrue(self.mp_json.is_symlink())
+        self.assertEqual([p["name"] for p in _load(real)["plugins"]], ["demo"])
 
     def test_skip_marketplace_update(self):
         before = self.mp_json.read_text(encoding="utf-8")

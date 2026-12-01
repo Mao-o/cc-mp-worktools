@@ -15,7 +15,8 @@
 - スクリプト 5 本 (`scripts/`、Python 3.11 以上の標準ライブラリのみ。対象の marketplace root は `--root` で受け、既定は cwd):
   - `new_marketplace.py` / `new_plugin.py`: ひな形の生成。名前の kebab-case と予約名 (marketplace 名は docs の一覧、
     plugin 名は validate が error / warning にする規則) を生成前に検査する。`--root` (marketplace は作るディレクトリ) の
-    外には書かず、途中で失敗したら作りかけを消して exit 1。既存の JSON の mode を保ち、symlink はリンク先を更新する
+    外には書かない (書き込み先の実体を symlink を解決して確かめ、外なら何も作らずに exit 1。root の内側を指す
+    symlink はリンク先を更新する)。途中で失敗したら作りかけを消して exit 1。既存の JSON の mode を保つ
   - `validate_all.py`: marketplace と、entry が指す plugin をまとめて validate する。entry の無い plugin ディレクトリと、
     手元に実体の無い source (github など) も報告する
   - `list_plugins.py`: entry と plugin.json の要点の一覧。食い違いと壊れた entry を `!` で示す

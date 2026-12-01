@@ -40,16 +40,18 @@ class NameCheckTest(unittest.TestCase):
             "anthropics",
             "claude-code",
             "claude-mods",
+            # `official` と隣り合うときだけ error (2.1.332 / 2.1.333 実測)
             "my-claude-official",
             "x-official-anthropic",
-            "official-x-claude",
+            "official-claude",
         ):
             reason = kit_common.check_plugin_name(name)
             self.assertIsNotNone(reason, name)
             self.assertIn("error にする", reason)
         # `claude` / `anthropic` / `anthropics` が語として入る名前は、位置によらず warning
-        # (2.1.332 / 2.1.333 実測: `reads as one of Anthropic's own`)。warning を 0 に保つため作らない
-        for name in ("my-claude-notes", "notes-for-claude", "my-claude", "my-anthropic", "x-anthropics-y"):
+        # (2.1.332 / 2.1.333 実測: `reads as one of Anthropic's own`)。warning を 0 に保つため作らない。
+        # `official` と離れている `official-x-claude` もこちら
+        for name in ("my-claude-notes", "notes-for-claude", "my-claude", "my-anthropic", "x-anthropics-y", "official-x-claude"):
             reason = kit_common.check_plugin_name(name)
             self.assertIsNotNone(reason, name)
             self.assertIn("warning を出す", reason)
@@ -62,7 +64,7 @@ class WriteJsonTest(unittest.TestCase):
     def test_writes_utf8_indent2_newline(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "a" / "b.json"
-            kit_common.write_json(path, {"説明": "日本語", "n": [1]})
+            kit_common.write_json(path, {"説明": "日本語", "n": [1]}, root=Path(tmp))
             text = path.read_text(encoding="utf-8")
             self.assertTrue(text.endswith("}\n"))
             self.assertIn('"説明": "日本語"', text)
@@ -76,11 +78,11 @@ class WriteJsonTest(unittest.TestCase):
         try:
             with tempfile.TemporaryDirectory() as tmp:
                 path = Path(tmp) / "new.json"
-                kit_common.write_json(path, {})
+                kit_common.write_json(path, {}, root=Path(tmp))
                 self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o644)
                 os.umask(0o027)
                 path2 = Path(tmp) / "new2.json"
-                kit_common.write_json(path2, {})
+                kit_common.write_json(path2, {}, root=Path(tmp))
                 self.assertEqual(stat.S_IMODE(path2.stat().st_mode), 0o640)
         finally:
             os.umask(old)
@@ -93,11 +95,11 @@ class WriteJsonTest(unittest.TestCase):
             for mode in (0o644, 0o664, 0o600):
                 with self.subTest(mode=oct(mode)):
                     path.chmod(mode)
-                    kit_common.write_json(path, {"m": mode})
+                    kit_common.write_json(path, {"m": mode}, root=Path(tmp))
                     self.assertEqual(stat.S_IMODE(path.stat().st_mode), mode)
 
     @unittest.skipIf(os.name == "nt", "symlink を作る")
-    def test_symlink_updates_link_target(self):
+    def test_symlink_inside_root_updates_link_target(self):
         with tempfile.TemporaryDirectory() as tmp:
             real = Path(tmp) / "real" / "marketplace.json"
             real.parent.mkdir()
@@ -105,11 +107,70 @@ class WriteJsonTest(unittest.TestCase):
             real.chmod(0o644)
             link = Path(tmp) / "link.json"
             link.symlink_to(real)
-            kit_common.write_json(link, {"x": 1})
+            kit_common.write_json(link, {"x": 1}, root=Path(tmp))
             self.assertTrue(link.is_symlink())
             self.assertEqual(json.loads(real.read_text(encoding="utf-8")), {"x": 1})
             self.assertEqual(stat.S_IMODE(real.stat().st_mode), 0o644)
             self.assertEqual(sorted(p.name for p in real.parent.iterdir()), ["marketplace.json"])
+
+    def test_unencodable_text_creates_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with self.assertRaises(UnicodeEncodeError):
+                kit_common.write_text(root / "d" / "README.md", "bad\udcff", root=root)
+            with self.assertRaises(UnicodeEncodeError):
+                kit_common.write_json(root / "e" / "x.json", {"d": "bad\udcff"}, root=root)
+            self.assertEqual(list(root.iterdir()), [])
+
+
+@unittest.skipIf(os.name == "nt", "symlink を作る")
+class OutsideRootTest(unittest.TestCase):
+    """書き込み先の実体が root の外なら、どの書く部品も何も書かずに止まる。"""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        base = Path(self._tmp.name)
+        self.root = base / "root"
+        self.outside = base / "outside"
+        self.root.mkdir()
+        self.outside.mkdir()
+        self.victim = self.outside / "settings.json"
+        self.victim.write_text('{"keep": true}', encoding="utf-8")
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def assert_untouched(self):
+        self.assertEqual(self.victim.read_text(encoding="utf-8"), '{"keep": true}')
+        self.assertEqual(sorted(p.name for p in self.outside.iterdir()), ["settings.json"])
+
+    def test_file_symlink_to_outside(self):
+        link = self.root / "marketplace.json"
+        link.symlink_to(self.victim)
+        with self.assertRaises(kit_common.OutsideRootError):
+            kit_common.write_json(link, {"x": 1}, root=self.root)
+        with self.assertRaises(kit_common.OutsideRootError):
+            kit_common.write_text(link, "x", root=self.root)
+        self.assert_untouched()
+
+    def test_directory_symlink_to_outside(self):
+        (self.root / ".claude-plugin").symlink_to(self.outside, target_is_directory=True)
+        for path in (self.root / ".claude-plugin" / "settings.json", self.root / ".claude-plugin" / "new.json"):
+            with self.subTest(path=path.name):
+                with self.assertRaises(kit_common.OutsideRootError):
+                    kit_common.write_json(path, {"x": 1}, root=self.root)
+                with self.assertRaises(kit_common.OutsideRootError):
+                    kit_common.write_text(path, "x", root=self.root)
+        with self.assertRaises(kit_common.OutsideRootError):
+            kit_common.make_dir(self.root / ".claude-plugin" / "sub", root=self.root)
+        self.assert_untouched()
+
+    def test_dotdot_and_absolute(self):
+        for path in (self.root / ".." / "outside" / "x.json", self.outside / "y.json"):
+            with self.subTest(path=str(path)):
+                with self.assertRaises(kit_common.OutsideRootError):
+                    kit_common.write_json(path, {}, root=self.root)
+        self.assert_untouched()
 
 
 class StripDirectoryChecksTest(unittest.TestCase):

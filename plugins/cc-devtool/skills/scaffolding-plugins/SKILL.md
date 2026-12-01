@@ -67,8 +67,9 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/new_plugin.py" <plugin 名> --root <marke
 
 - `--root` の既定は cwd。root に `.claude-plugin/marketplace.json` が要る
 - 置き場所は `<root>/plugins/<名前>`。marketplace.json に `metadata.pluginRoot` があれば、その下に置き、entry の
-  `source` は名前だけにする。置き場所が `--root` の外になる (`pluginRoot` の `..`・絶対パス、`plugins/` が外を指す
-  symlink) なら何も作らずに止まる
+  `source` は名前だけにする。書き込み先の実体が `--root` の外になる (`pluginRoot` の `..`・絶対パス、外を指す
+  `plugins/` の symlink、外を指す `.claude-plugin/marketplace.json` や `.claude-plugin/` の symlink) なら、何も作らず
+  何も書かずに止まる。root の内側を指す symlink はリンク先を更新する
 - 途中で書き込みに失敗したら、作りかけの plugin のディレクトリを消して exit 1 で止まる (marketplace.json は変わらない)
 - `version` は plugin.json にだけ `0.1.0` を書く。entry には書かない (理由は checking-plugin-manifest-spec skill の
   `version-placement.md`)
