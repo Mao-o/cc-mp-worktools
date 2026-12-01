@@ -5,8 +5,8 @@ description: "/loop で回す自律ループ (self-paced / interval) と loop.md
 
 # 自律ループ (/loop) の設計
 
-公式仕様 (起動構文・遅延レンジ・版数要件・失効ルール) は `researching-claude-docs` で
-verbatim 確認する (scheduled-tasks / tools-reference / permissions の各ページ)。
+公式仕様 (起動構文・遅延レンジ・版数要件・失効ルール) は公式 docs で verbatim 確認する
+(llms-docs plugin があれば `llms-docs:researching-claude-docs`。scheduled-tasks / tools-reference / permissions の各ページ)。
 本スキルは**選択の判断基準・loop.md の書き方・実機で踏んだ罠**に絞る。
 
 ## 1. 起動形態の選択
@@ -27,9 +27,9 @@ verbatim 確認する (scheduled-tasks / tools-reference / permissions の各ペ
   切れ目** (ユーザーが割り込める・途中経過をレビューできる) にある
 - self-paced の実体は ScheduleWakeup ツールで、ハーネスが自動で面倒を見る。
   プロンプト側にはペーシング指示 (§3 の `U13`) だけ書けばよい
-- self-paced も interval と同じく**作成から 7 日で失効**する。再予約も stop もせずに
-  終えたイテレーションには約 20 分後の fallback が 1 回だけ入り、そこでも再予約が
-  無ければループは終わる
+- interval (cron) のループは作成から 30 日で失効する (v2.1.330 より前は 7 日)。self-paced の失効は公式 docs に記載が無い
+- 再予約も stop もせずに終えたイテレーションで、self-paced のループは終わる。`CLAUDE_CODE_LOOP_KEEPALIVE=1` を付けたときだけ、
+  2 回目以降のイテレーションに限り約 20 分後に 1 回だけ追加のイテレーションが入る (docs 2026-12-02)
 - background の subagent / Bash は**完了時に通知で main を起こす**。それを待つための
   短い wakeup を積まない (長い保険の wakeup だけ置く)。通知と予約済み wakeup の
   相互作用は公式に記載が無いので、tick を冪等に作って二重起動を吸収する
@@ -155,8 +155,7 @@ loop.md を書く前に、そのプロジェクトの危険操作を列挙する
 - 停止: 「止めて」と指示 (stop) / **Esc** で待機中の次回発火をキャンセル。
   stop による自己終了は比較的新しい CLI の機能 — 設計前に版数要件を確認する
 - チューニング: loop.md の編集は次イテレーションから反映。止めずに直せる
-- 失効: self-paced も interval も作成から 7 日で失効する (interval は jitter もある)。
-  恒久タスクは Routines へ
+- 失効: interval は作成から 30 日 (v2.1.330 より前は 7 日。jitter もある)。恒久タスクは Routines へ
 
 ## 8. 並列レーン型 (brain + worktree サブエージェント)
 
@@ -182,7 +181,7 @@ brain は dispatch・機械ゲート・統合・記録だけを持ち、product 
 設計手順・統合経路の選び方・ゲートの検査項目・実測の罠 (isolation・stash・
 scratchpad・stall) は、並列のループを新規設計・改修するときに
 [references/parallel-lane-loop.md](references/parallel-lane-loop.md) を読む。
-状態記録・統合の雛形は `scripts/loopctl.py` (プロジェクト固有の 3 か所を書き換えて使う)。
+状態記録・統合の雛形は `scripts/loopctl.py` (プロジェクト固有の箇所は docstring の冒頭に列挙。書き換えて使う)。
 
 ## 9. 自己改善 (brain が loop.md を改訂する)
 

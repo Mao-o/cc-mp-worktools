@@ -60,7 +60,7 @@ AskUserQuestion を1回使い、次の4問を聞く。先頭の選択肢に `(Re
 | 上限回数 | `25 巡` / `15 巡` / `40 巡` | `{{MAX_ROUNDS}}` |
 | 実データ | `一時コピーで検証し、本番データ・導入先・外部 API には書かない` / `本番データの読み取りのみ可` / `検証用データを新規生成` | `{{DATA_SAFETY}}`。選んだ文に、調べた所在を足す |
 | 攻め度 | `大きな作り替え可` / `構造は維持し、局所的な改善のみ` | `{{SCOPE}}`。作り替え可: 「手段は問わない。構成の作り替え、機能の追加・統合も対象」。維持: 「今の構成（画面・モジュールの分け方）は維持し、その中で改善する」 |
-| 監査役 | `サブエージェントのみ` / `Codex もレート上限まで、上限後はサブエージェント` | `{{HELPERS}}`。アプリ自身が Codex 等を機能として呼ぶ場合、これは監査役の話で、アプリの生成機能を検証で走らせる許可ではないと選択肢の説明に書く |
+| 監査役 | `サブエージェントのみ` / `Codex もレート上限まで、上限後はサブエージェント` | `{{HELPERS}}`。アプリ自身が Codex 等を機能として呼ぶ場合、これは監査役の話で、アプリの生成機能を検証で走らせる許可ではないと選択肢の説明に書く。`command -v codex` で Codex CLI が見つからなければ、この問いは出さずに `サブエージェントのみ` で埋める |
 
 観点を lens-custom で組み立てたときは「監査役」を既定（サブエージェントのみ）で埋め、代わりに組み立てた観点（監査方法・基準の方法・S/A の定義）の確認を聞く。
 
@@ -72,7 +72,7 @@ AskUserQuestion を1回使い、次の4問を聞く。先頭の選択肢に `(Re
 
 ## 4. 書く
 
-1. `{{STATE_DIR}}` を作る。`git check-ignore -q` で無視されていなければ、`.git/info/exclude` に `.claude/improve/` を足す（追跡ファイルを変えずにローカル専用にする。手順書には個人の方針が入るため）
+1. `{{STATE_DIR}}` を作る。`git check-ignore -q` で無視されていなければ、`git rev-parse --git-path info/exclude` が指すファイル（通常は `.git/info/exclude`。linked worktree では共通の git dir 側）に `.claude/improve/` を足す（追跡ファイルを変えずにローカル専用にする。手順書には個人の方針が入るため）
 2. [assets/charter-template.md](assets/charter-template.md) の変数を埋めて `{{STATE_DIR}}/charter.md` に書く。`{{STATE_PATH}}` = `{{STATE_DIR}}/state.md`
 3. [assets/state-template.md](assets/state-template.md) の変数を埋めて `{{STATE_DIR}}/state.md` に書く。`{{METHODS}}` は観点の監査方法を1行ずつ `| <番号> | <方法名> | - | - |`、`{{START_ROUND}}` は新規なら 0、前回の続きなら前回の最終巡
 4. 両ファイルに `{{` が残っていないことを確かめる

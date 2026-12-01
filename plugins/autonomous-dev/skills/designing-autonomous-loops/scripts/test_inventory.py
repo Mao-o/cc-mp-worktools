@@ -28,6 +28,7 @@ import os
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 from pathlib import Path
@@ -75,6 +76,7 @@ class _TimingResult(unittest.TextTestResult):
 
 
 def _timing_child(out: str) -> None:
+    sys.path[0] = os.getcwd()  # python -m unittest と同じく、スクリプトの dir ではなく cwd から import する
     runner = unittest.TextTestRunner(stream=io.StringIO(), verbosity=0, resultclass=_TimingResult)
     t0 = time.perf_counter()
     prog = unittest.main(module=None, argv=["python -m unittest", "discover", "tests"],
@@ -88,14 +90,15 @@ def cmd_timing(a: argparse.Namespace) -> None:
     if not (root / "tests").is_dir():
         sys.exit(f"tests/ が無い: {root}")
     out = Path(a.tsv or "/dev/null")
-    tmp = root / ".timing.json"
-    p = subprocess.run([sys.executable, str(Path(__file__).resolve()), "_timing_child", str(tmp)],
-                       cwd=str(root), env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
-                       capture_output=True, text=True)
-    if not tmp.exists():
-        sys.exit(f"計測に失敗 (exit {p.returncode})\n{p.stderr[-2000:]}")
-    data = json.loads(tmp.read_text(encoding="utf-8"))
-    tmp.unlink()
+    # 結果の受け渡しは対象の repo の外に置く (前回の残りを今回の結果として読まないため)
+    with tempfile.TemporaryDirectory() as td:
+        tmp = Path(td) / "timing.json"
+        p = subprocess.run([sys.executable, str(Path(__file__).resolve()), "_timing_child", str(tmp)],
+                           cwd=str(root), env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+                           capture_output=True, text=True)
+        if not tmp.exists():
+            sys.exit(f"計測に失敗 (exit {p.returncode})\n{p.stderr[-2000:]}")
+        data = json.loads(tmp.read_text(encoding="utf-8"))
     recs = sorted(data["records"], key=lambda r: -r[1])
     total = sum(r[1] for r in recs)
     n = len(recs)

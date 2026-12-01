@@ -30,9 +30,11 @@ hook は持たず、Skill を呼んだときだけ働きます。
 ## improving-relentlessly が書くもの
 
 - 対象リポジトリの `.claude/improve/<観点>/` に、手順書 (`charter.md`) と状態ファイル (`state.md`)。
-  無視されていなければ `.git/info/exclude` に `.claude/improve/` を足し、追跡ファイルは変えません
+  無視されていなければ `git rev-parse --git-path info/exclude` が指すファイル (通常は `.git/info/exclude`。
+  linked worktree では共通の git dir 側) に `.claude/improve/` を足し、追跡ファイルは変えません
 - 振り返りの数字の記録は、plugin のデータ置き場 (`${CLAUDE_PLUGIN_DATA}/improving-relentlessly/history/`)。
-  plugin を更新しても残ります。plugin 本体のファイルは書き換えません
+  plugin を更新しても残ります。アンインストールすると消えます (`claude plugin uninstall --keep-data` で残せます)。
+  plugin 本体のファイルは書き換えません
 - 振り返りで出た Skill の改訂案は、その環境にあるトラッカーへ起票します。別リポジトリへ起票する仕組み、
   この plugin のソースのリポジトリのトラッカー (`bd` / GitHub Issues)、対象リポジトリのトラッカーの順に探し、
   起票先を利用者に確かめます。どれも無いときだけ、上の記録に案を書きます
@@ -46,9 +48,13 @@ hook は持たず、Skill を呼んだときだけ働きます。
 
 | スクリプト | 用途 |
 |---|---|
-| `loopctl.py` | 並列レーン型のループの状態記録・統合のひな形。プロジェクト固有の 3 か所を書き換えて使う |
+| `loopctl.py` | 並列レーン型のループの状態記録・統合のひな形。プロジェクト固有の箇所 (docstring の冒頭に列挙) を書き換えて使う |
 | `test_inventory.py` | Python unittest の棚卸し (テストごとの時間・重複と族) |
 
 ## 外部送信
 
-ありません。Skill の指示に従って Claude が対象リポジトリのコマンド (テスト・git など) を実行します。
+plugin のコード (hook・常駐) が送るものはありません。Skill の指示で Claude が外へ書き込むのは、利用者が選んだ次の場合だけです。
+
+- 振り返りの改訂案の起票: 書き出し先に GitHub Issues を選ぶと、Claude が `gh` で起票します。候補にはこの plugin のソースのリポジトリ (公開) が入ります。本文に対象プロジェクトの名前・パス・機能名は書きません
+- 監査役に Codex を選んだとき: Claude が Codex CLI に監査させ、Codex CLI が対象リポジトリの内容を OpenAI へ送ります
+- 同梱の `loopctl.py` は、写した先で `git push` と `gh` (CI の起動) を使います。plugin からは起動しません

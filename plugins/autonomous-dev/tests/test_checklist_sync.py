@@ -35,6 +35,15 @@ class ChecklistSync(unittest.TestCase):
     def test_conformance_table_covers_every_item(self) -> None:
         self.assertEqual(ROW.findall(CONFORMANCE.read_text(encoding="utf-8")), checklist_ids())
 
+    def test_item_names_match_the_checklist(self) -> None:
+        """ID だけでなく項目名も、正本の太字 ((最重要) を除く) と同じであること。"""
+        names = [re.sub(r" \(最重要\)$", "", n) for n in
+                 re.findall(r"^- \[ \] `U\d+` \*\*(.+?)\*\*", CHECKLIST.read_text(encoding="utf-8"), re.MULTILINE)]
+        for path in (INDEX, CONFORMANCE):
+            with self.subTest(path=path.name):
+                got = re.findall(r"^\| `U\d+` \| ([^|]+?) \|", path.read_text(encoding="utf-8"), re.MULTILINE)
+                self.assertEqual(got, names)
+
     def test_conformance_rows_are_filled(self) -> None:
         text = CONFORMANCE.read_text(encoding="utf-8")
         for line in text.splitlines():

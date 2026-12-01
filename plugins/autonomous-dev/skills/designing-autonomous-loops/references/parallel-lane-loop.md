@@ -55,7 +55,7 @@ stateDiagram-v2
 3. **統合経路を決める** (下の表)。外向きの操作なので、ユーザーに確認する
 4. **機械ゲートを作り、負の例で smoke してから使う** (下の「ゲート」)
 5. **brief を自己完結で書く**。L1・reviewer・fix のそれぞれについて、禁止事項 (理由つき)、完了条件、中断条件、報告の形式、提案の欄を入れる。brief は tracker やループのファイルが無い worktree から読まれるので、絶対パスで渡す
-6. **制御スクリプトを用意する**: [`scripts/loopctl.py`](../scripts/loopctl.py) をコピーし、プロジェクト固有の部分 (workflow 名、branch の接頭辞、統合後の検査) を書き換える。統合は `--dry-run` で検証する
+6. **制御スクリプトを用意する**: [`scripts/loopctl.py`](../scripts/loopctl.py) をコピーし、プロジェクト固有の部分 (docstring の冒頭に列挙。workflow 名・branch の接頭辞・統合後の検査・排他の取り方など) を書き換える。統合は `--dry-run` で検証する
 7. **loop.md を書く**:
    - 毎 tick の手順と停止条件
    - パラメータ表 (可変)
@@ -206,12 +206,12 @@ Claude Code plugin の marketplace のリポジトリ 1 つで、この型を運
 
 - 構成: リポジトリの `.claude/loop.md` が本体で、`.claude/loop/` に brief・ツール・記録を置く
 - 統合経路: 2026-10-03〜10-16 は branch CI → main push (4 run・53 merge・escape 0)。
-  2026-10-21 からローカル統合ブランチ + 一括公開を既定にし、PR + 外部 bot のレビューは起動時の
-  オプションにした (`stage-init` / `integrate` / `publish`)
+  2026-10-21 からローカル統合ブランチ + 一括公開を既定にし、PR + 外部 bot のレビューは起動時のオプションにした
 - レーン: plugin ディレクトリ単位 + root の排他レーン
 - 前身: 外部 bot の PR 往復を merge 条件にした消化ループ
-- 雛形の `scripts/loopctl.py` に入れていない仕組み: 同じ単位の 2 本目の衝突の解消・途中成果の退避・
-  run の間のスリープ防止 (caffeinate)・スリープを除いた集計。要るようになったら足す
+- 雛形の `scripts/loopctl.py` に入れていない仕組み: ローカル統合ブランチ + 一括公開 (統合ブランチへの merge・検査中のロック・公開)・
+  同じ単位の 2 本目の衝突の解消・途中成果の退避・run の間のスリープ防止 (caffeinate)・スリープを除いた集計。
+  雛形の `integrate` は branch CI → main push の経路。要るようになったら足す
 
 前身からは、次の 3 点を変えた:
 

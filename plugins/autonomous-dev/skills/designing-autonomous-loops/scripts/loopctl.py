@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """自律開発ループ (.claude/loop.md) の状態記録・計測・CI・統合を担う CLI。
 
-雛形: plugin の marketplace のリポジトリで運用している実装の写し。<repo>/.claude/loop/tools/ に置いて使う。
+雛形: 並列レーン型ループ (branch CI → main push の経路) の制御スクリプト。<repo>/.claude/loop/tools/ に置いて使う。
 プロジェクトごとに書き換えるのは次のもの:
   - WORKFLOW          : branch で手動起動する CI の workflow ファイル名 (workflow_dispatch 必須)
   - BRANCH_PREFIX     : ループが所有して push する branch の接頭辞
   - EXPECTED_GH_LOGIN : gh の active account の期待値 (None なら origin の owner。org の repo では明示)
   - _lane_checks()    : main が前進していたときに merge 結果へ回すレーン範囲の検査
   - GUARDED           : 改変を監視する brief のファイル名
+  - bd merge-slot     : integrate の排他 (--dry-run では呼ばない)。bd を使わないなら別のロックに差し替える
+  - ci-wait の除外    : validate-latest-canary で始まる job を失敗に数えない。自分の CI の job 名に合わせる
+  - loop.md の節番号  : _check_gh_account のエラー文 (§5 の exit 7) と docs guard のコメント (§1)
 統合経路を「PR + bot」や「直接 push」にするなら ci-start / ci-wait / integrate を差し替える。
 
 brain (main セッション) だけが使う。サブエージェントには使わせない。
@@ -50,6 +53,8 @@ WORKFLOW = "validate.yml"
 BRANCH_PREFIX = "loop/"
 # gh の active account の期待値。None なら origin の owner を使う (org の repo では明示する)
 EXPECTED_GH_LOGIN: str | None = None
+# lane 名は tmp の下のディレクトリ名に使う。/ や .. を通すと tmp の外を指せるので、形を限る
+LANE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
 TYPES = {
     "dispatched", "l1_done", "gate_pass", "gate_fail",
@@ -351,6 +356,8 @@ def _lane_checks(work: Path, scope: str) -> tuple[bool, str]:
 
 
 def cmd_integrate(a: argparse.Namespace) -> None:
+    if not LANE_RE.fullmatch(a.lane) or ".." in a.lane:
+        die(f"lane 名は英数字と . _ - だけにする (/ と .. は使わない): {a.lane}")
     msg = Path(a.msg_file).resolve()
     if not msg.is_file():
         die(f"merge message ファイルが無い: {msg}")
@@ -522,6 +529,9 @@ def main() -> None:
     sub.add_parser("docs-snapshot").set_defaults(fn=cmd_docs_snapshot)
     sub.add_parser("docs-check").set_defaults(fn=cmd_docs_check)
     a = ap.parse_args()
+    # 記録と改変検出は置き場所から repo を決める。写さずに起動すると、別の場所に書き、loop.md を見ない
+    if LOOP_DIR.name != "loop" or LOOP_DIR.parent.name != ".claude":
+        die(f"<repo>/.claude/loop/tools/ に写してから使う (今の場所: {TOOLS})")
     a.fn(a)
 
 
