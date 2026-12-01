@@ -4,20 +4,57 @@
 """
 from __future__ import annotations
 
+import contextlib
+import errno
 import importlib.util
+import io
 import json
 import os
 import pathlib
+import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
+
+try:
+    import fcntl
+except ImportError:  # Windows (この plugin は対象外)
+    fcntl = None
 
 SCRIPTS = (pathlib.Path(__file__).resolve().parent.parent
            / "skills/designing-autonomous-loops/scripts")
 LOOPCTL = SCRIPTS / "loopctl.py"
 INVENTORY = SCRIPTS / "test_inventory.py"
+
+
+@contextlib.contextmanager
+def held(path: pathlib.Path):
+    """別の持ち主の代わりに merge.lock の flock を持つ。同じ process でも、別に開いた fd の flock は互いに排他になる。"""
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield fd
+    finally:
+        os.close(fd)
+
+
+class _Expired(Exception):
+    pass
+
+
+def is_free(path: pathlib.Path) -> bool:
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    finally:
+        os.close(fd)
+    return True
 
 GIT_ENV = {
     **os.environ,
@@ -155,19 +192,117 @@ class LoopctlGuards(LoopctlIntegrateLaneName):
         with (self.proj / ".claude/loop/events.jsonl").open("a", encoding="utf-8") as f:
             f.write(json.dumps(ev) + "\n")
 
-    def test_integrate_takes_and_releases_the_merge_lock(self) -> None:
-        self._ci_pass("lane1", self.sha)
+    def _lane_commit(self) -> str:
+        """origin/main の上にレーンの commit を 1 つ作る (main には入れない)。merge が空にならないので、
+        integrate が main を進めたかどうかを origin の main で見分けられる。"""
+        r = run(["git", "switch", "-q", "-c", "work/lane1"], self.proj)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        (self.proj / "lane.txt").write_text("lane\n", encoding="utf-8")
+        for cmd in (["git", "add", "lane.txt"], ["git", "commit", "-q", "-m", "lane"], ["git", "switch", "-q", "main"]):
+            r = run(cmd, self.proj)
+            self.assertEqual(r.returncode, 0, r.stderr)
+        return run(["git", "rev-parse", "work/lane1"], self.proj).stdout.strip()
+
+    def _origin_main(self) -> str:
+        r = run(["git", "--git-dir", str(self.proj.parent / "origin.git"), "rev-parse", "refs/heads/main"],
+                self.proj.parent)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout.strip()
+
+    def _watch_lock_from_hooks(self, lock: pathlib.Path) -> pathlib.Path:
+        """integrate の作業中 (worktree add の post-checkout と main への pre-push) に、別の process から見て
+        ロックが持たれているかを記録する。git hook は linked worktree からでも共通の git dir のものが走る。"""
+        seen = self.proj.parent / "lock-seen.txt"
+        probe = self.proj.parent / "lock-probe.py"
+        probe.write_text("import fcntl, os, sys\n"
+                         "fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT, 0o644)\n"
+                         "try:\n"
+                         "    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)\n"
+                         "    state = 'free'\n"
+                         "except BlockingIOError:\n"
+                         "    state = 'held'\n"
+                         "with open(sys.argv[2], 'a', encoding='utf-8') as f:\n"
+                         "    f.write(sys.argv[3] + ' ' + state + '\\n')\n", encoding="utf-8")
+        hooks = self.proj / ".git/hooks"
+        hooks.mkdir(exist_ok=True)
+        for name in ("post-checkout", "pre-push"):
+            argv = " ".join(shlex.quote(str(x)) for x in (sys.executable, probe, lock, seen, name))
+            (hooks / name).write_text(f"#!/bin/sh\nexec {argv}\n", encoding="utf-8")
+            (hooks / name).chmod(0o755)
+        return seen
+
+    @unittest.skipIf(fcntl is None, "fcntl が無い (Windows は対象外)")
+    def test_integrate_does_nothing_while_another_holds_the_merge_lock(self) -> None:
+        """BUSY なら worktree も merge も push もせずに exit 6 で返る (統合してから BUSY を返す形を区別する)。"""
+        sha = self._lane_commit()
+        self._ci_pass("lane1", sha)
         lock = self.proj / ".claude/loop/merge.lock"
-        lock.write_text(str(os.getppid()), encoding="utf-8")
-        args = ("integrate", "lane1", self.sha, "loop/lane1", "--scope", "root", "--msg-file", str(self.msg))
-        r = self.ctl_run(*args)
-        self.assertEqual(r.returncode, 6, r.stdout + r.stderr)
-        self.assertEqual(lock.read_text(encoding="utf-8"), str(os.getppid()))
-        lock.unlink()
+        seen = self._watch_lock_from_hooks(lock)
+        main_before = self._origin_main()
+        args = ("integrate", "lane1", sha, "loop/lane1", "--scope", "root", "--msg-file", str(self.msg))
+        with held(lock):
+            try:  # 待ち続ける (BUSY で返らない) ときも suite を止めず FAIL に数える
+                r = subprocess.run([sys.executable, "-B", str(self.ctl), *args], cwd=str(self.proj), env=GIT_ENV,
+                                   capture_output=True, text=True, timeout=60)
+            except subprocess.TimeoutExpired:
+                self.fail("ロックを持たれている間の integrate が 60 秒で返らない")
+            self.assertEqual(r.returncode, 6, r.stdout + r.stderr)
+            self.assertIn("BUSY", r.stderr)
+            self.assertNotIn("MERGED", r.stdout)
+            self.assertEqual(self._origin_main(), main_before)
+            self.assertFalse(seen.exists())
+            self.assertNotIn('"merged"', (self.proj / ".claude/loop/events.jsonl").read_text(encoding="utf-8"))
         r = self.ctl_run(*args)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("MERGED", r.stdout)
-        self.assertFalse(lock.exists())
+        self.assertNotEqual(self._origin_main(), main_before)
+
+    @unittest.skipIf(fcntl is None, "fcntl が無い (Windows は対象外)")
+    def test_integrate_holds_the_merge_lock_from_checkout_to_push(self) -> None:
+        """main を進める作業の間ずっとロックを持ち、終われば外す。BUSY と終了後だけを見るテストでは、
+        取ってすぐ外す形や push の前に外す形と区別できない。"""
+        sha = self._lane_commit()
+        self._ci_pass("lane1", sha)
+        lock = self.proj / ".claude/loop/merge.lock"
+        seen = self._watch_lock_from_hooks(lock)
+        main_before = self._origin_main()
+        r = self.ctl_run("integrate", "lane1", sha, "loop/lane1", "--scope", "root", "--msg-file", str(self.msg))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("MERGED", r.stdout)
+        self.assertNotEqual(self._origin_main(), main_before)
+        self.assertTrue(seen.exists(), "hook が走っていない (空の検査にしない)")
+        lines = seen.read_text(encoding="utf-8").splitlines()
+        self.assertEqual(sorted(set(lines)), ["post-checkout held", "pre-push held"], lines)
+        self.assertTrue(is_free(lock))
+
+    @unittest.skipIf(fcntl is None, "fcntl が無い (Windows は対象外)")
+    def test_integrate_proceeds_over_a_leftover_lock_file(self) -> None:
+        """kill などで残ったロックファイルは、中身が何でも integrate を止めない (BUSY を返し続けない)。"""
+        self._ci_pass("lane1", self.sha)
+        lock = self.proj / ".claude/loop/merge.lock"
+        args = ("integrate", "lane1", self.sha, "loop/lane1", "--scope", "root", "--msg-file", str(self.msg))
+        for content in (b"", b"not a pid", b"\xff\xfe", b"99999999999999999999", str(os.getppid()).encode()):
+            with self.subTest(content=content):
+                lock.write_bytes(content)
+                r = self.ctl_run(*args)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn("MERGED", r.stdout)
+                self.assertNotIn("Traceback", r.stderr)
+
+    def test_without_fcntl_other_subcommands_work_and_integrate_stops(self) -> None:
+        """fcntl の無い環境 (Windows) を import の失敗で再現する。integrate は BUSY ではなくエラーで止まる。"""
+        boot = ("import runpy, sys\nsys.modules['fcntl'] = None\nsys.argv = sys.argv[1:]\n"
+                "runpy.run_path(sys.argv[0], run_name='__main__')\n")
+        r = run([sys.executable, "-B", "-c", boot, str(self.ctl), "status"], self.proj)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("稼働中のレーンなし", r.stdout)
+        self._ci_pass("lane1", self.sha)
+        r = run([sys.executable, "-B", "-c", boot, str(self.ctl), "integrate", "lane1", self.sha, "loop/lane1",
+                 "--scope", "root", "--msg-file", str(self.msg)], self.proj)
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+        self.assertIn("fcntl", r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertNotIn("MERGED", r.stdout)
 
     def test_ci_wait_refuses_a_run_not_started_by_ci_start(self) -> None:
         r = self.ctl_run("event", "lane1", "ci_started", "run=4242", f"sha={self.sha}")
@@ -217,19 +352,59 @@ class LoopctlGuards(LoopctlIntegrateLaneName):
         self.assertIn("残した", r.stdout)
 
 
+@unittest.skipIf(fcntl is None, "fcntl が無い (Windows は対象外)")
 class LoopctlMergeLock(unittest.TestCase):
-    """integrate の排他。kill で残ったロック (pid が死んでいる) は取り直し、生きている pid のロックは取らない。"""
+    """integrate の排他 (merge.lock の flock)。ファイルの有無や中身ではなく、OS が持つロックだけで決まる。"""
 
     def setUp(self) -> None:
         self._td = tempfile.TemporaryDirectory()
         self.addCleanup(self._td.cleanup)
-        tools = pathlib.Path(self._td.name).resolve() / "proj/.claude/loop/tools"
-        tools.mkdir(parents=True)
-        shutil.copy(LOOPCTL, tools / "loopctl.py")
-        spec = importlib.util.spec_from_file_location("loopctl_under_test", tools / "loopctl.py")
-        self.mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(self.mod)
-        self.lock = tools.parent / "merge.lock"
+        self.tools = pathlib.Path(self._td.name).resolve() / "proj/.claude/loop/tools"
+        self.tools.mkdir(parents=True)
+        shutil.copy(LOOPCTL, self.tools / "loopctl.py")
+        self.mod = self.load()
+        self.lock = self.tools.parent / "merge.lock"
+
+    def load(self) -> types.ModuleType:
+        spec = importlib.util.spec_from_file_location("loopctl_under_test", self.tools / "loopctl.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
+    def acquire(self, mod: types.ModuleType | None = None) -> int | None:
+        """_lock_acquire を期限つきで呼ぶ。変異で例外が漏れる・待ち続けるときも、ERROR ではなく FAIL に数える。"""
+        def expire(signum: int, frame: object) -> None:
+            raise _Expired("_lock_acquire が待ち続けた")  # TimeoutError は OSError なので、被検の except に捕まる
+        old = signal.signal(signal.SIGALRM, expire)
+        signal.setitimer(signal.ITIMER_REAL, 10)
+        try:
+            return (mod or self.mod)._lock_acquire()
+        except BaseException as e:  # SystemExit を含む
+            self.fail(f"_lock_acquire が例外を投げた: {e!r}")
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, old)
+
+    def acquire_exit(self) -> tuple[object, str]:
+        """die で止まるはずの呼び出し。終了コードと stderr を返す。"""
+        err = io.StringIO()
+        try:
+            with contextlib.redirect_stderr(err):
+                fd = self.mod._lock_acquire()
+        except SystemExit as e:
+            return e.code, err.getvalue()
+        except BaseException as e:
+            self.fail(f"die ではなく例外: {e!r}")
+        if type(fd) is int:
+            os.close(fd)
+        self.fail(f"止まらずに {fd!r} を返した")
+
+    def assertFd(self, fd: object) -> None:
+        self.assertIs(type(fd), int, f"fd ではない: {fd!r}")  # bool (旧版の True) を fd と読まない
+
+    @staticmethod
+    def open_fds() -> int:
+        return len(os.listdir("/dev/fd"))
 
     @staticmethod
     def dead_pid() -> int:
@@ -239,26 +414,120 @@ class LoopctlMergeLock(unittest.TestCase):
 
     def test_acquire_and_release(self) -> None:
         self.assertEqual(self.mod.LOCK, self.lock)
-        self.assertTrue(self.mod._lock_acquire())
-        self.assertEqual(self.lock.read_text(encoding="utf-8"), str(os.getpid()))
-        self.mod._lock_release()
         self.assertFalse(self.lock.exists())
+        fd = self.acquire()
+        self.assertFd(fd)
+        self.assertFalse(is_free(self.lock))
+        self.assertIsNone(self.acquire(self.load()))  # 同じ loopctl の別の取り手も取れない
+        self.mod._lock_release(fd)
+        self.assertTrue(is_free(self.lock))
 
-    def test_lock_left_by_dead_process_is_taken_over(self) -> None:
+    def test_lock_held_by_another_holder_is_not_taken(self) -> None:
+        """中身が死んだ pid でも、flock を持つ取り手がいれば取らない (pid で取り直すと 2 つが同時に持てた)。"""
         self.lock.write_text(str(self.dead_pid()), encoding="utf-8")
-        self.assertTrue(self.mod._lock_acquire())
-        self.assertEqual(self.lock.read_text(encoding="utf-8"), str(os.getpid()))
+        with held(self.lock):
+            before = self.open_fds()
+            self.assertIsNone(self.acquire())
+            self.assertEqual(self.open_fds(), before)  # 取れなかった fd は閉じる
 
-    def test_lock_held_by_live_process_is_not_taken(self) -> None:
-        self.lock.write_text(str(os.getppid()), encoding="utf-8")
-        self.assertFalse(self.mod._lock_acquire())
-        self.assertEqual(self.lock.read_text(encoding="utf-8"), str(os.getppid()))
-        self.mod._lock_release()  # 自分の物ではないロックは消さない
-        self.assertTrue(self.lock.exists())
+    def test_leftover_lock_file_does_not_block(self) -> None:
+        """kill で残ったファイルは、中身が何でも取れる (空・壊れた中身・範囲外の数・死んだ pid・別の process の pid)。"""
+        for content in (b"", b"not a pid", b"\xff\xfe", b"99999999999999999999",
+                        str(self.dead_pid()).encode(), str(os.getppid()).encode()):
+            with self.subTest(content=content):
+                self.lock.write_bytes(content)
+                fd = self.acquire()
+                self.assertFd(fd)
+                self.mod._lock_release(fd)
 
-    def test_unreadable_lock_is_not_taken(self) -> None:
-        self.lock.write_text("not a pid", encoding="utf-8")
-        self.assertFalse(self.mod._lock_acquire())
+    def test_release_keeps_the_file_so_a_late_opener_cannot_hold_too(self) -> None:
+        """解放でファイルを消すと、消す前に開いた取り手と作り直した取り手が別のファイルに flock を取り、2 つが同時に持てる。"""
+        first = self.acquire()
+        self.assertFd(first)
+        late = os.open(self.lock, os.O_RDWR)  # 開いた直後で、まだ flock を取っていない取り手
+        self.addCleanup(os.close, late)
+        self.mod._lock_release(first)
+        second = self.acquire()
+        self.assertFd(second)
+        self.addCleanup(self.mod._lock_release, second)
+        with self.assertRaises(BlockingIOError):
+            fcntl.flock(late, fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+    def test_lock_is_freed_when_the_holder_is_killed(self) -> None:
+        code = ("import importlib.util, sys, time\n"
+                "s = importlib.util.spec_from_file_location('m', sys.argv[1])\n"
+                "m = importlib.util.module_from_spec(s)\n"
+                "s.loader.exec_module(m)\n"
+                "print('held' if m._lock_acquire() is not None else 'busy', flush=True)\n"
+                "time.sleep(60)\n")
+        p = subprocess.Popen([sys.executable, "-B", "-c", code, str(self.tools / "loopctl.py")],
+                             stdout=subprocess.PIPE, text=True)
+        self.addCleanup(p.stdout.close)
+        self.addCleanup(p.wait)
+        self.addCleanup(p.kill)
+        self.assertEqual(p.stdout.readline().strip(), "held")
+        self.assertIsNone(self.acquire())
+        p.kill()  # SIGKILL: 解放の処理は走らない
+        p.wait()
+        fd = self.acquire()
+        self.assertFd(fd)
+        self.mod._lock_release(fd)
+
+    def test_without_fcntl_it_stops_with_an_error_not_busy(self) -> None:
+        self.mod.fcntl = None
+        code, err = self.acquire_exit()
+        self.assertEqual(code, 2)
+        self.assertIn("fcntl", err)
+
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root は書けないファイルも開ける")
+    def test_lock_file_that_cannot_be_written_is_still_taken(self) -> None:
+        """別のユーザーが作った (例: 一度 sudo で流した)・0444 のロックファイルでも取れる。解放でファイルを消さないので、
+        書けないことでエラーにすると、そのファイルが残る限り integrate が止まり続ける。"""
+        self.lock.write_text(str(self.dead_pid()), encoding="utf-8")
+        self.lock.chmod(0o444)
+        self.addCleanup(self.lock.chmod, 0o644)
+        fd = self.acquire()
+        self.assertFd(fd)
+        self.assertIsNone(self.acquire(self.load()))  # 読み取りの fd の flock でも、他の取り手を締め出す
+        self.mod._lock_release(fd)
+        again = self.acquire(self.load())
+        self.assertFd(again)
+        self.mod._lock_release(again)
+
+    @unittest.skipIf(hasattr(os, "geteuid") and os.geteuid() == 0, "root は読めないファイルも開ける")
+    def test_lock_file_that_cannot_be_read_either_is_an_error_not_busy(self) -> None:
+        """読み取りでも開けない (0000)・作れない (置き場に書けない) ときは BUSY ではなくエラー。作れないときは、
+        読み取りで開き直した失敗 (ファイルが無い) ではなく、作れなかった理由を出す。"""
+        self.lock.write_text("", encoding="utf-8")
+        self.lock.chmod(0o000)  # 消すのに要るのは置き場の権限なので、後片付けで戻さなくてよい
+        code, err = self.acquire_exit()
+        self.assertEqual(code, 2)
+        self.assertIn(str(self.lock), err)
+        self.lock.unlink()
+        self.tools.parent.chmod(0o555)
+        self.addCleanup(self.tools.parent.chmod, 0o755)
+        code, err = self.acquire_exit()
+        self.assertEqual(code, 2)
+        self.assertIn(os.strerror(errno.EACCES), err)
+        self.assertNotIn(os.strerror(errno.ENOENT), err)
+
+    def test_lock_path_that_cannot_be_opened_is_an_error_not_busy(self) -> None:
+        """開けないロックのパスは、BUSY を返し続けずにエラーで止まる。"""
+        self.lock.mkdir()
+        code, err = self.acquire_exit()
+        self.assertEqual(code, 2)
+        self.assertIn(str(self.lock), err)
+
+    def test_flock_failure_other_than_busy_is_an_error(self) -> None:
+        """他の取り手がいる (BlockingIOError) 以外の失敗は BUSY にしない (次の tick も同じ失敗を繰り返す)。"""
+        def flock(fd: int, op: int) -> None:
+            raise OSError(errno.ENOLCK, "No locks available")
+        self.mod.fcntl = types.SimpleNamespace(flock=flock, LOCK_EX=fcntl.LOCK_EX, LOCK_NB=fcntl.LOCK_NB)
+        before = self.open_fds()
+        code, err = self.acquire_exit()
+        self.assertEqual(code, 2)
+        self.assertIn("No locks available", err)
+        self.assertEqual(self.open_fds(), before)
 
     def test_script_does_not_depend_on_an_external_lock_tool(self) -> None:
         self.assertNotIn("merge-slot", LOOPCTL.read_text(encoding="utf-8"))
