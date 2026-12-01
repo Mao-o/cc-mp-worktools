@@ -257,7 +257,8 @@ class HookProcessTest(unittest.TestCase):
         return subprocess.run([sys.executable, str(_HOOK_DIR)], input=stdin, env=env, capture_output=True, text=True, encoding="utf-8", timeout=60, cwd=cwd)
 
     def envelope(self, path):
-        return json.dumps({"hook_event_name": "PostToolUse", "tool_name": "Write", "tool_input": {"file_path": str(path)}})
+        # Claude Code の stdin と同じく、非 ASCII をエスケープしない (\uXXXX にすると stdin の文字コードを試せない)
+        return json.dumps({"hook_event_name": "PostToolUse", "tool_name": "Write", "tool_input": {"file_path": str(path)}}, ensure_ascii=False)
 
     def test_warning_end_to_end(self):
         r = self.run_hook(self.envelope(self.manifest), WARNING_WITH_DIRECTORY_CHECKS)

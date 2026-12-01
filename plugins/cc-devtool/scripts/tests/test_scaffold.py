@@ -298,7 +298,7 @@ class NewPluginTest(unittest.TestCase):
                 self.assertFalse((Path(self._tmp.name) / "evil").exists())
                 self.assertFalse((self.root / "x").exists())
 
-    @unittest.skipIf(os.name == "nt", "POSIX の権限を見る")
+    @unittest.skipIf(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0), "POSIX の権限を見る (root では効かない)")
     def test_failure_never_removes_existing_plugin(self):
         # 既存の plugin の README が読み取り専用でも、上書きを試みずに止まる。片付けで既存の物を消さない
         files = self._existing_plugin()
@@ -311,7 +311,7 @@ class NewPluginTest(unittest.TestCase):
             self.assertTrue(path.is_file(), f"既存のファイルが消えた: {path}")
             self.assertEqual(path.read_text(encoding="utf-8"), body)
 
-    @unittest.skipIf(os.name == "nt", "POSIX の権限を見る")
+    @unittest.skipIf(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0), "POSIX の権限を見る (root では効かない)")
     def test_rollback_removes_only_what_this_run_created(self):
         # plugin のファイルを書いたあと marketplace.json の書き込みで失敗させる。片付けはこの実行が作った
         # packages/team/sub/demo までを消し、前から在った packages/ (利用者のファイル入り) は消さない
@@ -353,6 +353,7 @@ class NewPluginTest(unittest.TestCase):
         self.mp_json.write_text(text, encoding="utf-8")
         code, _, err = self.create("demo", "--description", "d")
         self.assertEqual(code, 1, err)
+        self.assertIn("同じ値で書き直せない", err)  # 書く段で落ちて片付けたのではなく、何も作る前に止まった
         self.assertEqual(self.mp_json.read_text(encoding="utf-8"), text)
         self.assertEqual(list((self.root / "plugins").iterdir()), [])
 

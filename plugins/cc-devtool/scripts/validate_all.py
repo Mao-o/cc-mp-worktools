@@ -67,13 +67,16 @@ def _targets(root: Path, marketplace: dict) -> tuple[list[tuple[str, Path]], lis
         targets.append((f"plugin {name}", path))
     try:
         plugins_dir = (base if base != root else root / "plugins").resolve()
-        listable = plugins_dir.is_dir()
-    except (OSError, ValueError, RuntimeError):
-        listable = False
-    if listable:
-        for child in sorted(plugins_dir.iterdir()):
-            if child.is_dir() and (child / ".claude-plugin" / "plugin.json").is_file() and child.resolve() not in seen:
-                notes.append(f"{child.name}: plugin.json はあるが marketplace.json に entry が無い")
+        children = sorted(plugins_dir.iterdir()) if plugins_dir.is_dir() else []
+    except (OSError, ValueError, RuntimeError):  # 読めない plugins/ (iterdir の PermissionError) など
+        children = []
+    for child in children:
+        try:
+            orphan = child.is_dir() and (child / ".claude-plugin" / "plugin.json").is_file() and child.resolve() not in seen
+        except (OSError, ValueError, RuntimeError):  # 3.11 / 3.12 の is_file は検索できない子で PermissionError
+            continue
+        if orphan:
+            notes.append(f"{child.name}: plugin.json はあるが marketplace.json に entry が無い")
     return targets, notes
 
 

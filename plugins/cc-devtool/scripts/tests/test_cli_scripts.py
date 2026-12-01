@@ -32,6 +32,15 @@ sys.exit(code)
 """
 
 
+# (script, 引数, 壊れた marketplace.json で期待する終了コード)。validate_all は marketplace の validate だけは走らせるので、
+# 偽の claude が OK を返す限り 0
+_BROKEN_JSON_CASES = (
+    ("validate_all.py", (), 0),
+    ("list_plugins.py", (), 2),
+    ("new_plugin.py", ("demo", "--description", "d"), 1),
+)
+
+
 @unittest.skipIf(os.name == "nt", "偽の claude は shebang で動かす")
 class CliScriptTest(unittest.TestCase):
     def setUp(self):
@@ -83,6 +92,50 @@ class CliScriptTest(unittest.TestCase):
         if not self.log.exists():
             return []
         return [json.loads(line) for line in self.log.read_text(encoding="utf-8").splitlines()]
+
+    # --- 壊れた入力で traceback を出さない ---
+
+    @unittest.skipIf(not hasattr(os, "geteuid") or os.geteuid() == 0, "権限を奪う (root では効かない)")
+    def test_validate_all_survives_unreadable_plugin_dirs(self):
+        # 読めない plugins/ や、中の検索できないディレクトリでも traceback を出さず、marketplace の validate は走らせる
+        locked = self.root / "plugins" / "locked"
+        locked.mkdir()
+        for target in (locked, self.root / "plugins"):
+            with self.subTest(target=target.name):
+                if self.log.exists():
+                    self.log.unlink()
+                target.chmod(0)
+                try:
+                    r = self.run_script("validate_all.py", "--root", str(self.root), table={"mp": [_samples.MARKETPLACE_OK, 0]})
+                finally:
+                    target.chmod(0o755)
+                self.assertNotIn("Traceback", r.stderr)
+                self.assertIn("mp", [Path(c[-1]).name for c in self.calls()])
+
+    def test_deeply_nested_marketplace_json_is_not_a_traceback(self):
+        # json.loads は深い入れ子で ValueError でなく RecursionError を投げる
+        mp_json = self.root / ".claude-plugin" / "marketplace.json"
+        mp_json.write_text('{"name": "mp", "x": ' + "[" * 200000 + "]" * 200000 + "}", encoding="utf-8")
+        for script, args, code in _BROKEN_JSON_CASES:
+            with self.subTest(script=script):
+                r = self.run_script(script, *args, "--root", str(self.root), table={"mp": [_samples.MARKETPLACE_OK, 0]})
+                self.assertNotIn("Traceback", r.stderr)
+                self.assertEqual(r.returncode, code, r.stderr)
+        self.assertFalse((self.root / "plugins" / "demo").exists())
+
+    @unittest.skipIf(not hasattr(os, "geteuid") or os.geteuid() == 0, "権限を奪う (root では効かない)")
+    def test_unreadable_marketplace_json_is_not_a_traceback(self):
+        mp_json = self.root / ".claude-plugin" / "marketplace.json"
+        mp_json.chmod(0)
+        try:
+            for script, args, code in _BROKEN_JSON_CASES:
+                with self.subTest(script=script):
+                    r = self.run_script(script, *args, "--root", str(self.root), table={"mp": [_samples.MARKETPLACE_OK, 0]})
+                    self.assertNotIn("Traceback", r.stderr)
+                    self.assertEqual(r.returncode, code, r.stderr)
+        finally:
+            mp_json.chmod(0o644)
+        self.assertFalse((self.root / "plugins" / "demo").exists())
 
     # --- validate_all.py ---
 
