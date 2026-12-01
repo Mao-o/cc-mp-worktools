@@ -13,8 +13,11 @@
   `metadata` 下も後方互換で受理され、top-level を受理しない古い CLI でも通る)
 - `--plugin` を渡すと new_plugin.py と同じ手順で最初の plugin も作る
 - git の初期化はしない (必要なら作ったあとで `git init`)
+- plugin を 1 つも持たない marketplace には、validate が `Marketplace has no plugins defined` の warning を出す
+  (2.1.332 / 2.1.333 実測)。warning を 0 にするには `--plugin` で最初の plugin も作る
+- 書き込みは `<dir>` の中だけ。途中で失敗したら、作りかけの `<dir>` を消して exit 1
 
-exit 0 = 作成した、exit 1 = 作らなかった。
+exit 0 = 作成した、exit 1 = 作らなかった (理由を stderr に出す)。
 """
 from __future__ import annotations
 
@@ -88,7 +91,7 @@ def create_marketplace(
         raise ValueError("--owner が空")
     if not description.strip():
         raise ValueError("--description が空")
-    if target.exists():
+    if target.exists() or target.is_symlink():
         raise ValueError(f"既に在る: {target}")
 
     owner_obj: dict = {"name": owner}
@@ -100,10 +103,15 @@ def create_marketplace(
         "metadata": {"description": description},
         "plugins": [],
     }
-    kit_common.write_json(target / ".claude-plugin" / "marketplace.json", manifest)
-    (target / "plugins").mkdir(parents=True, exist_ok=True)
-    (target / "README.md").write_text(_README.format(name=name, description=description), encoding="utf-8", newline="\n")
-    (target / ".gitignore").write_text(_GITIGNORE, encoding="utf-8", newline="\n")
+    try:
+        kit_common.write_json(target / ".claude-plugin" / "marketplace.json", manifest)
+        (target / "plugins").mkdir(parents=True, exist_ok=True)
+        (target / "README.md").write_text(_README.format(name=name, description=description), encoding="utf-8", newline="\n")
+        (target / ".gitignore").write_text(_GITIGNORE, encoding="utf-8", newline="\n")
+    except OSError as exc:
+        # target は上で「無い」ことを確かめてから作ったので、丸ごと消してよい
+        shutil.rmtree(target, ignore_errors=True)
+        raise ValueError(f"書き込みに失敗した (作りかけの {target} は消した): {exc}") from None
     return target
 
 
@@ -144,6 +152,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"最初の plugin を作った: {plugin_dir} (type: {args.plugin_type})")
 
     print("次の手順:")
+    if not args.plugin:
+        print("  0. plugin が 0 個の間は validate が `Marketplace has no plugins defined` の warning を出す (new_plugin.py で足す)")
     print("  1. README.md と marketplace.json の説明を具体化する")
     print(f"  2. claude plugin validate {target}")
     print("  3. 必要なら git init して commit する")

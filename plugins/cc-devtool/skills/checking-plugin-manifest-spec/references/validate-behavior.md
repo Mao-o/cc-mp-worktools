@@ -76,8 +76,10 @@ The directory also runs a safety scan and a policy review that this command does
 | `No marketplace description provided` | marketplace.json の `metadata.description` か top-level `description` に書く |
 | `plugins[N].version: Entry declares version ...` | entry の `version` を消す (plugin.json 側にまとめる) |
 | `Unknown field '<key>'` | 綴りの誤りか、手元の CLI が知らないキー。docs を確かめ、CLI が知らないなら書かない |
-| `Plugin name "..." is reserved` | Anthropic 自身の plugin と見間違える名前。別の名前にする |
+| `Plugin name "..." is reserved` | Anthropic 自身の plugin と見間違える名前 (`claude-` 始まりなど)。別の名前にする |
+| `Plugin name "..." reads as one of Anthropic's own` (warning) | `claude` / `anthropic` / `anthropics` が語として入っている。その語を外す |
 | `Marketplace name "..." is reserved` | 予約名。別の名前にする |
+| `Marketplace has no plugins defined` (warning) | plugin が 0 個。plugin を足す |
 | `'relevance' must be an object containing topic and signals` | object にするか、消す |
 | `name` の kebab-case 違反 | `^[a-z][a-z0-9]*(-[a-z0-9]+)*$` に合わせる |
 
@@ -100,10 +102,13 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/probe_cli_spec.py" --json   # 機械で�
 | `version-entry-only`: version を entry にだけ書く | plugin.json 側の warning |
 | `relevance-bad-type`: entry の relevance が数値 | warning |
 | `reserved-inline` | error |
-| `reserved-claude-plugins-official` / `-first-party-plugins` / `-healthcare` / `-claudeai-foo` | 何も出ない |
+| `reserved-claude-plugins-official` / `-first-party-plugins` / `-healthcare` / `-claudeai-foo` / `-constructor` | 何も出ない (`constructor` は 2.1.333 で確認) |
+| `plugin-name-claude-helper`: `claude-` で始まる plugin 名 | error (`is reserved`。2.1.333 で確認) |
+| `plugin-name-my-claude-notes`: `claude` を語として含む plugin 名 | warning (`reads as one of Anthropic's own`。2.1.333 で確認) |
+| `plugin-name-claudenotes`: `claude` を語の一部に含むだけの plugin 名 | 何も出ない (2.1.333 で確認) |
 
 CLI の版が変わったら走らせ、上の表と比べる。違っていたら、この references の記述が古い。
-実行には 7 秒ほどかかる (validate 1 回が 0.5〜0.6 秒、2.1.332 実測)。
+実行には 10 秒ほどかかる (validate 1 回が 0.5〜0.6 秒、2.1.332 実測)。
 
 ## 確認の履歴
 
@@ -112,6 +117,7 @@ CLI の版が変わったら走らせ、上の表と比べる。違っていた�
 | 2026-04-12 | 2.1.101 | top-level の `$schema` / `description` が `Unrecognized keys` の error。公式の marketplace も同じ error |
 | 2026-06-13 | 2.1.175 | top-level の `$schema` / `description` / `version` を受理するようになった。docs も任意のキーに載せた (`metadata` 下は後方互換) |
 | 2026-12-01 | 2.1.332 | 未知のキーは error ではなく warning。`owner.url` / `forceRemoveDeletedPlugins` / `renames` / entry の `engines` / `defaultEnabled` / `metadata` などを受理。version が同じ値なら warning なし。plugin 名の予約が error になる。`claude-plugins-official` という marketplace 名に validate は何も言わない。出力に directory checks の塊・Advice・Provides がある (どの版で加わったかは確かめていない) |
+| 2026-12-01 | 2.1.333 | plugin 名に `claude` / `anthropic` / `anthropics` が語として入ると `reads as one of Anthropic's own` の warning (2.1.332 でも同じ)。marketplace 名 `constructor` などに validate は何も言わない。plugin が 0 個の marketplace は `Marketplace has no plugins defined` の warning |
 
 逆向きの食い違いもある: plugin の `settings` (`settings.json`) は CLI が認識するが、docs の plugin 系ページに
 記載が無く、changelog (2.1.118) にしか出てこない (2026-12-01 時点)。

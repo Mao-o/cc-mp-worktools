@@ -16,6 +16,7 @@
 - version-entry-only: version を entry にだけ書き、plugin.json に書かない
 - relevance-bad-type: entry の relevance に object でない値を入れる
 - reserved-<name>: 予約名の一部で marketplace を作る (validate が予約名をどこまで見るか)
+- plugin-name-<name>: Anthropic 自身の plugin と見間違えうる plugin 名 (接頭辞 / 語として含む / 語の一部に含むだけ)
 
 ファイルを書くのは一時ディレクトリの中だけ (終わったら消す。`--keep` で残す)。
 validate は manifest を読むだけで、install はしない。
@@ -82,7 +83,9 @@ KNOWN_ENTRY = {
     "metadata": {"note": "free form"},
 }
 
-RESERVED_SAMPLES = ("inline", "claude-plugins-official", "first-party-plugins", "healthcare", "claudeai-foo")
+RESERVED_SAMPLES = ("inline", "claude-plugins-official", "first-party-plugins", "healthcare", "claudeai-foo", "constructor")
+# plugin 名の予約: 接頭辞 / 語として含む / 語の一部に含むだけ
+PLUGIN_NAME_SAMPLES = ("claude-helper", "my-claude-notes", "claudenotes")
 
 
 def _scenarios() -> list[dict]:
@@ -131,6 +134,19 @@ def _scenarios() -> list[dict]:
         mp["name"] = reserved
         mp["plugins"] = [dict(_BASE_ENTRY)]
         out.append({"name": f"reserved-{reserved}", "about": f"予約名 {reserved!r} の marketplace", "marketplace": mp, "plugin": _BASE_PLUGIN, "keys": []})
+
+    for plugin_name in PLUGIN_NAME_SAMPLES:
+        mp = copy.deepcopy(_BASE_MARKETPLACE)
+        mp["plugins"] = [{**_BASE_ENTRY, "name": plugin_name}]
+        out.append(
+            {
+                "name": f"plugin-name-{plugin_name}",
+                "about": f"plugin 名 {plugin_name!r}",
+                "marketplace": mp,
+                "plugin": {**_BASE_PLUGIN, "name": plugin_name},
+                "keys": [],
+            }
+        )
     return out
 
 

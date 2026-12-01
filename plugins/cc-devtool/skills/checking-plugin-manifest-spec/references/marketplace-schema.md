@@ -33,7 +33,7 @@
 | `description` | 事実上必須 | top-level か `metadata.description` のどちらかに書く。どちらにも無いと warning | 実測 |
 | `version` | | marketplace manifest の版。`metadata.version` でも受理される | 実測 |
 | `$schema` | | editor の補完用。Claude Code は load 時に無視する。公式の schema URL は無い (404) | 実測 (受理)。404 は 2026-06-13 の確認 |
-| `metadata.pluginRoot` | | 相対 source の接頭辞 (`"./plugins"` にすると `"source": "formatter"` と書ける) | docs のみ |
+| `metadata.pluginRoot` | | 相対 source の接頭辞 (`"./plugins"` にすると `"source": "formatter"` と書ける)。marketplace の外 (`../x` など) を指すと、名前だけの `source` が `must be a relative path inside the marketplace` の error になる | docs。外を指す場合は実測 (2.1.332 / 2.1.333) |
 | `allowCrossMarketplaceDependenciesOn` | | 依存を許す別の marketplace の一覧。載っていない marketplace への依存は install 時に止まる | 実測 (受理のみ) |
 | `forceRemoveDeletedPlugins` | | `plugins` から消した plugin を利用者側でもアンインストールする | 実測 (受理のみ) |
 | `renames` | | 旧 plugin 名から現行名への対応。削除した plugin は `null` | 実測 (受理のみ) |
@@ -122,35 +122,51 @@
 `inline` / `builtin` / `skills-dir` / `synced` / `claude-plugin-test`、
 JavaScript の組み込みの名前 (`constructor` / `toString` など。要 CLI ≥ 2.1.296)。
 
-ほかにも次の名前は拒否される (docs のみ): 公式の偽装と見なせる名前 (例: `official-claude-plugins`)、
-非 ASCII 文字を含む名前、予約名の別綴り、`claudeai-` で始まる名前、GitHub marketplace の
-download folder 名 `<owner>-<repo>`。
+公式・コミュニティ・directory の名前の予約は、marketplace の source が `github.com/anthropics/` 配下の
+`github` / `git` source なら外れる (docs のみ)。
 
-**`claude plugin validate` は予約名を網羅しない** (2.1.332 実測):
+ほかにも次の名前は拒否される (docs のみ): 公式の偽装と見なせる名前 (例: `official-claude-plugins` /
+`claude-plugins-v2`)、非 ASCII 文字を含む名前、予約名の別綴り (`claude.code.plugins` など)、`claudeai-` で
+始まる名前、GitHub marketplace の download folder 名 `<owner>-<repo>`。docs では、これらの多くを拒否するのは
+`claude plugin marketplace add` (登録時) で、既に登録済みなら読み込まれなくなる。
 
-| 名前 | validate の結果 |
-|---|---|
-| `inline` | error (`reserved for --plugin-dir session plugins`) |
-| `claude-plugins-official` | 何も出ない |
-| `first-party-plugins` | 何も出ない |
-| `healthcare` | 何も出ない |
-| `claudeai-foo` | 何も出ない |
+**`claude plugin validate` は予約名を網羅しない**:
 
-validate が通っても、予約名でないことの保証にはならない (登録時の挙動は確かめていない)。
+| 名前 | validate の結果 | 版 |
+|---|---|---|
+| `inline` | error (`reserved for --plugin-dir session plugins`) | 2.1.332 |
+| `claude-plugins-official` | 何も出ない | 2.1.332 |
+| `first-party-plugins` | 何も出ない | 2.1.332 |
+| `healthcare` | 何も出ない | 2.1.332 |
+| `claudeai-foo` | 何も出ない | 2.1.332 |
+| `constructor` / `toString` / `hasOwnProperty` / `valueOf` | 何も出ない | 2.1.333 |
+
+validate が通っても、予約名でないことの保証にはならない (`marketplace add` での挙動は確かめていない)。
+
+`new_marketplace.py` は docs の一覧にある名前と `claudeai-` 始まりだけを弾く (偽装・別綴りは見ない)。
 
 ### plugin 名
 
-確認: CLI 2.1.332 の validate の error の文面と実測 (2026-12-01)。docs の plugin 系ページには記載が無い。
+確認: CLI の validate の error の文面と実測 (2026-12-01、2.1.332 と 2.1.333 で同じ結果)。docs の plugin 系
+ページには記載が無い。
 
-Anthropic 自身の plugin と見間違える名前は、plugin.json でも marketplace の entry でも **error** になる。
-CLI の文面にある規則:
+Anthropic 自身の plugin と見間違える名前は、plugin.json でも marketplace の entry でも指摘される。
+文面は 2 種類あり、重さが違う:
 
-- `claude-` / `anthropic-` / `anthropics-` / `cc-plugin-` で始まる
-- `claude` / `anthropic` / `anthropics` / `claude-code` / `claude-mods` そのもの
-- `official` と `claude` / `anthropic` を併記する
+- **error** — `Plugin name "..." is reserved: it passes as one of Anthropic's own.` 文面にある規則:
+  - `claude-` / `anthropic-` / `anthropics-` / `cc-plugin-` で始まる
+  - `claude` / `anthropic` / `anthropics` / `claude-code` / `claude-mods` そのもの
+  - `official` と `claude` / `anthropic` を併記する (隣り合っていなくても弾く。`official-x-claude` は error)
+- **warning** (exit 0) — `Plugin name "..." reads as one of Anthropic's own.` `claude` / `anthropic` /
+  `anthropics` が**ハイフンで区切った語として、どの位置にあっても**出る
 
-文面より広く弾く。実測で error になった例: `ccplugin-kit` (別綴り)、`my-anthropics`、`official-x-claude`
-(隣り合っていなくても弾く)。`claudecode-x` は通った。
+| 名前 | 結果 |
+|---|---|
+| `claude-ish` / `anthropic-ish` / `cc-plugin-kit` / `official-x-claude` | error (`is reserved`) |
+| `ccplugin-kit` | error (別綴りも弾く) |
+| `my-claude-notes` / `notes-for-claude` / `my-claude` / `my-anthropic` / `x-anthropics-y` | warning (`reads as one of Anthropic's own`) |
+| `claudenotes` / `claudes-notes` / `my-claude2` / `claudecode-x` / `clauded` | 何も出ない (語の一部に含むだけ) |
+| `cc-devtool` / `cc-plugin` / `plugin-kit` / `official-tools` | 何も出ない |
 
-`new_plugin.py` は文面にある規則だけを検査する (網羅ではない)。最後は `claude plugin validate` の結果に
-任せる。
+`new_plugin.py` は、上の error の規則と、warning になる語の規則を検査し、どちらの名前も作らない (warning を 0 に
+保つため)。網羅ではない (`ccplugin-kit` のような別綴りは見ない)。最後は `claude plugin validate` の結果に任せる。

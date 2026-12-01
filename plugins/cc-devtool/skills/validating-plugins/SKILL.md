@@ -57,8 +57,10 @@ allowed-tools: Read Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/validate_all.py"
 | `plugins[N].version: Entry declares version ...` | entry の `version` を消す |
 | `No marketplace description provided` | `metadata.description` (か top-level `description`) を書く |
 | `Unknown field '<key>'` | 綴りの誤りか、手元の CLI が知らないキー。docs を確かめ、効かないなら消す |
-| `Plugin name "..." is reserved` | Anthropic 自身の plugin と見間違える名前。改名する |
+| `Plugin name "..." is reserved` | Anthropic 自身の plugin と見間違える名前 (`claude-` 始まりなど)。改名する |
+| `Plugin name "..." reads as one of Anthropic's own` (warning) | `claude` / `anthropic` / `anthropics` が語として入っている (`my-claude-notes` など)。その語を外して改名する |
 | `Marketplace name "..." is reserved` | 予約名。改名する |
+| `Marketplace has no plugins defined` | plugin が 0 個の marketplace。plugin を足す |
 
 ほかの指摘と、出力の構造 (Advice・Provides・directory checks) は checking-plugin-manifest-spec skill の
 `validate-behavior.md` にある。

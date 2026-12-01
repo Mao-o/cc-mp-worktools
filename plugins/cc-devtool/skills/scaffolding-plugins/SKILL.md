@@ -33,9 +33,10 @@ description: |
 
 - marketplace 名には予約名がある。スクリプトは公式 docs の一覧と `claudeai-` 始まりを弾くが、
   公式の偽装と見なせる名前や別綴りまでは見ない。`claude plugin validate` も予約名を網羅しない
-- plugin 名は、Anthropic 自身の plugin と見間違える名前 (`claude-` / `anthropic-` / `anthropics-` /
-  `cc-plugin-` で始まる、`official` と `claude` / `anthropic` を併記する、など) が validate で error になる。
-  スクリプトは CLI の文面にある規則だけを検査する。CLI はそれより広く弾くので、最後は validate の結果に任せる
+- plugin 名は、Anthropic 自身の plugin と見間違える名前が validate で指摘される。`claude-` / `cc-plugin-` などで
+  始まる名前は error、`claude` / `anthropic` / `anthropics` がハイフンで区切った語としてどこかに入る名前
+  (`my-claude-notes` など) は warning。スクリプトはどちらも作らない (warning を 0 に保つため)。検査は実測で確かめた
+  規則だけで、CLI はそれより広く弾く (別綴りなど) ので、最後は validate の結果に任せる
 - 規則の根拠と確認した版は checking-plugin-manifest-spec skill の references (`marketplace-schema.md` の
   「名前の予約」) にある
 
@@ -51,6 +52,9 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/new_marketplace.py" <作るディレク�
 - 説明は `metadata.description` に書く (現行の docs は top-level `description` を主に載せるが、`metadata` 下は
   後方互換で受理され、top-level を受理しない古い CLI でも通る)
 - `--plugin` を渡すと `new_plugin.py` と同じ手順で最初の plugin も作る。plugin を作れなかったら marketplace ごと消して止まる
+- plugin が 0 個の marketplace には、validate が `Marketplace has no plugins defined` の warning を出す。warning を
+  0 にしたいなら `--plugin` で最初の plugin も作る
+- 書き込むのは `<作るディレクトリ>` の中だけ。途中で失敗したら作りかけを消して exit 1 で止まる
 - git の初期化はしない。必要なら利用者に確かめてから `git init` する
 
 ## plugin を追加する
@@ -63,7 +67,9 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/new_plugin.py" <plugin 名> --root <marke
 
 - `--root` の既定は cwd。root に `.claude-plugin/marketplace.json` が要る
 - 置き場所は `<root>/plugins/<名前>`。marketplace.json に `metadata.pluginRoot` があれば、その下に置き、entry の
-  `source` は名前だけにする
+  `source` は名前だけにする。置き場所が `--root` の外になる (`pluginRoot` の `..`・絶対パス、`plugins/` が外を指す
+  symlink) なら何も作らずに止まる
+- 途中で書き込みに失敗したら、作りかけの plugin のディレクトリを消して exit 1 で止まる (marketplace.json は変わらない)
 - `version` は plugin.json にだけ `0.1.0` を書く。entry には書かない (理由は checking-plugin-manifest-spec skill の
   `version-placement.md`)
 - `description` / `keywords` は plugin.json と entry の両方に同じ値を書く (install 前の一覧は entry の値を表示する)

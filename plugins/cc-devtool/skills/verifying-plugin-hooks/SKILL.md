@@ -42,6 +42,10 @@ claude -p "<確かめたい操作をさせる指示>" \
 | `bypassPermissions` | 呼び出し側が auto mode のとき、その classifier が危険な agent の作成として拒否する |
 
 - `< /dev/null` は、stream-json / `--verbose` のときの標準入力待ちと `no stdin data received` の warning を避けるため
+- **auto mode が使えない環境では、`--permission-mode auto` を渡してもエラーにならず Manual (`default`) で始まる** (docs)。
+  headless の Manual では、承認の要るツール呼び出しが拒否されるので、hook が発火する前に編集そのものが起きない。
+  `run.jsonl` の最初の `"subtype": "init"` の行の `permissionMode` が `auto` になっているかを必ず確かめる。
+  使えない条件 (管理者の無効化・対応していないモデルや provider) は [references/known-pitfalls.md](references/known-pitfalls.md)
 - この規律は、Bash から nested の `claude` を起動するすべての経路に当てはまる (plugin がバックグラウンドで起動する経路も含む)
 - macOS には GNU の `timeout` が無い。制限時間は呼び出し側の道具 (Bash ツールの timeout など) で掛ける
 

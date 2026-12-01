@@ -146,6 +146,43 @@ class CliScriptTest(unittest.TestCase):
         self.assertIn("plugin.json を読めない", r.stdout)
         self.assertEqual(self.calls(), [])
 
+    def test_list_plugins_survives_broken_entries(self):
+        self._write(self.root / ".claude-plugin" / "marketplace.json", {
+            "name": ["not", "a", "string"],
+            "plugins": [
+                {"name": None, "source": "./plugins/good"},
+                {"name": ["a"], "source": "./plugins/good", "description": {"x": 1}},
+                {"name": {"k": "v"}},
+                {"name": "no-source"},
+                {"name": "num-source", "source": 3},
+                "not-an-object",
+                {"name": "good", "source": "./plugins/good", "description": "g", "keywords": ["a"]},
+            ],
+        })
+        r = self.run_script("list_plugins.py", "--root", str(self.root))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+        self.assertIn("name が文字列でない", r.stdout)
+        self.assertIn("source が無い", r.stdout)
+        self.assertIn("object でない entry", r.stdout)
+        self.assertIn("good", r.stdout)
+        r = self.run_script("list_plugins.py", "--root", str(self.root), "--json")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(len(json.loads(r.stdout)["plugins"]), 7)
+
+    def test_list_plugins_plugins_not_a_list(self):
+        self._write(self.root / ".claude-plugin" / "marketplace.json", {"name": "mp", "plugins": {"a": 1}})
+        r = self.run_script("list_plugins.py", "--root", str(self.root))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("plugins が配列でない", r.stdout)
+
+    def test_validate_all_broken_marketplace_json(self):
+        (self.root / ".claude-plugin" / "marketplace.json").write_text("{broken", encoding="utf-8")
+        r = self.run_script("validate_all.py", "--root", str(self.root), table={"mp": [_samples.PLUGIN_ERROR, 1]})
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("JSON として読めない", r.stdout)
+        self.assertEqual([Path(c[-1]).name for c in self.calls()], ["mp"])
+
     def test_list_plugins_json(self):
         r = self.run_script("list_plugins.py", "--root", str(self.root), "--json")
         data = json.loads(r.stdout)

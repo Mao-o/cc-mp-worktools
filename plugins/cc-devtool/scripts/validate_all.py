@@ -14,7 +14,8 @@
 - 最終行は `OK: ...` か `FAIL: ...`。`--strict` は warning も失敗に数える
 
 exit 0 = error なし (`--strict` なら warning もなし)、1 = あり、2 = 前提を満たさない
-(`claude` が無い・marketplace.json が無い・読めない)。
+(`claude` が無い・marketplace.json が無い)。marketplace.json が JSON として読めないときは、entry を
+たどれないので marketplace の validate だけを走らせ (CLI の error を見せるため)、その error で exit 1。
 """
 from __future__ import annotations
 

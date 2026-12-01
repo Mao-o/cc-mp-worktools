@@ -7,7 +7,9 @@
 
 - marketplace root は `--root` で受ける (既定は cwd)。root に `.claude-plugin/marketplace.json` が要る
 - plugin の置き場所は `<root>/plugins/<name>`。marketplace.json に `metadata.pluginRoot` があれば
-  その下に置き、entry の `source` は plugin 名だけにする
+  その下に置き、entry の `source` は plugin 名だけにする。置き場所が (`..`・絶対パス・symlink をたどった結果)
+  `--root` の外になるなら何も作らない
+- 書き込みに失敗したら、作りかけの plugin のディレクトリを消して exit 1 (marketplace.json は最後に書くので変わらない)
 - `version` は plugin.json にだけ書く (`0.1.0`)。entry には書かない (両方に書くと plugin.json の値が
   使われ、値が食い違うと validate が warning を出す)
 - `description` と `keywords` は plugin.json と entry の両方に同じ値を書く (install 前の一覧は
@@ -19,6 +21,7 @@ exit 0 = 作成した、exit 1 = 作らなかった (理由を stderr に出す)
 from __future__ import annotations
 
 import argparse
+import shutil
 import sys
 from pathlib import Path
 
@@ -127,7 +130,7 @@ def _plugin_location(root: Path, marketplace: dict, name: str) -> tuple[Path, st
     meta = marketplace.get("metadata")
     plugin_root = meta.get("pluginRoot") if isinstance(meta, dict) else None
     if isinstance(plugin_root, str) and plugin_root.strip():
-        return (root / plugin_root / name).resolve(), name
+        return root / plugin_root / name, name
     return root / "plugins" / name, f"./plugins/{name}"
 
 
@@ -167,7 +170,11 @@ def create_plugin(
         raise ValueError(f"entry {name!r} は marketplace.json に既にある")
 
     target, source = _plugin_location(root, marketplace, name)
-    if target.exists():
+    # pluginRoot の `..`・絶対パス、root の中の symlink をたどった先が root の外なら作らない
+    # (clone した他人の marketplace で走らせても、--root の外へは書かない)
+    if not kit_common.is_within(target, root):
+        raise ValueError(f"plugin の置き場所が --root の外になる: {target} (metadata.pluginRoot か plugins/ の symlink を確かめる)")
+    if target.exists() or target.is_symlink():
         raise ValueError(f"既に在る: {target}")
 
     if author is None:
@@ -187,6 +194,25 @@ def create_plugin(
     if keywords:
         manifest["keywords"] = list(keywords)
 
+    try:
+        _write_plugin_files(target, name, description, plugin_type, manifest, marketplace)
+        if update_marketplace:
+            entry: dict = {"name": name, "source": source, "description": description}
+            if category:
+                entry["category"] = category
+            if keywords:
+                entry["keywords"] = list(keywords)
+            # marketplace.json は最後に書く。ここで失敗しても置き換え前なので元の内容のまま
+            kit_common.write_json(mp_json, {**marketplace, "plugins": [*plugins, entry]})
+    except OSError as exc:
+        # 作りかけを残すと、同じコマンドでの作り直しが「既に在る」で止まる。target は上で
+        # 「無い」ことを確かめてから作ったので、丸ごと消してよい
+        shutil.rmtree(target, ignore_errors=True)
+        raise ValueError(f"書き込みに失敗した (作りかけの {target} は消した): {exc}") from None
+    return target
+
+
+def _write_plugin_files(target: Path, name: str, description: str, plugin_type: str, manifest: dict, marketplace: dict) -> None:
     kit_common.write_json(target / ".claude-plugin" / "plugin.json", manifest)
     mp_name = marketplace.get("name") if isinstance(marketplace.get("name"), str) else "<marketplace>"
     _write_text(target / "README.md", _README.format(name=name, description=description, marketplace=mp_name))
@@ -203,16 +229,6 @@ def create_plugin(
         _write_text(target / "hooks" / "example.py", _HOOK_PY)
     elif plugin_type == "mcp":
         kit_common.write_json(target / ".mcp.json", _mcp_json(name))
-
-    if update_marketplace:
-        entry: dict = {"name": name, "source": source, "description": description}
-        if category:
-            entry["category"] = category
-        if keywords:
-            entry["keywords"] = list(keywords)
-        marketplace["plugins"] = [*plugins, entry]
-        kit_common.write_json(mp_json, marketplace)
-    return target
 
 
 def _next_steps(target: Path, plugin_type: str) -> list[str]:

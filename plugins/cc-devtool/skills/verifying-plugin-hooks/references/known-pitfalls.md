@@ -8,6 +8,26 @@
 | `bypassPermissions` が拒否される | 呼び出し側が auto mode のとき、その classifier が「Create Unsafe Agents」として拒否した |
 | `auto` で最後まで走る | 2026-12-01、CLI 2.1.332 で `--plugin-dir` の PostToolUse(Edit) hook の発火と additionalContext の到達を確認した |
 
+## auto mode が使えないと、黙って Manual で始まる
+
+docs (`https://code.claude.com/docs/en/permission-modes`、2026-12-01 に逐語で確認) の要点:
+
+- プランの制限は無い (All plans)。Team / Enterprise は既定で使えるが、管理者が managed settings の
+  `permissions.disableAutoMode` を `"disable"` にすると使えない (どの settings file に書いても効く)
+- provider とモデルの組み合わせに制限がある。古いモデル (Sonnet 4.5 / Opus 4.5 / Haiku 4.5 など) はどの provider でも
+  使えない。Bedrock / Google Cloud の Agent Platform / Foundry では、使えるモデルがさらに絞られる
+- Anthropic 側で一時的に止めていることもある
+- 使えないとき、`--permission-mode auto` を渡してもエラーにならず、**Manual (`default`) で始まる**
+- `claude -p` の Manual では、承認の要るツール呼び出しは allow rule・hook・`--permission-prompt-tool` で承認しない限り
+  拒否される (止まったままにはならない)
+
+確かめ方: `run.jsonl` の `"type": "system", "subtype": "init"` の行に `permissionMode` が入る
+(2026-12-01、CLI 2.1.332 で `"permissionMode": "auto"` を確認)。`auto` でなければ、その run の結果で hook の発火を
+判断しない。
+
+auto mode が使えない環境で確かめるなら、検証に要るツールだけを `--allowedTools` で許可して Manual のまま走らせる
+方法がある (この手順は確かめていない)。
+
 ## 検証用の repo を `~/.claude` の下に置かない
 
 `~/.claude` の配下を機密として扱う guardrail 系の plugin が入っていると、そこでの Write / Edit / `sed -i` がすべて

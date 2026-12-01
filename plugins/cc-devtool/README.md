@@ -45,8 +45,12 @@ plugin は `rules/` を配れないため、仕様リファレンスは skill �
 
 skill からは `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/<名前>.py"` で呼びます。
 
-名前の検査 (kebab-case と予約名) は公式 docs の一覧と、CLI の error の文面にある規則だけを見ます。網羅では
-ありません。最後は `claude plugin validate` の結果に任せてください。
+名前の検査 (kebab-case と予約名) は、marketplace 名は公式 docs の一覧、plugin 名は validate が error / warning に
+すると実測で確かめた規則だけを見ます。網羅ではありません。最後は `claude plugin validate` の結果に任せてください。
+
+ひな形の生成は `--root` (marketplace を作るときは作るディレクトリ) の外に書きません。`metadata.pluginRoot` の `..`・
+絶対パスや、外を指す symlink で置き場所が外になるときは何も作らずに止まります。途中で書き込みに失敗したときは、
+作りかけを消して exit 1 で止まります。
 
 ### Hook (PostToolUse `Write|Edit`)
 
@@ -71,8 +75,13 @@ skill からは `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/<名前>.py"` で呼び�
 
 ## 外部送信
 
-plugin 自身は何も送りません。hook と `validate_all.py` / `probe_cli_spec.py` はローカルの `claude plugin validate`
-を起動するだけで、`probe_cli_spec.py` が書くのは一時ディレクトリの中だけです (終わったら消します)。
+plugin 自身のコードは何も送りません。ただし hook と `validate_all.py` / `probe_cli_spec.py` が起動する
+`claude plugin validate` は、実行のたびに外へ接続します。CLI 2.1.333 で、HTTPS のプロキシを手元の待ち受けに向けて
+観測したところ、1 回の validate ごとに `api.anthropic.com:443` と `http-intake.logs.us5.datadoghq.com:443` (ログの
+受け口) への接続がありました。暗号化されているので中身は見ていません。接続を拒否しても validate の結果は変わりませんでした。
+
+ひな形の生成 (`new_marketplace.py` / `new_plugin.py`) は外へ接続しません。書くのは指定したディレクトリの中だけで、
+`probe_cli_spec.py` が書くのは一時ディレクトリの中だけです (終わったら消します)。
 
 ## 要件
 

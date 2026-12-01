@@ -35,9 +35,11 @@ allowed-tools: Read Grep Glob Bash(python3 "${CLAUDE_PLUGIN_ROOT}/scripts/list_p
 
 - [ ] `name` が kebab-case (`^[a-z][a-z0-9]*(-[a-z0-9]+)*$`) で、marketplace の中で一意
 - [ ] `name` が plugin.json の `name` と一致する
-- [ ] `name` が予約された plugin 名でない (`claude-` / `anthropic-` / `anthropics-` / `cc-plugin-` で始まる、
-      `official` と `claude` / `anthropic` を併記する、など。validate が error にする)
+- [ ] `name` が Anthropic 自身の plugin と見間違える名前でない (`claude-` / `cc-plugin-` で始まるなどは validate の
+      error、`claude` / `anthropic` / `anthropics` が語としてどこかに入るのは warning。規則は checking-plugin-manifest-spec
+      skill の `marketplace-schema.md` の「名前の予約」)
 - [ ] `source` が `./` で始まる相対パスか、docs にある source object。相対パスは `../` で marketplace root の外へ出ない
+      (`metadata.pluginRoot` も marketplace の中を指す。外を指すと validate が error にする)
 - [ ] 相対パスの `source` が実在し、`.claude-plugin/plugin.json` を持つ
 
 ### 強く推奨

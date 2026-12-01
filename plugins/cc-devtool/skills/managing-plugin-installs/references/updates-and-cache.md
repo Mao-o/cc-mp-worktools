@@ -78,8 +78,7 @@
 - `claude plugin`: `install` / `uninstall` (`remove`) / `enable` / `disable` / `update` / `list` / `details` / `validate` /
   `marketplace` ほか
 - `claude plugin marketplace`: `add` / `list` / `remove` (`rm`) / `update`
-- `claude plugin marketplace remove --scope <scope>` がある (省略で全 scope から消す)。以前の docs では
-  「remove に --scope は無い」とされていた
+- `claude plugin marketplace remove --scope <scope>` がある (省略で全 scope から消す)
 - `claude plugin uninstall`: `-s, --scope` (既定 user) / `--keep-data` / `--prune` (要らなくなった依存も消す) / `--json`
 - `claude plugin update`: `-s, --scope` (既定は自動判定) / `--json`。適用には再起動が要ると案内する
 - `claude plugin list`: インストール済みの一覧。`--available --json` で marketplace にある未インストールの plugin も出す

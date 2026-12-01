@@ -10,6 +10,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import new_marketplace
 import new_plugin
@@ -87,6 +88,30 @@ class NewMarketplaceTest(unittest.TestCase):
         code, _, err = _run(new_marketplace, str(target), "--owner", "o", "--description", "d", "--plugin", "claude-helper")
         self.assertEqual(code, 1)
         self.assertIn("marketplace も消した", err)
+        self.assertFalse(target.exists())
+
+    def test_write_failure_cleans_up_and_exits_1(self):
+        target = self.tmp / "team-tools"
+        with mock.patch.object(new_marketplace.kit_common, "write_json", side_effect=OSError(28, "No space left on device")):
+            code, _, err = _run(new_marketplace, str(target), "--owner", "o", "--description", "d")
+        self.assertEqual(code, 1)
+        self.assertIn("書き込みに失敗した", err)
+        self.assertNotIn("Traceback", err)
+        self.assertFalse(target.exists())
+
+    def test_initial_plugin_write_failure_removes_marketplace(self):
+        target = self.tmp / "team-tools"
+        real_write = new_plugin.kit_common.write_json
+
+        def failing(path, data):
+            if path.name == "plugin.json":
+                raise PermissionError(13, "Permission denied", str(path))
+            return real_write(path, data)
+
+        with mock.patch.object(new_plugin.kit_common, "write_json", side_effect=failing):
+            code, _, err = _run(new_marketplace, str(target), "--owner", "o", "--description", "d", "--plugin", "first")
+        self.assertEqual(code, 1)
+        self.assertNotIn("Traceback", err)
         self.assertFalse(target.exists())
 
     def test_requires_owner_and_description(self):
@@ -176,6 +201,63 @@ class NewPluginTest(unittest.TestCase):
         self.assertTrue((self.root / "packages" / "p" / ".claude-plugin" / "plugin.json").is_file())
         self.assertEqual(_load(self.mp_json)["plugins"][0]["source"], "p")
 
+    def _assert_refused_without_writes(self, argv, needle, outside: Path):
+        before = self.mp_json.read_text(encoding="utf-8")
+        code, _, err = self.create(*argv)
+        self.assertEqual(code, 1, err)
+        self.assertIn(needle, err)
+        self.assertEqual(self.mp_json.read_text(encoding="utf-8"), before)
+        self.assertFalse(any(outside.rglob("*")), list(outside.rglob("*")))
+
+    def test_plugin_root_outside_root_is_refused(self):
+        outside = Path(self._tmp.name) / "outside"
+        outside.mkdir()
+        for plugin_root in ("../outside", str(outside), "./packages/../../outside"):
+            with self.subTest(plugin_root=plugin_root):
+                data = _load(self.mp_json)
+                data["metadata"]["pluginRoot"] = plugin_root
+                self.mp_json.write_text(json.dumps(data), encoding="utf-8")
+                self._assert_refused_without_writes(("demo", "--description", "d"), "--root の外", outside)
+
+    def test_symlinked_plugins_dir_outside_root_is_refused(self):
+        outside = Path(self._tmp.name) / "outside"
+        outside.mkdir()
+        (self.root / "plugins").rmdir()
+        (self.root / "plugins").symlink_to(outside, target_is_directory=True)
+        self._assert_refused_without_writes(("demo", "--description", "d"), "--root の外", outside)
+        data = _load(self.mp_json)
+        data["metadata"]["pluginRoot"] = "./plugins"
+        self.mp_json.write_text(json.dumps(data), encoding="utf-8")
+        self._assert_refused_without_writes(("demo", "--description", "d"), "--root の外", outside)
+
+    def test_symlink_inside_root_is_allowed(self):
+        real = self.root / "real-plugins"
+        real.mkdir()
+        (self.root / "plugins").rmdir()
+        (self.root / "plugins").symlink_to(real, target_is_directory=True)
+        code, _, err = self.create("demo", "--description", "d")
+        self.assertEqual(code, 0, err)
+        self.assertTrue((real / "demo" / ".claude-plugin" / "plugin.json").is_file())
+
+    def test_write_failure_cleans_up_and_exits_1(self):
+        before = self.mp_json.read_text(encoding="utf-8")
+        real_write = new_plugin.kit_common.write_json
+
+        def failing(path, data):
+            if path.name == "marketplace.json":
+                raise PermissionError(13, "Permission denied", str(path))
+            return real_write(path, data)
+
+        with mock.patch.object(new_plugin.kit_common, "write_json", side_effect=failing):
+            code, _, err = self.create("demo", "--description", "d")
+        self.assertEqual(code, 1)
+        self.assertIn("書き込みに失敗した", err)
+        self.assertNotIn("Traceback", err)
+        self.assertFalse((self.root / "plugins" / "demo").exists())
+        self.assertEqual(self.mp_json.read_text(encoding="utf-8"), before)
+        # 片付けたので、同じコマンドで作り直せる
+        self.assertEqual(self.create("demo", "--description", "d")[0], 0)
+
     def test_skip_marketplace_update(self):
         before = self.mp_json.read_text(encoding="utf-8")
         code, out, err = self.create("p", "--description", "d", "--skip-marketplace-update")
@@ -186,7 +268,8 @@ class NewPluginTest(unittest.TestCase):
         before = self.mp_json.read_text(encoding="utf-8")
         cases = [
             (("cc-plugin-kit", "--description", "d"), "予約"),
-            (("claude-x", "--description", "d"), "予約"),
+            (("claude-x", "--description", "d"), "Anthropic 自身の plugin と見間違える"),
+            (("my-claude-notes", "--description", "d"), "Anthropic 自身の plugin と見間違える"),
             (("Bad", "--description", "d"), "kebab-case"),
             (("p", "--description", "  "), "空"),
         ]

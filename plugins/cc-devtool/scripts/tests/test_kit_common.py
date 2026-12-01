@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import json
+import os
+import stat
 import tempfile
 import unittest
 from pathlib import Path
@@ -18,8 +20,11 @@ class NameCheckTest(unittest.TestCase):
             self.assertIsNotNone(kit_common.check_kebab("x", bad), bad)
 
     def test_marketplace_reserved(self):
-        for name in ("claude-plugins-official", "inline", "healthcare", "claudeai-foo"):
+        for name in ("claude-plugins-official", "inline", "healthcare", "claudeai-foo", "constructor"):
             self.assertIsNotNone(kit_common.check_marketplace_name(name), name)
+        # JavaScript の組み込みの名前は docs の綴りのまま持つ (kebab-case でないものは kebab の検査でも落ちる)
+        for name in ("hasOwnProperty", "toString", "valueOf"):
+            self.assertIn(name, kit_common.RESERVED_MARKETPLACE_NAMES)
         for name in ("team-tools", "my-marketplace", "claude-ish-tools"):
             self.assertIsNone(kit_common.check_marketplace_name(name), name)
 
@@ -39,8 +44,17 @@ class NameCheckTest(unittest.TestCase):
             "x-official-anthropic",
             "official-x-claude",
         ):
-            self.assertIsNotNone(kit_common.check_plugin_name(name), name)
-        for name in ("cc-devtool", "plugin-kit", "cc-plugin", "official-tools", "my-claude-notes"):
+            reason = kit_common.check_plugin_name(name)
+            self.assertIsNotNone(reason, name)
+            self.assertIn("error にする", reason)
+        # `claude` / `anthropic` / `anthropics` が語として入る名前は、位置によらず warning
+        # (2.1.332 / 2.1.333 実測: `reads as one of Anthropic's own`)。warning を 0 に保つため作らない
+        for name in ("my-claude-notes", "notes-for-claude", "my-claude", "my-anthropic", "x-anthropics-y"):
+            reason = kit_common.check_plugin_name(name)
+            self.assertIsNotNone(reason, name)
+            self.assertIn("warning を出す", reason)
+        # 同じ実測で通った名前 (語の一部に含むだけのもの)
+        for name in ("cc-devtool", "plugin-kit", "cc-plugin", "official-tools", "claudenotes", "claudes-notes", "my-claude2"):
             self.assertIsNone(kit_common.check_plugin_name(name), name)
 
 
@@ -55,6 +69,47 @@ class WriteJsonTest(unittest.TestCase):
             self.assertIn('\n  "n": [\n    1\n  ]', text)
             self.assertEqual(json.loads(text), {"説明": "日本語", "n": [1]})
             self.assertEqual([p.name for p in path.parent.iterdir()], ["b.json"])
+
+    @unittest.skipIf(os.name == "nt", "POSIX の mode と umask を見る")
+    def test_new_file_follows_umask(self):
+        old = os.umask(0o022)
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                path = Path(tmp) / "new.json"
+                kit_common.write_json(path, {})
+                self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o644)
+                os.umask(0o027)
+                path2 = Path(tmp) / "new2.json"
+                kit_common.write_json(path2, {})
+                self.assertEqual(stat.S_IMODE(path2.stat().st_mode), 0o640)
+        finally:
+            os.umask(old)
+
+    @unittest.skipIf(os.name == "nt", "POSIX の mode を見る")
+    def test_existing_file_keeps_mode(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "m.json"
+            path.write_text("{}", encoding="utf-8")
+            for mode in (0o644, 0o664, 0o600):
+                with self.subTest(mode=oct(mode)):
+                    path.chmod(mode)
+                    kit_common.write_json(path, {"m": mode})
+                    self.assertEqual(stat.S_IMODE(path.stat().st_mode), mode)
+
+    @unittest.skipIf(os.name == "nt", "symlink を作る")
+    def test_symlink_updates_link_target(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            real = Path(tmp) / "real" / "marketplace.json"
+            real.parent.mkdir()
+            real.write_text("{}", encoding="utf-8")
+            real.chmod(0o644)
+            link = Path(tmp) / "link.json"
+            link.symlink_to(real)
+            kit_common.write_json(link, {"x": 1})
+            self.assertTrue(link.is_symlink())
+            self.assertEqual(json.loads(real.read_text(encoding="utf-8")), {"x": 1})
+            self.assertEqual(stat.S_IMODE(real.stat().st_mode), 0o644)
+            self.assertEqual(sorted(p.name for p in real.parent.iterdir()), ["marketplace.json"])
 
 
 class StripDirectoryChecksTest(unittest.TestCase):

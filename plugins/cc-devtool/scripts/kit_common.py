@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat
 import tempfile
 from pathlib import Path
 
@@ -18,7 +19,8 @@ KEBAB_RE = re.compile(r"^[a-z][a-z0-9]*(-[a-z0-9]+)*$")
 
 # 公式 docs (plugins/marketplace-reference) が予約名として列挙している marketplace 名。
 # 2026-12-01 に確認した一覧。予約名は増える傾向があり、`claude plugin validate` も網羅しない
-# (2.1.332 実測: `inline` は error、`first-party-plugins` / `healthcare` / `claudeai-foo` は何も出ない)。
+# (2.1.332 実測: `inline` は error、`first-party-plugins` / `healthcare` / `claudeai-foo` は何も出ない。
+# 2.1.333 実測: `constructor` も何も出ない。docs では `marketplace add` が拒否する)。
 # ここで弾けるのは列挙済みの名前と `claudeai-` 始まりだけで、公式の偽装と見なされる名前・
 # 予約名の別綴りは検査できない。新しく作るときは docs の現行の一覧も確かめる。
 RESERVED_MARKETPLACE_NAMES = frozenset(
@@ -47,6 +49,14 @@ RESERVED_MARKETPLACE_NAMES = frozenset(
         "skills-dir",
         "synced",
         "claude-plugin-test",
+        # JavaScript のどの object にもあるメンバー名 (docs の綴りのまま)
+        "constructor",
+        "hasOwnProperty",
+        "isPrototypeOf",
+        "propertyIsEnumerable",
+        "toLocaleString",
+        "toString",
+        "valueOf",
     }
 )
 RESERVED_PREFIXES = ("claudeai-",)
@@ -72,28 +82,51 @@ def check_marketplace_name(name: str) -> str | None:
     return None
 
 
-# plugin 名の予約 (Anthropic 自身の plugin と見間違える名前)。CLI 2.1.332 の validate が出す error の
-# 文面 (2026-12-01 実測) から写した規則。CLI は `ccplugin-kit` のような別綴りも弾くので、ここでの検査は
-# 網羅ではない。最後は `claude plugin validate` の結果に任せる。
+# plugin 名の予約 (Anthropic 自身の plugin と見間違える名前)。CLI の validate の結果から写した規則
+# (2026-12-01、2.1.332 / 2.1.333 で同じ結果)。
+# - error (`is reserved: it passes as one of Anthropic's own`): `claude-` / `anthropic-` / `anthropics-` /
+#   `cc-plugin-` で始まる、`claude` / `anthropic` / `anthropics` / `claude-code` / `claude-mods` そのもの、
+#   `official` と `claude` / `anthropic` の併記 (隣り合っていなくても)
+# - warning (`reads as one of Anthropic's own`): `claude` / `anthropic` / `anthropics` がハイフンで区切った語として
+#   どこかに入る (`my-claude-notes` / `notes-for-claude` / `x-anthropics-y`)。語の一部に含むだけ
+#   (`claudenotes` / `claudes-notes` / `my-claude2`) は何も出ない
+# ひな形の生成は warning の名前も作らない (warning を 0 に保つため)。CLI は `ccplugin-kit` のような別綴りも
+# error にするので、ここでの検査は網羅ではない。最後は `claude plugin validate` の結果に任せる。
 RESERVED_PLUGIN_PREFIXES = ("claude-", "anthropic-", "anthropics-", "cc-plugin-")
 RESERVED_PLUGIN_NAMES = frozenset({"claude", "anthropic", "anthropics", "claude-code", "claude-mods"})
+RESERVED_PLUGIN_WORDS = frozenset({"claude", "anthropic", "anthropics"})
 
 
 def check_plugin_name(name: str) -> str | None:
-    """plugin 名として使えなければ理由を返す (CLI の文面にある規則だけを見る。網羅ではない)。"""
+    """plugin 名として使えなければ理由を返す (実測で確かめた規則だけを見る。網羅ではない)。"""
     reason = check_kebab("plugin 名", name)
     if reason:
         return reason
+    error_note = "Anthropic 自身の plugin と見間違える。validate が error にする"
     if name in RESERVED_PLUGIN_NAMES:
-        return f"{name!r} は予約された plugin 名 (Anthropic 自身の plugin と見間違える)"
+        return f"{name!r} は予約された plugin 名 ({error_note})"
     for prefix in RESERVED_PLUGIN_PREFIXES:
         if name.startswith(prefix):
-            return f"{name!r} は予約された接頭辞 {prefix!r} で始まる (Anthropic 自身の plugin と見間違える)"
-    # CLI は隣り合っていなくても弾く (2.1.332 実測: `official-x-claude` は error)
-    words = set(name.split("-"))
-    if "official" in words and words & {"claude", "anthropic"}:
-        return f"{name!r} は 'official' と 'claude' / 'anthropic' を併記している (Anthropic 自身の plugin と見間違える)"
+            return f"{name!r} は予約された接頭辞 {prefix!r} で始まる ({error_note})"
+    words = name.split("-")
+    if "official" in words and {"claude", "anthropic"} & set(words):
+        return f"{name!r} は 'official' と 'claude' / 'anthropic' を併記している ({error_note})"
+    hit = [w for w in words if w in RESERVED_PLUGIN_WORDS]
+    if hit:
+        return (
+            f"{name!r} は語 {hit[0]!r} を含む (Anthropic 自身の plugin と見間違える。validate が warning を出すので、"
+            "warning を 0 に保つためにひな形は作らない)"
+        )
     return None
+
+
+def is_within(path: Path, root: Path) -> bool:
+    """symlink と `..` を解決したうえで、path が root の内側 (root 自身を含む) にあるか。"""
+    try:
+        path.resolve().relative_to(root.resolve())
+    except ValueError:
+        return False
+    return True
 
 
 def load_json(path: Path) -> object:
@@ -104,13 +137,30 @@ def dump_json(data: object) -> str:
     return json.dumps(data, ensure_ascii=False, indent=2) + "\n"
 
 
+def _current_umask() -> int:
+    mask = os.umask(0)
+    os.umask(mask)
+    return mask
+
+
 def write_json(path: Path, data: object) -> None:
-    """同じディレクトリに一時ファイルを書いてから置き換える (途中で落ちても壊れた JSON を残さない)。"""
+    """同じディレクトリに一時ファイルを書いてから置き換える (途中で落ちても壊れた JSON を残さない)。
+
+    - 既存のファイルは mode を保つ。新しいファイルは umask に従う (`open()` で作るのと同じ)
+    - path が symlink なら、リンク先を同じ方法で置き換える (symlink は残る)
+    """
+    if path.is_symlink():
+        path = path.resolve()
     path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        mode = stat.S_IMODE(path.stat().st_mode)
+    except FileNotFoundError:
+        mode = 0o666 & ~_current_umask()
     fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
             f.write(dump_json(data))
+        os.chmod(tmp, mode)
         os.replace(tmp, path)
     except BaseException:
         if os.path.exists(tmp):
