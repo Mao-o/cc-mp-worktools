@@ -48,6 +48,8 @@ def tearDownModule():
 
 
 AWS = "aws s3 rm s3://b/k"
+# 値を読めなかった代入の印 (v0.36.12。直す前の版で属性が無くても、記録の比較の FAIL として数える)
+UNREAD = getattr(command_parser, "SUDO_UNREAD_VALUE", "\0")
 GCLOUD = "gcloud run deploy x"
 FIREBASE = "firebase deploy"
 LAUNCH = "<launch>"
@@ -280,10 +282,25 @@ class SudoEnvRecordTests(unittest.TestCase):
             (f"sudo cat <<EOF && {AWS}\nx\nEOF", {"cat": {((), ())}}),
             (f"sudo npx -c '{AWS} && aws s3 ls' <<EOF && gcloud run deploy x\nx\nEOF",
              {AWS: {((), ())}, "aws s3 ls": {((), ())}}),
-            # 置換の中のパス付きの CLI は、この行を読むシェルが走らせる
-            (f"sudo X=$(/usr/bin/firebase deploy) {AWS}", {AWS: {((), ())}}),
+            # 置換の中のパス付きの CLI は、この行を読むシェルが走らせる。値を読めない X は印 (v0.36.12)
+            (f"sudo X=$(/usr/bin/firebase deploy) {AWS}", {AWS: {((), (("X", UNREAD),))}}),
             (f"sudo watch 'X=$(/usr/bin/firebase deploy) {AWS}'",
-             {AWS: {((), ())}, f"firebase deploy) {AWS}": {((), ())}}),
+             {AWS: {((), (("X", UNREAD),))}, f"firebase deploy) {AWS}": {((), ())}}),
+            # sudo の後ろの、値を読めない代入は印 (v0.36.12。名前も読めない env の引数は UNKNOWN_ENV の印)。sudo の前の
+            # 代入は sudo が消すので印も残らない。後ろの静的な代入が勝つ
+            (f"sudo AWS_PROFILE=$(cat .p) {AWS}", {AWS: {((), (("AWS_PROFILE", UNREAD),))}}),
+            (f"sudo AWS_PROFILE=$P {AWS}", {AWS: {((), (("AWS_PROFILE", UNREAD),))}}),
+            # (0.36.9 の読み (env の引数を飛ばさない) の候補 `$(cat .env) aws ...` も並ぶ)
+            (f"sudo env $(cat .env) {AWS}", {AWS: {((), (("*", UNREAD),))}, f"$(cat .env) {AWS}": {((), ())}}),
+            (f"sudo watch 'AWS_PROFILE=$P {AWS}'", {AWS: {((), (("AWS_PROFILE", UNREAD),))}}),
+            (f"AWS_PROFILE=$P sudo {AWS}", {AWS: {((), ())}}),
+            (f"env $(cat .env) sudo {AWS}", {AWS: {((), ())}}),
+            (f"sudo AWS_PROFILE=$P sudo {AWS}", {AWS: {((), ())}}),
+            (f"AWS_PROFILE=$P sudo --preserve-env=OTHER {AWS}", {AWS: {(("OTHER",), ())}}),
+            (f"AWS_PROFILE=$P sudo --preserve-env=AWS_PROFILE {AWS}",
+             {AWS: {(("AWS_PROFILE",), (("AWS_PROFILE", UNREAD),))}}),
+            (f"sudo AWS_PROFILE=$P env AWS_PROFILE=dev {AWS}", {AWS: {((), (("AWS_PROFILE", "dev"),))}}),
+            (f"sudo AWS_PROFILE=dev env AWS_PROFILE=$P {AWS}", {AWS: {((), (("AWS_PROFILE", UNREAD),))}}),
             # env を保つ sudo だけを通る候補と、sudo の無い候補は記録しない
             (f"sudo -E {AWS}", {}),
             (f"sudo -E sudo -E {AWS}", {}),
@@ -514,6 +531,16 @@ class DispatcherWorldTests(unittest.TestCase):
         self.assertIn({}, got)
         self.assertIn({"AWS_PROFILE": "prod", "X": "1"}, got)
         self.assertEqual(dispatcher._sudo_worlds(env, cands, None), [])
+
+    def test_unread_marks_are_not_world_values(self):
+        """値を読めなかった代入の印 (v0.36.12) は世界の値にしない (`is_pinned` に印の値を渡さない)。"""
+        env = {"AWS_PROFILE": "prod"}
+        records = {"a": frozenset({(frozenset({"AWS_PROFILE"}), (("AWS_PROFILE", UNREAD), ("X", UNREAD)))})}
+        try:
+            got = dispatcher._sudo_worlds(env, [("a", "a")], records)
+        except Exception as e:  # noqa: BLE001
+            self.fail(f"例外: {e!r}")
+        self.assertEqual(got, [{"AWS_PROFILE": "prod"}])
 
 
 if __name__ == "__main__":

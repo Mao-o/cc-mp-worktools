@@ -1207,8 +1207,14 @@ AWS_PROFILE=prod aws s3 ls
   sudo が消した後の環境変数 (sudo が残す `--preserve-env=LIST` の名前の値と、sudo の引数の `NAME=値`) でも照合し、
   両方が一致したときだけ通す (v0.36.12。0.36.11 までは sudo が消す起動時の環境変数 (`AWS_PROFILE` など) を検証から
   消さず、`sudo aws s3 rm ...` を hook の `AWS_PROFILE` で照合していた)。`HOME` は消さない
-  ([守らない範囲](#守る範囲と守らない範囲))。sudo が消した後の環境変数の照合が通らないときの deny の文面には、
-  `sudo -E` / `sudo --preserve-env=<名前>` / sudo の引数で値を渡す形を案内する 1 文が付く (自動切替はしない)。
+  ([守らない範囲](#守る範囲と守らない範囲))。CLI が見る値を hook から決められない形は、照合を足さない側に倒す:
+  sudo の引数の値を読めない代入 (`sudo AWS_PROFILE=$(cat .p) aws ...` / `sudo AWS_PROFILE=$P aws ...`) と、名前=値と
+  読めない `env` の引数 (`sudo env $(cat .env) aws ...`) は、sudo の無い形と同じく hook の環境変数の値のまま照合し、
+  `--preserve-env=` の名前に展開がある形 (`sudo --preserve-env=$KEYS aws ...`) は残す名前を決められないので照合を
+  足さない。sudo の前の値を読めない代入 (`AWS_PROFILE=$P sudo aws ...`) は sudo が消すので、値の無い環境変数で照合する。
+  sudo が消した後の環境変数の照合が通らないときの deny の文面には、`sudo -E` / `sudo --preserve-env=<名前>` / sudo の
+  引数で値を渡す形と、案内の `NAME=値` の前置きを sudo の後ろに置くことを書いた 1 文が付く (aws の「元のコマンドの
+  行頭に付けて」の注記は付けない。行頭は sudo の前で、sudo が消す。自動切替はしない)。
   `sudo -E` / `--preserve-env` を付けた場合は env が保持されるので検証にも反映される
 - 期待値が未登録の service のディレクトリ単位の固定も、env を消す `sudo` の後ろでは sudo が残す環境変数でも
   確かめる (v0.36.11。[期待値の代わりにディレクトリ単位の固定を使う](#期待値の代わりにディレクトリ単位の固定を使う--v0190) の節)
@@ -1723,7 +1729,10 @@ hook は `hooks/hooks.json` の `timeout` (20 秒) を超えると Claude Code �
   代入した値ではなく起動時の値で照合する (起動時の値が期待どおりなら通る)。期待値が未登録でディレクトリ単位の
   固定で通す service では、この形を固定とみなさない。option の無い `env` の引数に名前=値と読めない語を置いた形
   (`env $(cat .env | xargs) aws ...` / `env $V aws ...`) も同じで、展開した値ではなく起動時の値と読めた代入
-  (`env $(cat .env) AWS_PROFILE=prod aws ...` の `prod`) で照合する (v0.36.10)
+  (`env $(cat .env) AWS_PROFILE=prod aws ...` の `prod`) で照合する (v0.36.10)。env を消す `sudo` の後ろに置いた形
+  (`sudo AWS_PROFILE=$(cmd) aws ...` / `sudo env $(cat .env) aws ...`) も、sudo が消した後の環境変数の照合でその名前を
+  起動時の値のまま照合する (v0.36.12)。`sudo` の前に置いた形 (`AWS_PROFILE=$(cmd) sudo aws ...`) は sudo が消すので、
+  値の無い環境変数で照合する
 - option の無い `env` の引数に名前=値と読めない語を置いた形のうち、次のもの。gh (`env $(cat .env) gh pr create`。
   展開した値が token / host の env を決めうるので、値を読めない `GH_TOKEN=$(cmd) gh ...` と同じく照合も自動切替も
   しない)、シェル経由の wrapper の中身の段に CLI でないコマンドが並ぶ形 (`env $(cat .env) watch 'aws ... && echo done'`)、

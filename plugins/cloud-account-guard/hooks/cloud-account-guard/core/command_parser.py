@@ -2649,7 +2649,8 @@ def _normalize_segment_chdir(
     9 つ目と 10 個目は、env を消す sudo (`_sudo_kept_env` が None でない) の後ろで CLI が見る env の記録
     (残す起動時の env の名前 (None は消す sudo が無い), CLI に届く代入の値) (v0.36.11。`sudo_env_candidates`)。
     代入の値は、剥がした代入の値 (自己参照で起動時の値のままの代入 (`_keeps_launch_value`) は起動時の値) のうち、
-    後ろの sudo が消さないもの。10 個目は、最後にシェル経由 wrapper の中身を取り出した時点の記録 (取り出していなければ
+    後ろの sudo が消さないもの。値を読めなかった代入 (6 つ目に入るもの) の値は印 (`SUDO_UNREAD_VALUE`。v0.36.12)。
+    10 個目は、最後にシェル経由 wrapper の中身を取り出した時点の記録 (取り出していなければ
     消す sudo の無い記録) で、中身を分割し直した 2 つ目以降の段に当てる (`watch 'sudo true && aws ...'` の aws は
     sudo の外で走る)。9 個目はそれより後の sudo と代入も含み、先頭の段に当てる。
 
@@ -2759,7 +2760,12 @@ def _normalize_segment_chdir(
         collected.update(env)  # 内側 (後段) が外側を上書きする
         unread.difference_update(env)
         unread.update(round_unread)
-        sudo_env = (sudo_env[0], {**sudo_env[1], **launch_kept, **env})
+        # 値を読めなかった代入は、値の代わりに印を記録する (v0.36.12。`SUDO_UNREAD_VALUE`。後ろの sudo が消せば印も消える)。
+        # 同じ段の前の静的な値が収集 env に残る代入 (`AWS_PROFILE=dev AWS_PROFILE=$(z)`) は、照合の env と同じく静的な値
+        sudo_env = (
+            sudo_env[0],
+            {**sudo_env[1], **dict.fromkeys(round_unread, SUDO_UNREAD_VALUE), **launch_kept, **env},
+        )
         pathed = cmd
         # 代入だけの行 (コマンドの呼び出しではない) は basename に揃えない (`_ASSIGNMENT_ONLY_RETURNED`。v0.36.8)
         if not _ASSIGNMENT_ONLY_RETURNED:
@@ -3293,6 +3299,11 @@ def unread_env_candidates(command: str) -> dict[str, frozenset[str]]:
 
 # `sudo_env_candidates` が分解の間だけ立てる記録先 (候補の文字列 → 記録の集合)。None なら記録しない。
 _SUDO_ENV_SEEN: dict[str, set[tuple]] | None = None
+# `sudo_env_candidates` の記録の値のうち、値を静的に読めなかった代入 (`sudo AWS_PROFILE=$(cat .p) aws ...` /
+# `sudo env $(cat .env) aws ...` の `UNKNOWN_ENV`) に入れる印 (v0.36.12。`core/dispatcher.py` の `_sudo_verify_envs`)。
+# NUL 1 文字の値はシェルの引数に入らない (`$'\0'` などの ANSI-C の値は、読めなかった代入の側) ので、読めた値と重ならない。
+# None にしない (記録を並べ替えるときに文字列と比べる)
+SUDO_UNREAD_VALUE = "\0"
 
 
 def sudo_env_candidates(
@@ -3309,7 +3320,10 @@ def sudo_env_candidates(
     確かめる)。0.36.10 までは hook の env だけで確かめ、`sudo aws s3 rm ...` を `AWS_PROFILE` の固定で通していた。
 
     sudo の引数の、自己参照で値が起動時の値のままの代入 (`sudo AWS_PROFILE=$AWS_PROFILE aws ...`。Bash のシェルが
-    展開する) は起動時の値を記録する (`_self_reference_env`。`unread_env_candidates` と同じ)。同じ文字列の候補が
+    展開する) は起動時の値を記録する (`_self_reference_env`。`unread_env_candidates` と同じ)。値を静的に読めなかった
+    代入 (`sudo AWS_PROFILE=$(cat .p) aws ...` / `sudo AWS_PROFILE=$P aws ...` / 名前も読めない `sudo env $(cat .env) aws ...`
+    の `UNKNOWN_ENV`) は、値の代わりに `SUDO_UNREAD_VALUE` を記録する (v0.36.12。`unread_env_candidates` のキーと同じく、
+    後ろの sudo が消せば記録から消える)。同じ文字列の候補が
     別の経路で現れるときは記録の和を返す (呼び出し側は全部の env で確かめる)。読みは `extract_candidate_readings`
     と同じ。コマンドに `sudo` の綴りが無ければ分解せずに空を返す (候補の頭が sudo になる語は `sudo` の綴りを含む)。
     """

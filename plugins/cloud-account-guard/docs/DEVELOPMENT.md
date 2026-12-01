@@ -389,15 +389,17 @@ QUERY が緩めるのは「アカウントが期待値と違う」「期待値�
   (sudo が残す起動時の env の名前, CLI に届く代入の値) の記録の集合を返す。残す名前は `_sudo_kept_env`
   (`_parse_wrapper_flags` で flag 領域を読む。`-E` / 値の無い `--preserve-env` なら記録しない、`--preserve-env=LIST`
   は LIST の名前)。代入の値は剥がした代入と、自己参照で起動時の値のままの代入 (`_parse_leading_env` の
-  `launch_kept`)。sudo を剥がすたびに `_compose_sudo_env` で重ねる (残す名前は共通部分、前の代入は LIST の外が
-  消える)。分割し直した段は、先頭の段が正規化の最後の記録、2 つ目以降の段がシェル経由 wrapper の中身を取り出した
+  `launch_kept`)。値を読めなかった代入 (`unread` に入るキー) は値の代わりに `SUDO_UNREAD_VALUE` の印を記録する
+  (v0.36.12。`_sudo_verify_envs` はその名前を hook の env の値のまま照合し、`_sudo_worlds` は世界の値にしない)。
+  sudo を剥がすたびに `_compose_sudo_env` で重ねる (残す名前は共通部分、前の代入は LIST の外が
+  消える。印も同じく消える)。分割し直した段は、先頭の段が正規化の最後の記録、2 つ目以降の段がシェル経由 wrapper の中身を取り出した
   時点の記録、heredoc の行の引用符の外の区切りの後ろの段は記録なし。置換の中のパス付きコマンドを basename に
   揃えた候補 (0.29.9 / 0.36.7 / 0.36.9 の読み) は、この行を読むシェルの記録に戻す。消費者は
   `dispatcher._pinned` (hook の env の `is_pinned` に記録ごとの env の `is_pinned` を AND で足す。固定とみなす候補は
   増えない) と、`dispatcher._sudo_verify_envs` (v0.36.12。期待値を登録した service の照合で、hook の env の照合が
   通ったときに、記録ごとに identity の変数 (`HOME` を除く) を置き換えた env でも照合する。identity が同じ env は
   1 つにまとめ、hook の env と同じなら足さない。この env がある target は成功 cache を読まず書かず、自動切替は hook の
-  env の不一致の経路だけ) の 2 つ。候補・読み・ほかの印は変えない。`sudo` の綴りの無いコマンドは分解しない
+  env の不一致の経路だけ。`UNKNOWN_ENV` の印の記録と、残す名前に `$` / backtick がある記録は env を作らない) の 2 つ。候補・読み・ほかの印は変えない。`sudo` の綴りの無いコマンドは分解しない
 - **分割し直した段への前置きの代入の継ぎ方** (v0.30.3): 正規化した結果をもう一度分割する段
   (`_segment_candidates`) は、外側の前置きの代入 (env と印) を由来ごとに継ぐ。heredoc の本文を落とした行
   (`AWS_PROFILE=prod cat <<EOF | aws ...`) は先頭の段だけ (前置きの代入はそのコマンドにだけ効く)。

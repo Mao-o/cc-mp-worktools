@@ -156,7 +156,10 @@ option 表を取り違えた場合の劣化方向は**片側だけ**である点
 `IDENTITY_ENV_PREFIXES`。`HOME` を除く) を、sudo が残す名前の hook の env の値と CLI に届く代入の値に置き換えた env
 でも照合する。照合を足すだけ (AND) なので、旧 deny は残る。identity でない変数 (`PATH` など) と `HOME` は置き換えない
 (macOS の既定の sudoers は `HOME` を残す。Linux の root の `HOME` の設定は hook から読めない)。sudo の後ろの env が
-ある target は成功 cache を読まず書かず、この env の不一致では自動切替しない。
+ある target は成功 cache を読まず書かず、この env の不一致では自動切替しない。CLI が見る値を決められない記録は照合を
+足さない側に倒す: sudo の引数の値を読めない代入 (記録の値が `SUDO_UNREAD_VALUE` の印) は、その名前を hook の env の値の
+まま照合し、名前も読めない env の引数 (`UNKNOWN_ENV` の印) と、残す名前に展開がある `--preserve-env=LIST` の記録は
+env を作らない。
 
 ### 3. env のリセット系 — wrapper として剥がさない (opaque)
 

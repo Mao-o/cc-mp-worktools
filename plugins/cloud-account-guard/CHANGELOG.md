@@ -20,8 +20,20 @@
   - 照合が 1 回のままの形: `sudo -E aws ...` / `sudo --preserve-env aws ...` / `sudo --preserve-env=AWS_PROFILE aws ...` /
     `sudo AWS_PROFILE=<値> aws ...` / `sudo AWS_PROFILE=$AWS_PROFILE aws ...` (sudo の後ろの env の identity が hook の側と
     同じ)。hook の環境変数に identity の変数が無いときも同じ
-  - 足した照合の不一致の deny の文面に、`sudo -E` / `sudo --preserve-env=<名前>` / sudo の引数で値を渡す形を案内する
-    1 文を足す (値は出さない)。この不一致では自動切替しない (切替は hook の環境変数の照合の不一致の経路だけ。gh の自動
+  - CLI が見る値を hook から決められない形は、照合を足さない側に倒す (README の守らない範囲の「値を読めない代入」と
+    同じく、決められない値で止めない)。sudo の引数の値を読めない代入 (`sudo AWS_PROFILE=$(cat .p) aws ...` /
+    `sudo AWS_PROFILE=$P aws ...` / `"$P"` / backtick / `sudo watch 'AWS_PROFILE=$(cat .p) aws ...'` /
+    `sudo KUBECONFIG=$K kubectl ...`) は、その名前を sudo の無い形と同じく hook の環境変数の値のまま照合する。名前=値と
+    読めない `env` の引数 (`sudo env $(cat .env) aws ...`) と、`--preserve-env=` の名前に展開がある形
+    (`sudo --preserve-env=$KEYS aws ...`。残す名前を決められない) は照合を足さない。sudo の前の値を読めない代入
+    (`AWS_PROFILE=$P sudo aws ...`) は sudo が消すので、値の無い環境変数で照合する (CLI の値は決まる)。parser の記録
+    (`sudo_env_candidates`) は、値を読めなかった代入の値の代わりに印を持つ (後ろの sudo が消せば印も消える。ディレクトリ
+    単位の固定の判定は、その名前を前から上書きに数えているので変わらない)
+  - 足した照合の不一致の deny の文面に、`sudo -E` / `sudo --preserve-env=<名前>` / sudo の引数で値を渡す形と、案内の
+    `NAME=値` の前置きを sudo の後ろに置くことを書いた 1 文を足す (値は出さない)。この deny には aws の「AWS_PROFILE=<profile>
+    は元のコマンドの行頭に付けて」の注記を付けない (元のコマンドの行頭は sudo の前で、案内どおり
+    `AWS_PROFILE=dev sudo aws ...` と打つと sudo が消して同じ deny になる)。gh などの「案内したコマンドは単独で実行」の
+    注記は付ける。この不一致では自動切替しない (切替は hook の環境変数の照合の不一致の経路だけ。gh の自動
     切替で一致した後も、足した照合は切り替えた後の状態で行う)
   - sudo の後ろの env の照合がある target は、照合の成功 cache を読まず書かない (cache のキーは hook の環境変数の identity
     なので、足した照合を経ていない成功で通さない)。予算切れの判定は足した照合の前にも置く。debug trace

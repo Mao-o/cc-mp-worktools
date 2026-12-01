@@ -27,8 +27,11 @@ from unittest import mock
 
 import _testutil  # noqa: F401
 
-from core import auto_switch, budget, dispatcher  # noqa: E402
+from core import auto_switch, budget, command_parser, dispatcher  # noqa: E402
 from core.dispatcher import dispatch  # noqa: E402
+
+# 値を読めなかった代入の記録の印 (v0.36.12。直す前の版で属性が無くても、assertion の FAIL として数える)
+UNREAD = getattr(command_parser, "SUDO_UNREAD_VALUE", "\0")
 
 _ISOLATION = None
 _ISOLATION_ROOT = None
@@ -405,6 +408,194 @@ class SudoVerifyEnvsUnitTests(unittest.TestCase):
         self.assertEqual(self._envs(None), [])
         self.assertEqual(self._envs({}), [])
         self.assertEqual(self._envs({"other": frozenset({(frozenset(), ())})}), [])
+
+    def test_unread_value_keeps_the_upper_env_value(self):
+        """値を読めなかった代入の印 (v0.36.12) の名前は、上の env の値のまま (無い名前は無いまま)。ほかは消す。"""
+        got = self._envs({"c": frozenset({(frozenset(), (("AWS_PROFILE", UNREAD), ("AWS_CONFIG_FILE", UNREAD)))})})
+        self.assertEqual(got, [{"HOME": "/h", "PATH": "/p", "OTHER": "o", "AWS_PROFILE": "dev"}])
+        # 行頭の代入 (inline) の値も上の env の値
+        got = self._envs({"c": frozenset({(frozenset(), (("AWS_PROFILE", UNREAD),))})}, inline={"AWS_PROFILE": "p"})
+        self.assertEqual(got, [{"HOME": "/h", "PATH": "/p", "OTHER": "o", "AWS_PROFILE": "p"}])
+
+    def test_undecidable_records_add_no_env(self):
+        """名前も読めない env の引数の印と、残す名前に展開のある `--preserve-env=` の記録は env を作らない (v0.36.12)。"""
+        cases = [
+            (frozenset(), (("*", UNREAD),)),
+            (frozenset(), (("*", UNREAD), ("AWS_PROFILE", "x"))),
+            (frozenset({"$K"}), ()),
+            (frozenset({"`echo K`"}), ()),
+            (frozenset({"OTHER", "$K"}), (("AWS_PROFILE", "x"),)),
+        ]
+        for record in cases:
+            with self.subTest(record=record):
+                self.assertEqual(self._envs({"c": frozenset({record})}), [])
+        # 対照: 読める名前・印の無い記録は env を作る
+        for record in [(frozenset({"OTHER"}), ()), (frozenset(), (("X", UNREAD),)), (frozenset(), (("*", "v"),))]:
+            with self.subTest(record=record):
+                self.assertEqual(len(self._envs({"c": frozenset({record})})), 1)
+
+
+class UnreadSudoArgTests(_Base):
+    """sudo の後ろの、値を読めない代入は、sudo の無い形と同じく hook の env の値で照合する (v0.36.12)。
+
+    `sudo AWS_PROFILE=$(cat .p) aws ...` の aws は置換の値で走り、hook はその値を決められない (README の守らない範囲の
+    「値を読めない代入」)。0.36.12 の初版は、その名前を値の無い env で照合して deny にしていた。sudo の前の値を読めない代入は
+    sudo が消すので、CLI は値の無い env で走る (決まる。deny のまま)。
+    """
+
+    def _values(self, command):
+        self._fresh_cache()
+        decision, reason, seen = self._dispatch(command)
+        return decision, reason, {svc: [e.get(VAR[svc]) for e in envs] for svc, envs in seen.items()}
+
+    def test_unread_values_behind_sudo_keep_the_hook_value(self):
+        cases = {
+            f"sudo AWS_PROFILE=$(cat .p) {AWS}": ("aws", ["dev"]),
+            f"sudo AWS_PROFILE=$P {AWS}": ("aws", ["dev"]),
+            f'sudo AWS_PROFILE="$P" {AWS}': ("aws", ["dev"]),
+            f"sudo AWS_PROFILE=`cat .p` {AWS}": ("aws", ["dev"]),
+            f"sudo AWS_PROFILE=${{P:-dev}} {AWS}": ("aws", ["dev"]),
+            f"sudo -u root AWS_PROFILE=$P {AWS}": ("aws", ["dev"]),
+            f"sudo env AWS_PROFILE=$(cat .p) {AWS}": ("aws", ["dev"]),
+            f"sudo env $(cat .env) {AWS}": ("aws", ["dev"]),
+            f"sudo env `cat .env` {AWS}": ("aws", ["dev"]),
+            f"sudo watch 'AWS_PROFILE=$(cat .p) {AWS}'": ("aws", ["dev"]),
+            f"sudo watch 'true && AWS_PROFILE=$P {AWS}'": ("aws", ["dev"]),
+            f"sudo AWS_PROFILE=$P watch '{AWS}'": ("aws", ["dev"]),
+            f"PROFILE=dev; sudo AWS_PROFILE=$PROFILE {AWS}": ("aws", ["dev"]),
+            "sudo KUBECONFIG=$K kubectl apply -f x.yaml": ("kubectl", ["/k/config"]),
+            "sudo CLOUDSDK_CORE_ACCOUNT=$A gcloud run deploy x": ("gcloud", ["a@example.com"]),
+            "sudo XDG_CONFIG_HOME=$X firebase deploy": ("firebase", ["/x/config"]),
+            # 同じ段の前の静的な値が勝つ形と、後ろの静的な値が勝つ形 (sudo の無い形と同じ)
+            f"sudo AWS_PROFILE=dev AWS_PROFILE=$(cat .p) {AWS}": ("aws", ["dev"]),
+            f"sudo AWS_PROFILE=$(cat .p) env AWS_PROFILE=dev {AWS}": ("aws", ["dev"]),
+        }
+        for command, (svc, want) in cases.items():
+            with self.subTest(command=command):
+                decision, reason, values = self._values(command)
+                self.assertEqual(values.get(svc), want, values)
+                self.assertEqual(decision, "allow", reason)
+
+    def test_the_cli_value_is_decided_stays_denied(self):
+        """CLI が値の無い env で走ると決まる形は、0.36.12 の初版と同じく値の無い env でも照合して deny。"""
+        cases = {
+            # sudo の前の値を読めない代入は sudo が消す
+            f"AWS_PROFILE=$P sudo {AWS}": ("aws", ["dev", None]),
+            f"AWS_PROFILE=$(cat .p) sudo {AWS}": ("aws", ["dev", None]),
+            f"AWS_PROFILE=`cat .p` sudo {AWS}": ("aws", ["dev", None]),
+            f"env $(cat .env) sudo {AWS}": ("aws", ["dev", None]),
+            f"env AWS_PROFILE=$P sudo {AWS}": ("aws", ["dev", None]),
+            f"sudo AWS_PROFILE=$(cat .p) sudo {AWS}": ("aws", ["dev", None]),
+            f"AWS_PROFILE=$P sudo --preserve-env=OTHER {AWS}": ("aws", ["dev", None]),
+            "KUBECONFIG=$K sudo kubectl apply -f x.yaml": ("kubectl", ["/k/config", None]),
+            # 値を読めない代入が identity の変数でない
+            f"sudo X=$(cat .p) {AWS}": ("aws", ["dev", None]),
+            # 同じ文字列の候補が、別の段で値を読めない代入の後ろにある (記録は段ごと)
+            f"AWS_PROFILE=$P {AWS}; sudo {AWS}": ("aws", ["dev", None]),
+            f"sudo {AWS}; AWS_PROFILE=$P {AWS}": ("aws", ["dev", None]),
+        }
+        for command, (svc, want) in cases.items():
+            with self.subTest(command=command):
+                decision, reason, values = self._values(command)
+                self.assertEqual(values.get(svc), want, values)
+                self.assertEqual(decision, "deny", reason)
+
+    def test_unread_values_before_a_keeping_sudo(self):
+        """sudo が残す名前の、sudo の前の値を読めない代入は、CLI に届くが値を決められない (hook の値で照合)。"""
+        for command in (f"AWS_PROFILE=$P sudo --preserve-env=AWS_PROFILE {AWS}", f"AWS_PROFILE=$P sudo -E {AWS}"):
+            with self.subTest(command=command):
+                decision, reason, values = self._values(command)
+                self.assertEqual(values.get("aws"), ["dev"], values)
+                self.assertEqual(decision, "allow", reason)
+
+
+class UnreadPreserveEnvTests(_Base):
+    """`--preserve-env=LIST` の名前に展開があれば、残す名前を決められないので照合を足さない (v0.36.12)。"""
+
+    def test_unreadable_list_adds_no_verify(self):
+        cases = [
+            f"sudo --preserve-env=$K {AWS}",
+            f'sudo --preserve-env="$K" {AWS}',
+            f"sudo --preserve-env=OTHER,$K {AWS}",
+            f"sudo --preserve-env=$K watch '{AWS}'",
+            "sudo --preserve-env=$K kubectl apply -f x.yaml",
+        ]
+        for command in cases:
+            with self.subTest(command=command):
+                self._fresh_cache()
+                decision, reason, seen = self._dispatch(command)
+                self.assertEqual(decision, "allow", reason)
+                self.assertEqual(sum(len(v) for v in seen.values()), 1, seen)
+
+    def test_readable_list_still_scrubs(self):
+        for command in (f"sudo --preserve-env=OTHER {AWS}", f"sudo --preserve-env=OTHER,X {AWS}",
+                        f"sudo --preserve-env=$K sudo {AWS}"):
+            with self.subTest(command=command):
+                self._fresh_cache()
+                decision, reason, seen = self._dispatch(command)
+                self.assertEqual([e.get("AWS_PROFILE") for e in seen.get("aws", [])], ["dev", None])
+                self.assertEqual(decision, "deny", reason)
+
+
+class SudoGuidanceTests(_Base):
+    """sudo の後ろの env の不一致の deny は、従うと同じ deny になる「行頭に付けて」を案内しない (v0.36.12)。"""
+
+    AWS_GUIDE = "AWS アカウント不一致\n切り替え手順 (環境に応じて選択):\n  AWS_PROFILE=dev aws ...  # 行頭インライン指定"
+    GH_GUIDE = "GitHub アカウント不一致\n  gh auth switch --hostname github.com --user me"
+
+    def _verify(self, svc, e):
+        if e.get(VAR[svc]) == HOOK[VAR[svc]]:
+            return None
+        return self.AWS_GUIDE if svc == "aws" else self.GH_GUIDE
+
+    def test_no_prefix_note_for_the_scrubbed_env_mismatch(self):
+        from services import aws
+
+        decision, reason, _seen = self._dispatch(f"sudo {AWS}", verify=self._verify)
+        self.assertEqual(decision, "deny", reason)
+        self.assertIn(dispatcher._SUDO_VERIFY_NOTE, reason)
+        self.assertNotIn(aws.REMEDIATION_NOTE, reason)
+        self.assertNotIn("元のコマンドの行頭に付けて", reason)
+        # 案内の前置きの置き場所を書く
+        self.assertIn("前置きも sudo の後ろに置きます", reason)
+        self.assertIn("sudo の前に置くと sudo が消すので CLI に届きません", reason)
+
+    def test_the_prefix_note_stays_for_other_mismatches(self):
+        """対照: hook の env の照合の不一致は、sudo の形でも aws の注記が付く。"""
+        from services import aws
+
+        for command in (f"AWS_PROFILE=prod {AWS}", f"sudo AWS_PROFILE=prod {AWS}", f"AWS_PROFILE=prod {AWS} && sudo {AWS}"):
+            with self.subTest(command=command):
+                self._fresh_cache()
+                decision, reason, _seen = self._dispatch(command, verify=self._verify)
+                self.assertEqual(decision, "deny", reason)
+                self.assertIn(aws.REMEDIATION_NOTE, reason)
+
+    def test_the_standalone_note_stays_for_gh(self):
+        decision, reason, _seen = self._dispatch("sudo gh pr create", verify=self._verify)
+        self.assertEqual(decision, "deny", reason)
+        self.assertIn(dispatcher._SUDO_VERIFY_NOTE, reason)
+        self.assertIn(dispatcher._REMEDIATION_STANDALONE_NOTE, reason)
+
+    def test_following_the_note_reaches_the_cli(self):
+        """注記が勧める形 (sudo -E / --preserve-env=<名前> / sudo の引数の NAME=値) は通り、sudo の前に置くと同じ deny。"""
+        note = dispatcher._SUDO_VERIFY_NOTE
+        for template in ("sudo -E", "sudo --preserve-env=<名前>", "sudo NAME=値 <CLI> ..."):
+            self.assertIn(template, note)
+        followed = [
+            f"sudo -E {AWS}",
+            f"sudo --preserve-env=<名前> {AWS}".replace("<名前>", "AWS_PROFILE"),
+            "sudo NAME=値 <CLI> ...".replace("NAME=値", "AWS_PROFILE=dev").replace("<CLI> ...", AWS),
+        ]
+        for command in followed:
+            with self.subTest(command=command):
+                self._fresh_cache()
+                decision, reason, _seen = self._dispatch(command, verify=self._verify)
+                self.assertEqual(decision, "allow", reason)
+        self._fresh_cache()
+        decision, reason, _seen = self._dispatch(f"AWS_PROFILE=dev sudo {AWS}", verify=self._verify)
+        self.assertEqual(decision, "deny", reason)
+        self.assertIn(dispatcher._SUDO_VERIFY_NOTE, reason)
 
 
 class CacheTests(_Base):
