@@ -8,8 +8,10 @@ Write / Edit の `file_path` が symlink を通る名前 (repo 内の `link -> r
 そのファイルを書き換えずに commit すると commit レビューはファイル名だけを通知し、次の
 Stop は「差分が空」と通知して、内容がどこにも送られなかった。
 
-経路 (pending に戻す出口) × 配置の形 (実名の対照 / repo 内の symlink / 祖先の symlink /
-hard link / 大文字小文字だけ違う名前) の直積を回す。外部 AI CLI は起動しない
+経路 (pending に戻す出口) × 配置の形 (repo 内の symlink / 祖先の symlink /
+大文字小文字だけ違う名前) の直積を回す。claim の名前が実体名と同じになる配置 (実名・hard link) は
+写し戻しが恒等なので直積から外し、実名の配置を時間予算の出口にだけ残す (時間切れで繰り越した
+実名のパスを pending に戻すことを確かめるテストが、直積の外に無いため)。外部 AI CLI は起動しない
 (`cursor.review` を fake に差し替える)。
 """
 from __future__ import annotations
@@ -79,14 +81,6 @@ class _CarryCase(CommitFlowTestCase):
         base = os.path.join(alias, os.path.basename(self.repo))
         return base, os.path.join(base, "a.py"), os.path.join(base, "b.py"), "b.py"
 
-    def layout_hard_link(self):
-        # b.py と h.py は同じ inode。編集は h.py の名前で行い、h.py を commit する
-        _testutil.write(self.repo, "b.py", "old\n")
-        os.link(os.path.join(self.repo, "b.py"), os.path.join(self.repo, "h.py"))
-        self.commit("seed hard link")
-        base = self.repo
-        return base, os.path.join(base, "a.py"), os.path.join(base, "h.py"), "h.py"
-
     def layout_case_alias(self):
         if not _case_insensitive_fs(self.repo):
             self.skipTest("大文字小文字を区別する FS では同じ実体を指す別名にならない")
@@ -144,7 +138,7 @@ class _CarryCase(CommitFlowTestCase):
         )
 
 
-LAYOUTS = ("real", "in_repo_symlink", "symlinked_ancestor", "hard_link", "case_alias")
+LAYOUTS = ("in_repo_symlink", "symlinked_ancestor", "case_alias")
 EXITS = ("unsent_chunk", "failed_chunk", "all_failed", "overflow", "deferred_time", "min_lines")
 
 
@@ -272,6 +266,10 @@ def _make(layout: str, exit_: str):
 for _layout in LAYOUTS:
     for _exit in EXITS:
         setattr(TestCarriedPathKeepsClaimedName, f"test_{_exit}__{_layout}", _make(_layout, _exit))
+
+# 実名の配置は時間予算の出口だけ残す: 時間切れで繰り越した実名のパスを pending に戻すことを
+# 確かめるテストは、直積の外に無い (上限超過・MIN_LINES・送信失敗の出口は test_stop_flow などが確かめる)
+setattr(TestCarriedPathKeepsClaimedName, "test_deferred_time__real", _make("real", "deferred_time"))
 
 
 class TestAsClaimed(_CarryCase):
