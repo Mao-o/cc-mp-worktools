@@ -154,10 +154,11 @@ def _scenarios() -> list[dict]:
 def _write_fixture(base: Path, scenario: dict) -> Path:
     root = base / scenario["name"]
     plugin_dir = root / "plugins" / "probe-plugin"
-    kit_common.write_json(root / ".claude-plugin" / "marketplace.json", scenario["marketplace"], root=base)
-    kit_common.write_json(plugin_dir / ".claude-plugin" / "plugin.json", scenario["plugin"], root=base)
+    writer = kit_common.Writer(base)
+    writer.write_json(root / ".claude-plugin" / "marketplace.json", scenario["marketplace"])
+    writer.write_json(plugin_dir / ".claude-plugin" / "plugin.json", scenario["plugin"])
     readme = "# probe-plugin\n\nprobe_cli_spec.py が作った試験用の plugin。\n\n```\n/plugin install probe-plugin@cli-spec-probe\n```\n"
-    kit_common.write_text(plugin_dir / "README.md", readme, root=base)
+    writer.write_text(plugin_dir / "README.md", readme)
     return root
 
 

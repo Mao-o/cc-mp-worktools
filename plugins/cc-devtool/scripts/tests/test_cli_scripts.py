@@ -183,6 +183,24 @@ class CliScriptTest(unittest.TestCase):
         self.assertIn("JSON として読めない", r.stdout)
         self.assertEqual([Path(c[-1]).name for c in self.calls()], ["mp"])
 
+    def test_validate_all_survives_malformed_entries(self):
+        # 壊れた marketplace.json でも traceback を出さず、marketplace の validate だけは走らせる
+        cases = [
+            ({"name": "mp", "plugins": 5}, "plugins が配列でない"),
+            ({"name": "mp", "plugins": [{"name": "nul", "source": "./a\u0000b"}]}, "source のパスを解決できない"),
+            ({"name": "mp", "metadata": {"pluginRoot": "a\u0000"}, "plugins": [{"name": "p", "source": "p"}]}, "source のパスを解決できない"),
+        ]
+        for data, needle in cases:
+            with self.subTest(needle=needle, data=str(data)[:60]):
+                if self.log.exists():
+                    self.log.unlink()
+                self._write(self.root / ".claude-plugin" / "marketplace.json", data)
+                r = self.run_script("validate_all.py", "--root", str(self.root), table={"mp": [_samples.MARKETPLACE_OK, 0]})
+                self.assertNotIn("Traceback", r.stderr)
+                self.assertIn(needle, r.stdout)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertEqual([Path(c[-1]).name for c in self.calls()], ["mp"])
+
     def test_list_plugins_json(self):
         r = self.run_script("list_plugins.py", "--root", str(self.root), "--json")
         data = json.loads(r.stdout)

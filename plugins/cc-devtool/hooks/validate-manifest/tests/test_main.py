@@ -6,6 +6,7 @@ hook の本体を import して subprocess.run / shutil.which を差し替える
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
 import os
 import stat
@@ -142,9 +143,34 @@ class HookUnitTest(unittest.TestCase):
             _, run = self.run_hook(self.payload(self.manifest), output="✔ Validation passed\n")
         env = run.call_args.kwargs.get("env")
         self.assertIsNotNone(env)
-        self.assertEqual(env["DISABLE_TELEMETRY"], "1")
-        self.assertEqual(env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"], "1")
-        self.assertEqual(env["CC_DEVTOOL_SENTINEL"], "kept")
+        self.assertEqual(env.get("DISABLE_TELEMETRY"), "1")
+        self.assertEqual(env.get("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"), "1")
+        self.assertEqual(env.get("CC_DEVTOOL_SENTINEL"), "kept")
+
+    def test_unexpected_exception_is_silent(self):
+        # 3.11 / 3.12 の Path.is_dir() は EACCES で PermissionError を投げる。main が拾って何も出さずに exit 0
+        stdin = io.TextIOWrapper(io.BytesIO(json.dumps(self.payload(self.manifest)).encode("utf-8")), encoding="utf-8")
+        out = io.TextIOWrapper(io.BytesIO(), encoding="utf-8")
+        with mock.patch.object(self.hook, "target_dir", side_effect=PermissionError(13, "denied")), mock.patch.object(
+            self.hook.sys, "stdin", stdin
+        ), mock.patch.object(self.hook.sys, "stdout", out):
+            try:
+                code = self.hook.main()
+            except Exception as exc:  # noqa: BLE001
+                self.fail(f"main が例外を投げた: {exc!r}")
+        out.flush()
+        self.assertEqual(code, 0)
+        self.assertEqual(out.buffer.getvalue(), b"")
+
+    def test_unreadable_directory_is_silent(self):
+        # root.is_dir() の OSError は target_dir の中で拾い、validate を起動しない
+        with mock.patch.object(self.hook.Path, "is_dir", side_effect=PermissionError(13, "denied")):
+            try:
+                result, run = self.run_hook(self.payload(self.manifest))
+            except OSError as exc:
+                self.fail(f"target_dir が OSError を拾わなかった: {exc!r}")
+        self.assertIsNone(result)
+        run.assert_not_called()
 
     def test_relative_path_resolves_against_cwd(self):
         _, run = self.run_hook(self.payload("p/.claude-plugin/plugin.json", cwd=self.tmp), output="✔ Validation passed\n")
@@ -201,7 +227,8 @@ class HookProcessTest(unittest.TestCase):
         self.bin.mkdir()
         fake = self.bin / "claude"
         fake.write_text(
-            f"#!{sys.executable}\nimport os, sys\nsys.stdout.write(open(os.environ['FAKE_OUT'], encoding='utf-8').read())\n"
+            # 本物の claude と同じく、ロケールによらず UTF-8 の bytes を出す
+            f"#!{sys.executable}\nimport os, sys\nsys.stdout.buffer.write(open(os.environ['FAKE_OUT'], 'rb').read())\n"
             "sys.exit(int(os.environ.get('FAKE_EXIT', '0')))\n",
             encoding="utf-8",
         )
@@ -214,13 +241,13 @@ class HookProcessTest(unittest.TestCase):
     def tearDown(self):
         self._tmp.cleanup()
 
-    def run_hook(self, stdin: str, output: str = "", code: int = 0, with_claude: bool = True):
+    def run_hook(self, stdin: str, output: str = "", code: int = 0, with_claude: bool = True, extra_env: dict | None = None):
         self.out_file.write_text(output, encoding="utf-8")
         path = os.environ.get("PATH", "")
         path = os.pathsep.join(p for p in path.split(os.pathsep) if not (Path(p) / "claude").exists())
         if with_claude:
             path = f"{self.bin}{os.pathsep}{path}"
-        env = {**os.environ, "PATH": path, "FAKE_OUT": str(self.out_file), "FAKE_EXIT": str(code)}
+        env = {**os.environ, "PATH": path, "FAKE_OUT": str(self.out_file), "FAKE_EXIT": str(code), **(extra_env or {})}
         return subprocess.run([sys.executable, str(_HOOK_DIR)], input=stdin, env=env, capture_output=True, text=True, encoding="utf-8", timeout=60)
 
     def envelope(self, path):
@@ -232,6 +259,21 @@ class HookProcessTest(unittest.TestCase):
         ctx = json.loads(r.stdout)["hookSpecificOutput"]["additionalContext"]
         self.assertIn("Unknown field 'bogus'", ctx)
         self.assertNotIn("ICON_MISSING", ctx)
+
+    def test_non_utf8_locale_still_reports(self):
+        # stdin / stdout は UTF-8 の bytes で読み書きする。ロケールの文字コードで書くと、日本語の通知が
+        # UnicodeEncodeError になり黙って消える。日本語を含むパスも読めるようにする
+        manifest = self.tmp / "日本語" / ".claude-plugin" / "plugin.json"
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text("{}", encoding="utf-8")
+        for extra in ({"PYTHONIOENCODING": "ascii"}, {"PYTHONIOENCODING": "latin-1", "LC_ALL": "C"}):
+            with self.subTest(extra=extra):
+                r = self.run_hook(self.envelope(manifest), WARNING_WITH_DIRECTORY_CHECKS, extra_env=extra)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertNotEqual(r.stdout, "", "通知が黙って消えた")
+                ctx = json.loads(r.stdout)["hookSpecificOutput"]["additionalContext"]
+                self.assertIn("日本語", ctx)
+                self.assertIn("Unknown field 'bogus'", ctx)
 
     def test_silent_cases(self):
         cases = [

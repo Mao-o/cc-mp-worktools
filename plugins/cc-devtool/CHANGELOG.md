@@ -15,16 +15,20 @@
 - スクリプト 5 本 (`scripts/`、Python 3.11 以上の標準ライブラリのみ。対象の marketplace root は `--root` で受け、既定は cwd):
   - `new_marketplace.py` / `new_plugin.py`: ひな形の生成。名前の kebab-case と予約名 (marketplace 名は docs の一覧、
     plugin 名は validate が error / warning にする規則) を生成前に検査する。`--root` (marketplace は作るディレクトリ) の
-    外には書かない (書き込み先の実体を symlink を解決して確かめ、外なら何も作らずに exit 1。root の内側を指す
-    symlink はリンク先を更新する)。途中で失敗したら作りかけを消して exit 1。既存の JSON の mode を保つ
+    外には書かない (何かに触る前に書き込み先をすべて実体のパスにし、以降はそのパスだけを使う。外なら何も作らずに
+    exit 1。root の内側を指す symlink はリンク先を更新する)。既に在る plugin のディレクトリ・ファイルには上書き
+    しない。途中で失敗したら、その実行が作ったものだけを消して exit 1 (前から在ったディレクトリは消さない)。
+    marketplace を作るときは親ディレクトリを作らない。既存の JSON (marketplace.json) の mode を保つ
   - `validate_all.py`: marketplace と、entry が指す plugin をまとめて validate する。entry の無い plugin ディレクトリと、
-    手元に実体の無い source (github など) も報告する
+    手元に実体の無い source (github など) も報告する。`plugins` が配列でない・たどれない source (NUL を含むパス、
+    symlink の循環) は traceback を出さずに「対象にしなかったもの」に書く
   - `list_plugins.py`: entry と plugin.json の要点の一覧。食い違いと壊れた entry を `!` で示す
   - `probe_cli_spec.py`: 試験用の marketplace を一時ディレクトリに作って validate にかけ、キーの受理・未知のキー・
     version の二重指定・予約名の扱いを出す (仕様リファレンスの記述を確かめ直すため)
 - Hook (PostToolUse `Write|Edit`): `.claude-plugin/marketplace.json` / `plugin.json` を編集したあとに `claude plugin validate`
   をかけ、error / warning のときだけ `additionalContext` で伝える。block しない。毎回出る「Plugin directory checks」の塊
   (README / LICENSE / icon など、終了コードを変えない提出向けの検査) は落としてから判定する。`claude` が無い・時間切れ・
-  想定外の例外のときは何も出さない。validate は `DISABLE_TELEMETRY=1` と `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` を
+  想定外の例外のときは何も出さない。stdin / stdout は UTF-8 の bytes で読み書きする (非 UTF-8 のロケールでも通知が
+  消えない)。validate は `DISABLE_TELEMETRY=1` と `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` を
   足した環境で起動する (ほかの環境変数は引き継ぐ。2.1.333 の観測で外への接続は 0 件、出力と exit code は付けない
   ときと同じ)。同梱スクリプトが起動する validate は利用者の環境のまま

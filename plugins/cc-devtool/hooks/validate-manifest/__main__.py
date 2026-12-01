@@ -8,6 +8,7 @@
 - `claude plugin validate` が毎回出す「Plugin directory checks ...」の塊 (README / LICENSE / icon など、
   終了コードを変えない提出向けの検査) は落とす。整形と分類は scripts/kit_common.py と共有する
 - validate にはパスを argv で渡す (shell を通さない)
+- stdin / stdout は UTF-8 の bytes で読み書きする (ロケールの文字コードに依存しない)
 - validate は DISABLE_TELEMETRY=1 と CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 を足した環境で起動する
   (自動で走る validate を外へ接続させない。ほかの環境変数は引き継ぐ)
 """
@@ -57,7 +58,11 @@ def target_dir(payload: dict) -> Path | None:
     if path.name not in TARGET_NAMES or path.parent.name != ".claude-plugin":
         return None
     root = path.parent.parent
-    if not root.is_dir():
+    try:
+        # 3.11 / 3.12 の is_dir() は読めないディレクトリで PermissionError を投げる
+        if not root.is_dir():
+            return None
+    except (OSError, ValueError):
         return None
     return root
 
@@ -108,13 +113,15 @@ def run(payload: dict) -> str | None:
 
 def main() -> int:
     try:
-        payload = json.loads(sys.stdin.read() or "{}")
+        # stdin / stdout は UTF-8 の bytes で読み書きする (ロケールの文字コードに依存すると、非 UTF-8 の
+        # ロケールで日本語の通知が UnicodeEncodeError になり黙って消える)
+        payload = json.loads(sys.stdin.buffer.read().decode("utf-8") or "{}")
         if not isinstance(payload, dict):
             return 0
         out = run(payload)
         if out:
-            sys.stdout.write(out)
-            sys.stdout.flush()
+            sys.stdout.buffer.write(out.encode("utf-8"))
+            sys.stdout.buffer.flush()
     except Exception:  # noqa: BLE001 — hook は何が起きても作業を止めない
         return 0
     return 0

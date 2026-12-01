@@ -7,6 +7,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -83,6 +84,13 @@ class NewMarketplaceTest(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("既に在る", err)
 
+    def test_missing_parent_creates_nothing(self):
+        # 書いてよいのは作るディレクトリの中だけ。その親が無ければ、親を作らずに止まる
+        code, _, err = _run(new_marketplace, str(self.tmp / "no" / "such" / "team-tools"), "--owner", "o", "--description", "d")
+        self.assertEqual(code, 1)
+        self.assertIn("親ディレクトリが無い", err)
+        self.assertEqual(list(self.tmp.iterdir()), [])
+
     def test_bad_initial_plugin_removes_marketplace(self):
         target = self.tmp / "team-tools"
         code, _, err = _run(new_marketplace, str(target), "--owner", "o", "--description", "d", "--plugin", "claude-helper")
@@ -92,7 +100,7 @@ class NewMarketplaceTest(unittest.TestCase):
 
     def test_write_failure_cleans_up_and_exits_1(self):
         target = self.tmp / "team-tools"
-        with mock.patch.object(new_marketplace.kit_common, "write_json", side_effect=OSError(28, "No space left on device")):
+        with mock.patch.object(new_marketplace.kit_common.Writer, "write_json", side_effect=OSError(28, "No space left on device")):
             code, _, err = _run(new_marketplace, str(target), "--owner", "o", "--description", "d")
         self.assertEqual(code, 1)
         self.assertIn("書き込みに失敗した", err)
@@ -101,14 +109,14 @@ class NewMarketplaceTest(unittest.TestCase):
 
     def test_initial_plugin_write_failure_removes_marketplace(self):
         target = self.tmp / "team-tools"
-        real_write = new_plugin.kit_common.write_json
+        real_write = new_plugin.kit_common.Writer.write_json
 
-        def failing(path, data, **kw):
+        def failing(writer, path, data, **kw):
             if path.name == "plugin.json":
                 raise PermissionError(13, "Permission denied", str(path))
-            return real_write(path, data, **kw)
+            return real_write(writer, path, data, **kw)
 
-        with mock.patch.object(new_plugin.kit_common, "write_json", side_effect=failing):
+        with mock.patch.object(new_plugin.kit_common.Writer, "write_json", autospec=True, side_effect=failing):
             code, _, err = _run(new_marketplace, str(target), "--owner", "o", "--description", "d", "--plugin", "first")
         self.assertEqual(code, 1)
         self.assertNotIn("Traceback", err)
@@ -231,6 +239,93 @@ class NewPluginTest(unittest.TestCase):
                 self.mp_json.write_text(json.dumps(data), encoding="utf-8")
                 self._assert_refused_without_writes(("demo", "--description", "d"), "--root の外", outside)
 
+    def _set_plugin_root(self, plugin_root: str) -> None:
+        data = _load(self.mp_json)
+        data["metadata"]["pluginRoot"] = plugin_root
+        self.mp_json.write_text(json.dumps(data), encoding="utf-8")
+
+    def test_plugin_root_through_missing_dirs_creates_nothing_outside(self):
+        # `..` が存在しないディレクトリを経由しても、実体のパス (root/plugins/demo) にだけ作る。
+        # 字面のまま mkdir(parents=True) すると root の外に evil/ と root 内に x/ ができる
+        base = Path(self._tmp.name)
+        for plugin_root in ("x/../../evil/../team-tools/plugins", str(base / "abs-evil" / "sub" / ".." / ".." / "team-tools" / "plugins")):
+            with self.subTest(plugin_root=plugin_root):
+                self._set_plugin_root(plugin_root)
+                code, _, err = self.create("demo", "--description", "d", "--skip-marketplace-update")
+                self.assertEqual(code, 0, err)
+                self.assertTrue((self.root / "plugins" / "demo" / ".claude-plugin" / "plugin.json").is_file())
+                self.assertEqual(sorted(p.name for p in base.iterdir()), ["team-tools"])
+                self.assertFalse((self.root / "x").exists())
+                for p in sorted((self.root / "plugins" / "demo").rglob("*"), reverse=True):
+                    p.rmdir() if p.is_dir() else p.unlink()
+                (self.root / "plugins" / "demo").rmdir()
+
+    def _existing_plugin(self) -> dict[Path, str]:
+        demo = self.root / "plugins" / "demo"
+        (demo / ".claude-plugin").mkdir(parents=True)
+        files = {
+            demo / ".claude-plugin" / "plugin.json": '{"name": "demo", "version": "9.9.9"}',
+            demo / "README.md": "利用者の README",
+            demo / "src.py": "print('keep')\n",
+        }
+        for path, body in files.items():
+            path.write_text(body, encoding="utf-8")
+        return files
+
+    def test_existing_plugin_behind_dotdot_is_not_overwritten(self):
+        files = self._existing_plugin()
+        self._set_plugin_root("x/../../evil/../team-tools/plugins")
+        for extra in (("--skip-marketplace-update",), ()):
+            with self.subTest(extra=extra):
+                code, _, err = self.create("demo", "--description", "d", *extra)
+                self.assertEqual(code, 1, err)
+                self.assertIn("既に在る", err)
+                for path, body in files.items():
+                    self.assertEqual(path.read_text(encoding="utf-8"), body)
+                self.assertFalse((Path(self._tmp.name) / "evil").exists())
+                self.assertFalse((self.root / "x").exists())
+
+    @unittest.skipIf(os.name == "nt", "POSIX の権限を見る")
+    def test_failure_never_removes_existing_plugin(self):
+        # 既存の plugin の README が読み取り専用でも、上書きを試みずに止まる。片付けで既存の物を消さない
+        files = self._existing_plugin()
+        readme = self.root / "plugins" / "demo" / "README.md"
+        readme.chmod(0o444)
+        self._set_plugin_root("x/../../evil/../team-tools/plugins")
+        code, _, err = self.create("demo", "--description", "d")
+        self.assertEqual(code, 1, err)
+        for path, body in files.items():
+            self.assertTrue(path.is_file(), f"既存のファイルが消えた: {path}")
+            self.assertEqual(path.read_text(encoding="utf-8"), body)
+
+    @unittest.skipIf(os.name == "nt", "POSIX の権限を見る")
+    def test_rollback_removes_only_what_this_run_created(self):
+        # plugin のファイルを書いたあと marketplace.json の書き込みで失敗させる。片付けはこの実行が作った
+        # packages/team/sub/demo までを消し、前から在った packages/ (利用者のファイル入り) は消さない
+        shared = self.root / "packages"
+        shared.mkdir()
+        (shared / "note.txt").write_text("keep", encoding="utf-8")
+        self._set_plugin_root("./packages/team/sub")
+        before = self.mp_json.read_text(encoding="utf-8")
+        self.mp_json.parent.chmod(0o555)
+        try:
+            code, _, err = self.create("demo", "--description", "d")
+        finally:
+            self.mp_json.parent.chmod(0o755)
+        self.assertEqual(code, 1, err)
+        self.assertIn("書き込みに失敗した", err)
+        self.assertEqual(sorted(p.name for p in shared.iterdir()), ["note.txt"])
+        self.assertEqual(self.mp_json.read_text(encoding="utf-8"), before)
+
+    @unittest.skipIf(os.name == "nt", "symlink を作る")
+    def test_symlink_loop_is_refused_without_traceback(self):
+        (self.root / "plugins").rmdir()
+        (self.root / "plugins").symlink_to(self.root / "plugins")
+        code, _, err = self.create("demo", "--description", "d")
+        self.assertEqual(code, 1, err)
+        self.assertIn("ERROR", err)
+        self.assertNotIn("Traceback", err)
+
     def test_symlinked_plugins_dir_outside_root_is_refused(self):
         outside = Path(self._tmp.name) / "outside"
         outside.mkdir()
@@ -253,14 +348,14 @@ class NewPluginTest(unittest.TestCase):
 
     def test_write_failure_cleans_up_and_exits_1(self):
         before = self.mp_json.read_text(encoding="utf-8")
-        real_write = new_plugin.kit_common.write_json
+        real_write = new_plugin.kit_common.Writer.write_json
 
-        def failing(path, data, **kw):
+        def failing(writer, path, data, **kw):
             if path.name == "marketplace.json":
                 raise PermissionError(13, "Permission denied", str(path))
-            return real_write(path, data, **kw)
+            return real_write(writer, path, data, **kw)
 
-        with mock.patch.object(new_plugin.kit_common, "write_json", side_effect=failing):
+        with mock.patch.object(new_plugin.kit_common.Writer, "write_json", autospec=True, side_effect=failing):
             code, _, err = self.create("demo", "--description", "d")
         self.assertEqual(code, 1)
         self.assertIn("書き込みに失敗した", err)
@@ -289,6 +384,9 @@ class NewPluginTest(unittest.TestCase):
 
     def test_marketplace_json_symlink_outside_root_is_refused(self):
         outside, victim = self._move_outside()
+        data = json.loads(victim.read_text(encoding="utf-8"))
+        data["metadata"]["pluginRoot"] = "./packages"
+        victim.write_text(json.dumps(data), encoding="utf-8")
         before = victim.read_text(encoding="utf-8")
         self.mp_json.unlink()
         self.mp_json.symlink_to(victim)
@@ -297,7 +395,8 @@ class NewPluginTest(unittest.TestCase):
         self.assertIn("--root の外", err)
         self.assertEqual(victim.read_text(encoding="utf-8"), before)
         self.assertEqual(sorted(p.name for p in outside.iterdir()), ["marketplace.json"])
-        self.assertFalse((self.root / "plugins" / "demo").exists())
+        # 何かを作る前に止まる (書く部品が最後に止めて片付けるのではなく、置き場所の packages/ も作らない)
+        self.assertFalse((self.root / "packages").exists())
 
     def test_claude_plugin_dir_symlink_outside_root_is_refused(self):
         outside, victim = self._move_outside()

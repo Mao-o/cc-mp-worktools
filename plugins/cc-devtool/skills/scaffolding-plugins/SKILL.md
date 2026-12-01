@@ -54,7 +54,8 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/new_marketplace.py" <作るディレク�
 - `--plugin` を渡すと `new_plugin.py` と同じ手順で最初の plugin も作る。plugin を作れなかったら marketplace ごと消して止まる
 - plugin が 0 個の marketplace には、validate が `Marketplace has no plugins defined` の warning を出す。warning を
   0 にしたいなら `--plugin` で最初の plugin も作る
-- 書き込むのは `<作るディレクトリ>` の中だけ。途中で失敗したら作りかけを消して exit 1 で止まる
+- 書き込むのは `<作るディレクトリ>` の中だけ。親ディレクトリは作らない (無ければ止まる)。途中で失敗したら、
+  その実行が作ったものだけを消して exit 1 で止まる
 - git の初期化はしない。必要なら利用者に確かめてから `git init` する
 
 ## plugin を追加する
@@ -70,7 +71,10 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/new_plugin.py" <plugin 名> --root <marke
   `source` は名前だけにする。書き込み先の実体が `--root` の外になる (`pluginRoot` の `..`・絶対パス、外を指す
   `plugins/` の symlink、外を指す `.claude-plugin/marketplace.json` や `.claude-plugin/` の symlink) なら、何も作らず
   何も書かずに止まる。root の内側を指す symlink はリンク先を更新する
-- 途中で書き込みに失敗したら、作りかけの plugin のディレクトリを消して exit 1 で止まる (marketplace.json は変わらない)
+- 書き込み先は、何かに触る前に実体のパス (symlink と `..` を解決した先) にしてから使う。plugin のディレクトリが
+  既に在れば止まり、既存のファイルには上書きしない
+- 途中で書き込みに失敗したら、その実行が作ったファイルとディレクトリだけを消して exit 1 で止まる。前から在った
+  ディレクトリは消さない (marketplace.json は変わらない)
 - `version` は plugin.json にだけ `0.1.0` を書く。entry には書かない (理由は checking-plugin-manifest-spec skill の
   `version-placement.md`)
 - `description` / `keywords` は plugin.json と entry の両方に同じ値を書く (install 前の一覧は entry の値を表示する)

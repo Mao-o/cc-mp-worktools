@@ -48,11 +48,16 @@ skill からは `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/<名前>.py"` で呼び�
 名前の検査 (kebab-case と予約名) は、marketplace 名は公式 docs の一覧、plugin 名は validate が error / warning に
 すると実測で確かめた規則だけを見ます。網羅ではありません。最後は `claude plugin validate` の結果に任せてください。
 
-ひな形の生成は `--root` (marketplace を作るときは作るディレクトリ) の外に書きません。書く前に、書き込み先の実体
-(symlink と `..` を解決した先) が内側かを確かめます。`metadata.pluginRoot` の `..`・絶対パス、外を指す `plugins/` の
-symlink、外を指す `.claude-plugin/marketplace.json` や `.claude-plugin/` の symlink のときは、何も作らず何も書かずに
-止まります (root の内側を指す symlink は、リンク先を更新します)。途中で書き込みに失敗したときは、作りかけを消して
-exit 1 で止まります。
+ひな形の生成は `--root` (marketplace を作るときは作るディレクトリ) の外に書きません。何かに触る前に、書き込み先を
+すべて実体のパス (symlink と `..` を解決した先) にし、以降はそのパスだけを使います。`metadata.pluginRoot` の `..`・
+絶対パス、外を指す `plugins/` の symlink、外を指す `.claude-plugin/marketplace.json` や `.claude-plugin/` の symlink の
+ときは、何も作らず何も書かずに止まります (root の内側を指す symlink は、リンク先を更新します)。
+
+- 既に在る plugin のディレクトリやファイルには上書きしません (「既に在る」で止まります)。書き換えるのは
+  marketplace.json だけです
+- 途中で書き込みに失敗したときは、その実行が作ったファイルとディレクトリだけを消して exit 1 で止まります。
+  前から在ったディレクトリは消しません
+- marketplace を作るとき、作るディレクトリの親は作りません (無ければ止まります)
 
 ### Hook (PostToolUse `Write|Edit`)
 

@@ -5,7 +5,7 @@
         [--name <marketplace name>] [--email <addr>]
         [--plugin <name> [--type skill|agent|hook|command|mcp] [--plugin-description <text>]]
 
-- `<dir>` は作るディレクトリ (相対パスは cwd から)。既に在るとエラー
+- `<dir>` は作るディレクトリ (相対パスは cwd から)。既に在るとエラー。親ディレクトリは作らない (無ければエラー)
 - marketplace 名は既定で `<dir>` の basename。kebab-case と、公式 docs が列挙する予約名を検査する
   (validate も予約名を網羅しないので、ここで弾けるのは列挙済みの名前だけ)
 - 生成するもの: `.claude-plugin/marketplace.json` / `README.md` / `.gitignore`
@@ -15,14 +15,14 @@
 - git の初期化はしない (必要なら作ったあとで `git init`)
 - plugin を 1 つも持たない marketplace には、validate が `Marketplace has no plugins defined` の warning を出す
   (2.1.332 / 2.1.333 実測)。warning を 0 にするには `--plugin` で最初の plugin も作る
-- 書き込みは `<dir>` の中だけ。途中で失敗したら、作りかけの `<dir>` を消して exit 1
+- 書き込みは `<dir>` の中だけ。途中で失敗したら (最初の plugin の失敗を含む)、この実行が作ったものだけを消して exit 1
 
 exit 0 = 作成した、exit 1 = 作らなかった (理由を stderr に出す)。
 """
 from __future__ import annotations
 
 import argparse
-import shutil
+import os
 import sys
 from pathlib import Path
 
@@ -82,7 +82,11 @@ def create_marketplace(
     description: str,
     name: str | None = None,
     email: str | None = None,
-) -> Path:
+) -> tuple[Path, kit_common.Writer]:
+    """marketplace を作り、(作ったディレクトリの実体, 作ったものを記録した Writer) を返す。
+
+    呼び出し側は、あとの手順 (最初の plugin) が失敗したら Writer.rollback() で、この関数が作ったものだけを消す。
+    """
     name = name or target.name
     reason = kit_common.check_marketplace_name(name)
     if reason:
@@ -91,7 +95,15 @@ def create_marketplace(
         raise ValueError("--owner が空")
     if not description.strip():
         raise ValueError("--description が空")
-    if target.exists() or target.is_symlink():
+    # 何かに触る前に実体のパスにする。書いてよいのは target の中だけなので、親は作らない
+    try:
+        parent = target.parent.resolve(strict=True)
+    except (OSError, RuntimeError, ValueError):
+        raise ValueError(f"親ディレクトリが無い: {target.parent} (先に作る)") from None
+    if not parent.is_dir():
+        raise ValueError(f"親ディレクトリが無い: {target.parent} (先に作る)")
+    target = parent / target.name
+    if os.path.lexists(target):
         raise ValueError(f"既に在る: {target}")
 
     owner_obj: dict = {"name": owner}
@@ -103,18 +115,18 @@ def create_marketplace(
         "metadata": {"description": description},
         "plugins": [],
     }
+    writer = kit_common.Writer(target)
     try:
-        # 書いてよい範囲は target の中だけ (書く部品が実体を確かめる)
-        kit_common.write_json(target / ".claude-plugin" / "marketplace.json", manifest, root=target)
-        kit_common.make_dir(target / "plugins", root=target)
-        kit_common.write_text(target / "README.md", _README.format(name=name, description=description), root=target)
-        kit_common.write_text(target / ".gitignore", _GITIGNORE, root=target)
+        writer.make_dir(target, new=True)
+        writer.write_json(target / ".claude-plugin" / "marketplace.json", manifest)
+        writer.make_dir(target / "plugins")
+        writer.write_text(target / "README.md", _README.format(name=name, description=description))
+        writer.write_text(target / ".gitignore", _GITIGNORE)
     except Exception as exc:
-        # target は上で「無い」ことを確かめてから作ったので、丸ごと消してよい。OSError に限らず、
-        # 書けない文字 (UnicodeEncodeError) なども同じに扱う
-        shutil.rmtree(target, ignore_errors=True)
-        raise ValueError(f"書き込みに失敗した (作りかけの {target} は消した): {exc}") from None
-    return target
+        # 消すのはこの実行が作ったものだけ。OSError に限らず、書けない文字 (UnicodeEncodeError) なども同じに扱う
+        writer.rollback()
+        raise ValueError(f"書き込みに失敗した (この実行が作ったものは消した): {exc}") from None
+    return target, writer
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -129,9 +141,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--plugin-description", help="最初の plugin の説明 (既定: --description と同じ)")
     args = parser.parse_args(argv)
 
-    target = Path(args.dir).resolve()
     try:
-        create_marketplace(target, owner=args.owner, description=args.description, name=args.name, email=args.email)
+        target, writer = create_marketplace(Path(args.dir).absolute(), owner=args.owner, description=args.description, name=args.name, email=args.email)
     except ValueError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
@@ -147,8 +158,8 @@ def main(argv: list[str] | None = None) -> int:
                 author=args.owner,
             )
         except ValueError as exc:
-            # marketplace だけ残すと、次に同じ名前で作り直せない。作ったものを消して止める
-            shutil.rmtree(target, ignore_errors=True)
+            # marketplace だけ残すと、次に同じ名前で作り直せない。この実行が作ったものを消して止める
+            writer.rollback()
             print(f"ERROR: 最初の plugin を作れなかったので、marketplace も消した: {exc}", file=sys.stderr)
             return 1
         print(f"最初の plugin を作った: {plugin_dir} (type: {args.plugin_type})")

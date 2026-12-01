@@ -38,7 +38,13 @@ def _targets(root: Path, marketplace: dict) -> tuple[list[tuple[str, Path]], lis
     plugin_root = meta.get("pluginRoot") if isinstance(meta, dict) else None
     base = root / plugin_root if isinstance(plugin_root, str) and plugin_root.strip() else root
     seen: set[Path] = set()
-    for entry in marketplace.get("plugins") or []:
+    plugins = marketplace.get("plugins")
+    if plugins is None:
+        plugins = []
+    if not isinstance(plugins, list):
+        notes.append("plugins が配列でない")
+        plugins = []
+    for entry in plugins:
         if not isinstance(entry, dict):
             notes.append("plugins[] に object でない要素がある")
             continue
@@ -48,14 +54,23 @@ def _targets(root: Path, marketplace: dict) -> tuple[list[tuple[str, Path]], lis
             kind = source.get("source", "?") if isinstance(source, dict) else type(source).__name__
             notes.append(f"{name}: source が {kind} なので対象外 (手元に実体が無い)")
             continue
-        path = (root / source if source.startswith("./") else base / source).resolve()
-        if not path.is_dir():
+        try:
+            path = (root / source if source.startswith("./") else base / source).resolve()
+            is_dir = path.is_dir()
+        except (OSError, ValueError, RuntimeError) as exc:  # NUL を含むパス・symlink の循環 (3.11 / 3.12) など
+            notes.append(f"{name}: source のパスを解決できない ({type(exc).__name__})")
+            continue
+        if not is_dir:
             notes.append(f"{name}: source のディレクトリが無い ({source})")
             continue
         seen.add(path)
         targets.append((f"plugin {name}", path))
-    plugins_dir = (base if base != root else root / "plugins").resolve()
-    if plugins_dir.is_dir():
+    try:
+        plugins_dir = (base if base != root else root / "plugins").resolve()
+        listable = plugins_dir.is_dir()
+    except (OSError, ValueError, RuntimeError):
+        listable = False
+    if listable:
         for child in sorted(plugins_dir.iterdir()):
             if child.is_dir() and (child / ".claude-plugin" / "plugin.json").is_file() and child.resolve() not in seen:
                 notes.append(f"{child.name}: plugin.json はあるが marketplace.json に entry が無い")

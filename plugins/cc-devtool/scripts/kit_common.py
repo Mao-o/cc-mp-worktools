@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import errno
 import json
 import os
 import re
@@ -122,10 +123,13 @@ def check_plugin_name(name: str) -> str | None:
 
 
 def is_within(path: Path, root: Path) -> bool:
-    """symlink と `..` を解決したうえで、path が root の内側 (root 自身を含む) にあるか。"""
+    """symlink と `..` を解決したうえで、path が root の内側 (root 自身を含む) にあるか。
+
+    解決できないもの (NUL を含むパス、symlink の循環など) は外として扱う (= 書かない側に倒す)。
+    """
     try:
         path.resolve().relative_to(root.resolve())
-    except ValueError:
+    except (ValueError, OSError, RuntimeError):
         return False
     return True
 
@@ -138,67 +142,114 @@ def dump_json(data: object) -> str:
     return json.dumps(data, ensure_ascii=False, indent=2) + "\n"
 
 
-def _current_umask() -> int:
-    mask = os.umask(0)
-    os.umask(mask)
-    return mask
-
-
 class OutsideRootError(ValueError):
     """書き込み先の実体 (symlink を解決した先) が、書いてよい範囲 (root) の外にある。"""
 
 
-def ensure_within(path: Path, root: Path) -> None:
-    """path の実体が root の内側でなければ OutsideRootError。書き込む部品はすべて、書く前にこれを通す。
+def resolve_within(path: Path, root: Path) -> Path:
+    """path の実体 (symlink と `..` を解決した絶対パス) を返す。root の外か、解決できなければ OutsideRootError。
 
-    ファイル自体の symlink も、途中のディレクトリの symlink も、`..` も解決してから判定する。
+    ファイルシステムに触る部品 (Writer) は、書く前に必ずこれで実体のパスにし、以降はその戻り値だけを使う。
+    `..` を含む字面のパスのままだと、途中に無いディレクトリがあるときに exists() が False になったり
+    (既存の物をすり抜ける)、mkdir(parents=True) が字面の途中のディレクトリを root の外に作ったりする。
     """
-    if not is_within(path, root):
+    try:
+        real = path.resolve()
+        real_root = root.resolve()
+    except (OSError, RuntimeError, ValueError) as exc:  # NUL を含むパス・symlink の循環 (3.11 / 3.12 は RuntimeError) など
+        raise OutsideRootError(f"書き込み先の実体を確かめられない: {path} ({type(exc).__name__}: {exc})") from None
+    if real != real_root and real_root not in real.parents:
         raise OutsideRootError(
-            f"書き込み先の実体が --root の外にある: {path} → {path.resolve()} (root: {root.resolve()})。"
+            f"書き込み先の実体が --root の外にある: {path} → {real} (root: {real_root})。"
             "symlink か metadata.pluginRoot を確かめる"
         )
+    return real
 
 
-def make_dir(path: Path, *, root: Path) -> None:
-    ensure_within(path, root)
-    path.mkdir(parents=True, exist_ok=True)
+class Writer:
+    """root の中だけに書き、この実行が新しく作ったものだけを片付けられるようにする書き込み部品。
 
-
-def write_text(path: Path, text: str, *, root: Path) -> None:
-    """UTF-8 のテキストを書く。実体が root の外なら何も書かずに OutsideRootError。"""
-    ensure_within(path, root)
-    payload = text.encode("utf-8")  # 書けない文字 (不正なバイトの引数など) はファイルを作る前に失敗させる
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(payload)
-
-
-def write_json(path: Path, data: object, *, root: Path) -> None:
-    """同じディレクトリに一時ファイルを書いてから置き換える (途中で落ちても壊れた JSON を残さない)。
-
-    - 実体 (symlink を解決した先) が root の外なら、何も書かずに OutsideRootError
-    - 既存のファイルは mode を保つ。新しいファイルは umask に従う (`open()` で作るのと同じ)
-    - path が (root の内側を指す) symlink なら、リンク先を同じ方法で置き換える (symlink は残る)
+    守ること (テストで固定している):
+    - 触る前に、対象のパスを resolve_within で実体のパスにする。以降は字面のパスを使わない
+    - 新しく作ったディレクトリとファイルを ``created`` に記録する。``rollback()`` はその記録にあるものだけを
+      消す (ファイルは unlink、ディレクトリは空のときだけ rmdir)。前から在った物は、どの経路でも消さない
+    - 既定では既に在るファイルに上書きしない (``replace=True`` のときだけ置き換える)
     """
-    ensure_within(path, root)
-    payload = dump_json(data).encode("utf-8")
-    if path.is_symlink():
-        path = path.resolve()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        mode = stat.S_IMODE(path.stat().st_mode)
-    except FileNotFoundError:
-        mode = 0o666 & ~_current_umask()
-    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", dir=str(path.parent))
-    try:
+
+    def __init__(self, root: Path):
+        self.root = root
+        self.created: list[Path] = []
+
+    def real(self, path: Path) -> Path:
+        return resolve_within(path, self.root)
+
+    def _make_dirs(self, real: Path) -> None:
+        """実体のパス real までの無いディレクトリを、上から 1 段ずつ作って記録する。"""
+        missing: list[Path] = []
+        current = real
+        while not os.path.lexists(current):
+            missing.append(current)
+            current = current.parent
+        for directory in reversed(missing):
+            resolve_within(directory, self.root)  # root の親を作らない (root 自身は作ってよい)
+            directory.mkdir()  # exist_ok にしない: 別の誰かが作った物を自分の物として記録しない
+            self.created.append(directory)
+
+    def make_dir(self, path: Path, *, new: bool = False) -> Path:
+        """ディレクトリを作り、実体のパスを返す。new=True なら、既に在るとき FileExistsError (何も作らない)。"""
+        real = self.real(path)
+        if new and os.path.lexists(real):
+            raise FileExistsError(errno.EEXIST, "既に在る", str(real))
+        self._make_dirs(real)
+        return real
+
+    def write_text(self, path: Path, text: str, *, replace: bool = False) -> Path:
+        """UTF-8 のテキストを書く。書けない文字 (不正なバイトの引数など) はファイルを作る前に失敗させる。"""
+        return self._write(path, text.encode("utf-8"), replace=replace)
+
+    def write_json(self, path: Path, data: object, *, replace: bool = False) -> Path:
+        """字下げ 2・UTF-8・末尾改行の JSON を書く。
+
+        replace=True で既存のファイルを置き換えるときは、同じディレクトリに一時ファイルを書いてから置き換え
+        (途中で落ちても壊れた JSON を残さない)、mode を保つ。path が root の内側を指す symlink なら、リンク先を
+        置き換える (symlink は残る)。新しいファイルは umask に従う (`open()` で作るのと同じ)。
+        """
+        return self._write(path, dump_json(data).encode("utf-8"), replace=replace)
+
+    def _write(self, path: Path, payload: bytes, *, replace: bool) -> Path:
+        real = self.real(path)
+        self._make_dirs(real.parent)
+        if replace and real.is_file():
+            mode = stat.S_IMODE(real.stat().st_mode)
+            fd, tmp = tempfile.mkstemp(prefix=f".{real.name}.", dir=str(real.parent))
+            try:
+                with os.fdopen(fd, "wb") as f:
+                    f.write(payload)
+                os.chmod(tmp, mode)
+                os.replace(tmp, real)
+            except BaseException:
+                if os.path.exists(tmp):
+                    os.unlink(tmp)
+                raise
+            return real
+        # 新しいファイルは O_EXCL で作る (既に在れば FileExistsError。既存のファイルには上書きしない)
+        fd = os.open(real, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+        self.created.append(real)
         with os.fdopen(fd, "wb") as f:
             f.write(payload)
-        os.chmod(tmp, mode)
-        os.replace(tmp, path)
-    except BaseException:
-        if os.path.exists(tmp):
-            os.unlink(tmp)
-        raise
+        return real
+
+    def rollback(self) -> None:
+        """この実行が作ったものを、作った順の逆に消す。記録に無いものは消さない。"""
+        for path in reversed(self.created):
+            try:
+                if path.is_dir() and not path.is_symlink():
+                    path.rmdir()  # 空のときだけ消える (rmtree しない)
+                else:
+                    path.unlink()
+            except OSError:
+                pass
+        self.created.clear()
 
 
 # --- `claude plugin validate` の出力 ------------------------------------------------
