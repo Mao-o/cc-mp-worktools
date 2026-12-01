@@ -11,14 +11,18 @@
 - ディレクトリ単位の固定 (aws / gcloud の環境変数・firebase の `firebase use` の記録) は、どの service も固定とみなさない
 - 飛ばした結果が CLI の呼び出しでない形 (`env $(x) cd sub` / `env $(x) node a.js` / `env $(x)`) と gh の呼び出しは、
   0.36.8 と同じ候補のまま
+- 飛ばす読みは、飛ばさない読み (0.36.9 と同じ分解。`_ENV_OPERAND_SKIP = False`) と並べて使う
+  (`extract_candidate_readings`)。0.36.9 の候補・照合の env・印は、どの形でも全部残る (`SupersetPropertyTests`)
 - 代入の形の語 (`env X=$(/usr/bin/firebase deploy) aws ...`)・語の頭のリダイレクト (`env FOO=1 2>$LOG aws ...`)・
-  basename が CLI の名前になる語 (`env $D/aws gcloud ...`) は飛ばさない (0.36.9 と同じ候補と判定)。置換の中の
-  パス付き CLI の語 (`env $(/usr/bin/firebase deploy) aws ...`) は、置換の中の CLI と後ろの CLI の両方を候補にする
+  パス付きのコマンドの語 (`env $D/aws gcloud ...` / `env $D/sudo aws ...`) は飛ばさない (印も候補も 0.36.9 と同じ)。
+  置換の中のパス付き CLI の語 (`env $(/usr/bin/firebase deploy) aws ...`) は飛ばし、後ろの CLI も候補にする
 """
 from __future__ import annotations
 
 import json
 import os
+import random
+import re
 import shutil
 import tempfile
 import unittest
@@ -27,9 +31,10 @@ from unittest import mock
 
 import _testutil  # noqa: F401
 
-from core import workdir  # noqa: E402
+from core import command_parser, workdir  # noqa: E402
 from core.command_parser import (  # noqa: E402
     UNKNOWN_ENV,
+    extract_candidate_readings,
     extract_candidates,
     unread_env_candidates,
 )
@@ -86,16 +91,44 @@ class _Readings(unittest.TestCase):
             self.fail(f"例外: {e!r}")
         return cands, unread
 
+    def _kept(self, command):
+        """飛ばさない読み (0.36.9 と同じ分解) の候補と印。"""
+        with mock.patch.object(command_parser, "_ENV_OPERAND_SKIP", False):
+            return self._read(command)
+
+    def _want(self, command, cands, unread):
+        """飛ばす読みの候補 `cands` と印 `unread` の後ろに、飛ばさない読みにだけある候補を足し、印の和を取ったもの
+        (`extract_candidate_readings` が並べる 2 つの読み)。"""
+        kept, kept_unread = self._kept(command)
+        want = list(cands) + [c for c in kept if c not in cands]
+        marks = {c: set(k) for c, k in unread.items()}
+        for c, keys in kept_unread.items():
+            marks.setdefault(c, set()).update(keys)
+        return want, marks
+
+    def _want_names(self, command, names):
+        """`_want` の候補の文字列だけの形。"""
+        kept, _unread = self._kept(command)
+        return list(names) + [c for c, _e in kept if c not in names]
+
 
 class UnreadableOperandTests(_Readings):
     def test_marker_is_the_workdir_any_env(self):
         self.assertEqual(UNKNOWN_ENV, ANY)
 
+    def test_kept_reading_is_appended(self):
+        """飛ばさない読みの候補 (0.36.9 の候補) は、飛ばす読みの候補の後ろに残る。"""
+        command = f"env $(cat .env | xargs) {AWS}"
+        self.assertEqual(
+            self._read(command), ([(AWS, {}), (f"$(cat .env | xargs) {AWS}", {})], {AWS: {ANY}})
+        )
+        self.assertEqual(self._kept(command), ([(f"$(cat .env | xargs) {AWS}", {})], {}))
+
     def test_each_unreadable_operand(self):
         for operand in UNREADABLE:
             command = f"env {operand} {AWS}"
             with self.subTest(command=command):
-                self.assertEqual(self._read(command), ([(AWS, {})], {AWS: {ANY}}))
+                self.assertEqual(self._read(command), self._want(command, [(AWS, {})], {AWS: {ANY}}))
 
     def test_each_cli_name(self):
         """飛ばした後ろが CLI の名前 (gh を除く) なら候補にする。"""
@@ -105,7 +138,7 @@ class UnreadableOperandTests(_Readings):
         ):
             command = f"env $(cat .env | xargs) {cli}"
             with self.subTest(command=command):
-                self.assertEqual(self._read(command), ([(cli, {})], {cli: {ANY}}))
+                self.assertEqual(self._read(command), self._want(command, [(cli, {})], {cli: {ANY}}))
 
     def test_operands_around_assignments_and_redirects(self):
         for command, want_env in (
@@ -129,31 +162,29 @@ class UnreadableOperandTests(_Readings):
             (f"env $(x) env FOO=1 $(y) {AWS}", {"FOO": "1"}),
         ):
             with self.subTest(command=command):
-                self.assertEqual(self._read(command), ([(AWS, want_env)], {AWS: {ANY}}))
+                self.assertEqual(self._read(command), self._want(command, [(AWS, want_env)], {AWS: {ANY}}))
 
     def test_many_operands_in_one_round(self):
         """読めない語と代入の並びは 1 回の剥がしで全部飛ばす (語ごとに剥がしの回数 (上限 8) を使わない)。"""
-        many = " ".join(f"$({c})" for c in "abcdefghij")
-        self.assertEqual(self._read(f"env {many} {AWS}"), ([(AWS, {})], {AWS: {ANY}}))
-        mixed = "$(a) FOO=1 $(b) $(c) FOO=2 " + " ".join(f"$({c})" for c in "defghij")
-        self.assertEqual(self._read(f"env {mixed} {AWS}"), ([(AWS, {"FOO": "2"})], {AWS: {ANY}}))
+        many = f"env {' '.join(f'$({c})' for c in 'abcdefghij')} {AWS}"
+        self.assertEqual(self._read(many), self._want(many, [(AWS, {})], {AWS: {ANY}}))
+        mixed = f"env $(a) FOO=1 $(b) $(c) FOO=2 {' '.join(f'$({c})' for c in 'defghij')} {AWS}"
+        self.assertEqual(self._read(mixed), self._want(mixed, [(AWS, {"FOO": "2"})], {AWS: {ANY}}))
 
     def test_unreadable_assignment_after_the_operand_keeps_its_own_mark(self):
-        self.assertEqual(
-            self._read(f"env $(x) X=$(cat f) {AWS}"), ([(AWS, {})], {AWS: {ANY, "X"}})
-        )
+        command = f"env $(x) X=$(cat f) {AWS}"
+        self.assertEqual(self._read(command), self._want(command, [(AWS, {})], {AWS: {ANY, "X"}}))
         # 置換の中のパス付きコマンドの値は 0.29.9 の読みも足す (`_LEGACY_VALUE_SEEN`)。その読みは代入の語で止まり (代入の
         # 形の語は飛ばさない)、置換の中の firebase (実際に走る) を 0.29.9 と同じく候補にする
         fb = f"firebase deploy) {AWS}"
+        command = f"env $(x) X=$(/usr/bin/firebase deploy) {AWS}"
         self.assertEqual(
-            self._read(f"env $(x) X=$(/usr/bin/firebase deploy) {AWS}"),
-            ([(AWS, {}), (fb, {})], {AWS: {ANY, "X"}, fb: {ANY}}),
+            self._read(command), self._want(command, [(AWS, {}), (fb, {})], {AWS: {ANY, "X"}, fb: {ANY}})
         )
 
     def test_path_command_in_a_substitution_operand(self):
-        """置換の中のパス付きコマンドの語 (`$(/usr/bin/firebase deploy)`) は、既定の読みで飛ばして後ろの CLI を候補にし、
-        0.29.9 の読みで置換の中の CLI も候補に残す (実際のシェルではどちらも走る。0.36.9 は置換の中の CLI だけを
-        basename で候補にしていた)。"""
+        """置換の中のパス付きコマンドの語 (`$(/usr/bin/firebase deploy)`) は飛ばして後ろの CLI を候補にする。置換の中の
+        CLI (0.36.9 が basename で候補にしていた) は、飛ばさない読みが候補に残す (実際のシェルではどちらも走る)。"""
         for operand, inner in (
             ("$(/usr/bin/firebase deploy)", "firebase deploy)"),
             ("`/usr/bin/firebase deploy`", "firebase deploy`"),
@@ -163,18 +194,21 @@ class UnreadableOperandTests(_Readings):
             command = f"env {operand} {AWS}"
             with self.subTest(command=command):
                 self.assertEqual(self._read(command), ([(AWS, {}), (f"{inner} {AWS}", {})], {AWS: {ANY}}))
-        # 前に読めない語があれば、置換の中の CLI の候補にも印が付く (前の語の展開の結果が env の引数になる)
-        fb = f"firebase deploy) {AWS}"
+        # 前に読めない語がある形は、0.36.9 と同じく置換の中の CLI を候補にしない (0.36.9 の候補は `$(x) ...`)
+        command = f"env $(x) $(/usr/bin/firebase deploy) {AWS}"
         self.assertEqual(
-            self._read(f"env $(x) $(/usr/bin/firebase deploy) {AWS}"),
-            ([(AWS, {}), (fb, {})], {AWS: {ANY}, fb: {ANY}}),
+            self._read(command),
+            ([(AWS, {}), (f"$(x) $(/usr/bin/firebase deploy) {AWS}", {})], {AWS: {ANY}}),
         )
 
     def test_command_word_with_a_path_after_the_operand(self):
-        """0.36.9 の読みが basename で CLI と読む語 (`$D/aws`) は env が起動するコマンドの語で、飛ばさない (後ろの
-        `gcloud` は aws の引数)。"""
+        """パス付きのコマンドの語 (`$D/aws` / `$D/sudo`) は env が起動するコマンドの語で、飛ばさない (後ろの `gcloud` は
+        aws の引数。sudo は env を scrub する)。"""
         cand = "aws gcloud run deploy x"
-        self.assertEqual(self._read("env $(x) $D/aws gcloud run deploy x"), ([(cand, {})], {cand: {ANY}}))
+        command = "env $(x) $D/aws gcloud run deploy x"
+        self.assertEqual(self._read(command), self._want(command, [(cand, {})], {cand: {ANY}}))
+        command = f"env $(x) FOO=1 $D/sudo {AWS}"
+        self.assertEqual(self._read(command), self._want(command, [(AWS, {})], {}))
 
     def test_firebase_tools_and_versioned_names(self):
         """`npx firebase-tools` / `firebase@<版>` も firebase の CLI と数える (`services/firebase.py` の `_CLI`)。"""
@@ -188,41 +222,42 @@ class UnreadableOperandTests(_Readings):
             ("env $(cat .env) wrangler@3 deploy", "wrangler@3 deploy"),
         ):
             with self.subTest(command=command):
-                self.assertEqual(self._read(command), ([(cand, {})], {cand: {ANY}}))
+                self.assertEqual(self._read(command), self._want(command, [(cand, {})], {cand: {ANY}}))
 
-    def test_gh_token_after_the_operand_keeps_the_line_reading(self):
-        """飛ばした語の後ろの gh の token / host の代入 (効くのは gh 以外の CLI) で、heredoc の行を 0.29.9 の読みに回さない
-        (同じ行の `X=$(date) kubectl ...` の kubectl を候補に残す)。"""
+    def test_gh_token_after_the_operand_keeps_the_kept_reading(self):
+        """飛ばした語の後ろの gh の token / host の代入 (`GH_TOKEN=$(y)`) は、gh の段がある heredoc の行を 0.29.9 の読みに
+        回す (飛ばす読みでは、同じ行の `X=$(date) kubectl ...` を剥がさない)。kubectl は飛ばさない読みが候補に残す。"""
         k = "kubectl apply -f x.yaml"
-        for first, cand in (
-            ("env $(x) GH_TOKEN=$(y) wrangler deploy", "wrangler deploy"),
-            ("env $(x) GH_TOKEN=$T aws s3 cp c s3://b/k", "aws s3 cp c s3://b/k"),
-            ("env $(x) GH_HOST=$(h) gcloud run deploy x", "gcloud run deploy x"),
+        for first in (
+            "env $(x) GH_TOKEN=$(y) wrangler deploy",
+            "env $(x) GH_TOKEN=$T aws s3 cp c s3://b/k",
+            "env $(x) GH_HOST=$(h) gcloud run deploy x",
         ):
             command = f"cat <<EOF && {first} && gh pr create && X=$(date) {k}\nbody\nEOF"
             with self.subTest(command=command):
                 got, unread = self._read(command)
-                self.assertEqual([c for c, _e in got], ["cat", cand, "gh pr create", k])
+                self.assertIn((k, {}), got)
                 self.assertEqual(unread.get(k), {"X"})
 
     def test_self_reference_after_the_operand_is_read_as_the_hook_env(self):
         """飛ばした語の後ろの自己参照の代入は、前置きの代入と同じく hook の env の値のままと読む (v0.36.5 の読み)。"""
+        command = f"env $(x) AWS_PROFILE=$AWS_PROFILE {AWS}"
         with mock.patch.dict(os.environ, {"AWS_PROFILE": "dev"}):
-            self.assertEqual(
-                self._read(f"env $(x) AWS_PROFILE=$AWS_PROFILE {AWS}"), ([(AWS, {})], {AWS: {ANY}})
-            )
+            self.assertEqual(self._read(command), self._want(command, [(AWS, {})], {AWS: {ANY}}))
 
     def test_later_segments_are_read_as_before(self):
         """前のセグメントで飛ばした印を、後ろのセグメントに持ち越さない (後ろの heredoc の行の `cat` を、飛ばした
         env が起動する段と読んで読み直すと、その行の aws が消える)。"""
+        command = f"env $(x) {AWS}; X=$(date) gh pr create"
         self.assertEqual(
-            self._read(f"env $(x) {AWS}; X=$(date) gh pr create"),
-            ([(AWS, {}), ("gh pr create", {})], {AWS: {ANY}, "gh pr create": {"X"}}),
+            self._read(command),
+            self._want(command, [(AWS, {}), ("gh pr create", {})], {AWS: {ANY}, "gh pr create": {"X"}}),
         )
         k2 = "aws s3 rm s3://b/k2"
+        command = f"env $(x) {AWS}; cat <<EOF && env $(y) {k2}\nbody\nEOF"
         self.assertEqual(
-            self._read(f"env $(x) {AWS}; cat <<EOF && env $(y) {k2}\nbody\nEOF"),
-            ([(AWS, {}), ("cat", {}), (k2, {})], {AWS: {ANY}, k2: {ANY}}),
+            self._read(command),
+            self._want(command, [(AWS, {}), ("cat", {}), (k2, {})], {AWS: {ANY}, k2: {ANY}}),
         )
 
     def test_wrappers_after_the_operand(self):
@@ -239,11 +274,12 @@ class UnreadableOperandTests(_Readings):
             (f"env $(cat .env) sudo -E {AWS}", AWS),
         ):
             with self.subTest(command=command):
-                self.assertEqual(self._read(command), ([(cand, {})], {cand: {ANY}}))
+                self.assertEqual(self._read(command), self._want(command, [(cand, {})], {cand: {ANY}}))
 
     def test_sudo_after_the_operand_scrubs_the_mark(self):
         """env を scrub する sudo の後ろの CLI には、展開した値が届かない (前置きの代入と同じ)。"""
-        self.assertEqual(self._read(f"env $(cat .env) sudo {AWS}"), ([(AWS, {})], {}))
+        command = f"env $(cat .env) sudo {AWS}"
+        self.assertEqual(self._read(command), self._want(command, [(AWS, {})], {}))
 
     def test_wrappers_before_env(self):
         for command in (
@@ -255,7 +291,7 @@ class UnreadableOperandTests(_Readings):
             f"\\env $(cat .env) {AWS}",
         ):
             with self.subTest(command=command):
-                self.assertEqual(self._read(command), ([(AWS, {})], {AWS: {ANY}}))
+                self.assertEqual(self._read(command), self._want(command, [(AWS, {})], {AWS: {ANY}}))
 
     def test_syntax_around(self):
         """(コマンド, 候補の並び, 印の付く候補)。"""
@@ -280,8 +316,8 @@ class UnreadableOperandTests(_Readings):
         ):
             with self.subTest(command=command):
                 got, unread = self._read(command)
-                self.assertEqual([c for c, _e in got], cands)
-                self.assertEqual(unread, {marked: {ANY}})
+                self.assertEqual([c for c, _e in got], self._want_names(command, cands))
+                self.assertEqual(unread, self._want(command, [], {marked: {ANY}})[1])
 
     def test_only_the_stages_env_runs_are_marked(self):
         """heredoc の行の後ろの段は外のシェルで走る (env の値が届かない) ので印を付けない。シェル経由 wrapper に渡す
@@ -307,7 +343,7 @@ class UnreadableOperandTests(_Readings):
         ):
             with self.subTest(command=command):
                 got, unread = self._read(command)
-                self.assertEqual(unread, want)
+                self.assertEqual(unread, self._want(command, [], want)[1])
 
 
 class UnchangedTests(_Readings):
@@ -349,10 +385,17 @@ class UnchangedTests(_Readings):
         (f'env FOO=1 >"$OUT" {AWS}', [(AWS, {"FOO": "1"})], {}),
         (f'env FOO=1 <<<"$x" {AWS}', [(AWS, {"FOO": "1"})], {}),
         (f"env FOO=1 &>$L {AWS}", [(AWS, {"FOO": "1"})], {}),
-        # 0.36.9 の読みが basename で CLI と読む語 (env が起動するコマンドの語。後ろの gcloud は aws の引数)
+        # パス付きのコマンドの語 (env が起動するコマンドの語。0.36.9 と同じく basename に揃えて読む。後ろの gcloud は
+        # aws の引数、sudo は前までの env と印を捨てる)
         ("env $D/aws gcloud run deploy x", [("aws gcloud run deploy x", {})], {}),
         ("env $HOME/bin/gh pr create", [("gh pr create", {})], {}),
         ("env $D/gh aws s3 ls", [("gh aws s3 ls", {})], {}),
+        ("env $(x)/aws gcloud run deploy x", [("aws gcloud run deploy x", {})], {}),
+        (f"AWS_PROFILE=prod env $D/sudo {AWS}", [(AWS, {})], {}),
+        (f"env AWS_PROFILE=prod $D/sudo {AWS}", [(AWS, {})], {}),
+        (f"env FOO=1 $D/nohup {AWS}", [(AWS, {"FOO": "1"})], {}),
+        ("watch 'env $D/kubectl; aws s3 ls'", [("kubectl", {}), ("aws s3 ls", {})], {}),
+        ("npx -c 'env $D/aws; gcloud config list'", [("aws", {}), ("gcloud config list", {})], {}),
         # option 付きの env は剥がさない (README の守らない範囲)
         (f"env -u X {AWS}", [(f"env -u X {AWS}", {})], {}),
         (f"env -i {AWS}", [(f"env -i {AWS}", {})], {}),
@@ -426,8 +469,9 @@ class UnchangedTests(_Readings):
 
     def test_gh_outside_the_env_is_still_read(self):
         """飛ばした env が起動しない段の gh は 0.29.9 の読みに回さない (同じ行の aws も照合する)。"""
-        got, unread = self._read(f"cat <<EOF && env $(x) {AWS} && gh pr create\nbody\nEOF")
-        self.assertEqual([c for c, _e in got], ["cat", AWS, "gh pr create"])
+        command = f"cat <<EOF && env $(x) {AWS} && gh pr create\nbody\nEOF"
+        got, unread = self._read(command)
+        self.assertEqual([c for c, _e in got], self._want_names(command, ["cat", AWS, "gh pr create"]))
         self.assertEqual(unread, {AWS: {ANY}})
 
     def test_external_cd_is_not_followed(self):
@@ -510,6 +554,9 @@ KEPT = [
     f'env FOO=1 <<<"$x" {AWS}',
     f"env FOO=1 &>$L {AWS}",
     f"env $D/{AWS}",
+    # パス付きの sudo の語 (sudo が前置きの代入を scrub する。`sudo aws ...` と同じ判定)
+    f"AWS_PROFILE=prod env $D/sudo {AWS}",
+    f"env AWS_PROFILE=prod $D/sudo {AWS}",
 ]
 
 
@@ -637,6 +684,156 @@ class RegisteredTests(_Base):
         decision, seen = self._verify("github", "env $(cat .env) gh pr create", result="不一致")
         self.assertEqual(decision, ("allow", ""))
         self.assertEqual(seen, [])
+
+    def test_path_sudo_is_verified_with_the_scrubbed_env(self):
+        """パス付きの sudo の語 (`env $D/sudo aws ...`) は飛ばさない。sudo は env を scrub するので、前の代入の値 (`prod`)
+        では照合しない (0.36.9 と同じく hook の env で 1 回)。"""
+        self._write_accounts({"aws": "123456789012"})
+        for command in (f"AWS_PROFILE=prod env $D/sudo {AWS}", f"env AWS_PROFILE=prod $D/sudo {AWS}"):
+            with self.subTest(command=command):
+                decision, seen = self._verify("aws", command)
+                self.assertEqual(decision, ("allow", ""))
+                self.assertEqual([env.get("AWS_PROFILE") for env in seen], ["dev"])
+
+    def test_cli_in_a_substitution_after_an_unread_value(self):
+        """前に値を読めない代入 (`X=$(date)`) がある形も、置換の中のパス付き CLI (実際に走る) を照合する (0.36.9 と同じ)。"""
+        self._write_accounts({"aws": "123456789012", "firebase": "proj"})
+        for command in (
+            "env X=$(date) $(/usr/bin/firebase deploy) aws s3 ls",
+            "X=$(date) env $(/usr/bin/firebase deploy) aws s3 ls",
+        ):
+            with self.subTest(command=command):
+                seen = []
+
+                def fake(expected, project_dir, env=None, context=None):
+                    seen.append(expected)
+                    return "不一致"
+
+                cache_tmp = Path(tempfile.mkdtemp(dir=self.tmp))
+                with mock.patch("services.firebase.verify", side_effect=fake), mock.patch(
+                    "services.aws.verify", return_value=None
+                ), mock.patch.dict(os.environ, {"TMPDIR": str(cache_tmp)}):
+                    decision, reason = self._decision(command)
+                self.assertEqual(decision, "deny", reason)
+                self.assertEqual(seen, ["proj"])
+
+
+class KeptReadingTests(_Readings):
+    """飛ばす読みを止める・変える前置き (値を読めない代入・パス付きの sudo・シェル経由の wrapper の中身) と組み合わせた
+    形でも、0.36.9 の候補が残る (マージ前レビューの再現の形)。"""
+
+    def test_reading_counts(self):
+        """同じ結果の読みは並べない。シェルの読みの数 (`legacy_values=False`。`sure_chdirs` が使う) は 0.36.9 と同じ。"""
+        self.assertEqual(len(extract_candidate_readings("env $(cat .env) cd sub")), 1)
+        self.assertEqual(len(extract_candidate_readings(f"env $(x) {AWS}")), 2)
+        self.assertEqual(len(extract_candidate_readings(f"env $(x) {AWS}", legacy_values=False)), 1)
+        # 飛ばす読みだけが ANSI-C の読みと割れる形 (飛ばす読みのシェルの読みは 2 つ、0.36.9 の読みは 1 つ)
+        command = "env $'\\x4\\n\\'' aws m481x1# $'\\"
+        with mock.patch.object(command_parser, "_ENV_OPERAND_SKIP", False):
+            kept = len(extract_candidate_readings(command, legacy_values=False))
+        self.assertEqual(kept, 1)
+        self.assertEqual(len(extract_candidate_readings(command, legacy_values=False)), kept)
+
+    def test_cd_stays_sure(self):
+        """語を飛ばしても、`cd` を確実とみなすかは 0.36.9 と同じ (後ろの firebase を移動後だけで確かめる)。"""
+        for command in (f"cd sub && env $(cat .env) {AWS} | tail", "cd sub && env $(cat .env) aws s3 ls && firebase deploy | tail"):
+            with self.subTest(command=command):
+                self.assertEqual(workdir.sure_chdirs(command), frozenset({"cd sub"}))
+
+    def test_cli_in_a_substitution_after_an_unread_value(self):
+        for command, inner in (
+            (f"env X=$(date) $(/usr/bin/firebase deploy) {AWS}", f"firebase deploy) {AWS}"),
+            (f"X=$(date) env $(/usr/bin/firebase deploy) {AWS}", f"firebase deploy) {AWS}"),
+            (f"env X=`date` `/usr/bin/firebase deploy` {AWS}", f"firebase deploy` {AWS}"),
+            ("env TS=$(date +%s) $(./bin/aws s3 rm s3://b/k) kubectl get pods", "aws s3 rm s3://b/k) kubectl get pods"),
+            (f"env GH_TOKEN=$(gh auth token) $(/usr/bin/kubectl delete ns x) {AWS}", f"kubectl delete ns x) {AWS}"),
+            (f"AWS_PROFILE=$(cat .p) env $(/usr/bin/gcloud projects delete p) {AWS}", f"gcloud projects delete p) {AWS}"),
+            (f"env X=${{Y:- a}} $(/usr/bin/firebase deploy) {AWS}", f"firebase deploy) {AWS}"),
+            (f"X=$(date) watch 'env $(/usr/bin/firebase deploy) {AWS}'", f"firebase deploy) {AWS}"),
+            (f"cat <<EOF && X=$(date) env $(/usr/bin/firebase deploy) {AWS}\nbody\nEOF", f"firebase deploy) {AWS}"),
+        ):
+            with self.subTest(command=command):
+                got, _unread = self._read(command)
+                self.assertIn(inner, [c for c, _e in got])
+                # 後ろの CLI (飛ばす読みの候補) も残る
+                self.assertIn(AWS if "kubectl get" not in command else "kubectl get pods", [c for c, _e in got])
+
+    def test_path_command_word_before_a_separator_in_a_shell_wrapper(self):
+        for command, cand in (
+            ("watch 'env $D/kubectl; aws s3 ls'", "kubectl"),
+            ("watch 'env ${D}/gh; aws s3 ls'", "gh"),
+            ("npx -c 'env $D/aws; gcloud config list'", "aws"),
+        ):
+            with self.subTest(command=command):
+                self.assertIn(cand, [c for c, _e in self._read(command)[0]])
+
+
+# 性質のテストの語彙: 飛ばす読みの起動条件 (読めない語) × その読みを止める・変える前置き
+_PROP_PREFIX = [
+    "", "X=$(date) ", "AWS_PROFILE=$(cat .p) ", "GH_TOKEN=$(y) ", "X=`date` ", "X=${Y:- a} ", "A=1 ", "sudo ",
+    "$D/sudo ", "nohup ", "X=$(date) nohup ", "time ", "cat <<EOF && ", "watch '", "X=$(date) watch '", "npx -c '",
+    "cd sub && ", "echo $'\\'' ; ", "a=(1 2)# ; ", "echo ${x:-{} #}; ",
+]
+_PROP_ENV = [
+    "env ", "env A=1 ", "env X=$(date) ", "env X=`date` ", "env GH_TOKEN=$(y) ", "env 2>$LOG ", "env AWS_PROFILE=dev ",
+    "env X=${Y:- a} ",
+]
+_PROP_OPS = [
+    "$(x) ", "$V ", '"$V" ', "`x` ", "$(cat .env | xargs) ", "$D/aws ", "$D/sudo ", "$D/nohup ", "${D}/gh ",
+    "$(x)/aws ", "$(/usr/bin/aws s3 rm s3://b/k) ", "`/usr/bin/firebase deploy` ", "$(./bin/kubectl delete ns x) ",
+    "$(/usr/bin/sudo aws s3 rm s3://b/k) ", "$(/bin/date +%s) ", "$(/usr/bin/gh pr merge 1) ", "A=$(y) ", "2>$LOG ",
+    ">$OUT ", "GH_TOKEN=$(z) ", "AWS_PROFILE=prod ", "$D/kubectl; ",
+]
+_PROP_TAIL = [
+    "aws s3 ls", "gcloud run deploy x", "gh pr create", "kubectl apply -f x.yaml", "firebase deploy",
+    "npx firebase-tools deploy", "wrangler deploy", "node a.js", "cd sub", "",
+]
+_PROP_SUFFIX = ["", " && gh pr list", " && X=$(date) kubectl apply -f x.yaml", "; aws s3 rm s3://b/k"]
+_CLI = re.compile(r"(?:aws|gcloud|kubectl|gh|firebase(?:-tools)?(?:@\S+)?|wrangler(?:@\S+)?|cf(?:@\S+)?)(?=\s|$)")
+
+
+def _prop_commands(n: int, seed: int) -> list[str]:
+    rng = random.Random(seed)
+    out = []
+    for _ in range(n):
+        prefix, env = rng.choice(_PROP_PREFIX), rng.choice(_PROP_ENV)
+        ops = "".join(rng.choice(_PROP_OPS) for _ in range(rng.randrange(3)))
+        tail, suffix = rng.choice(_PROP_TAIL), rng.choice(_PROP_SUFFIX)
+        body = (env + ops + tail).rstrip()
+        if prefix.endswith("'"):
+            command = prefix + (body + suffix).replace("'", "") + "'"
+        else:
+            command = prefix + body + suffix
+        if "<<" in prefix:
+            command += "\nbody\nEOF"
+        out.append(command)
+    return out
+
+
+class SupersetPropertyTests(_Readings):
+    """既定の読み (`extract_candidates`) が候補にする CLI・照合の env・印は、語を飛ばさない読み (0.36.9 と同じ分解) の
+    ものを全部含む (固定 seed の組み合わせ。旧版なしで回る)。"""
+
+    def test_kept_reading_is_contained(self):
+        changed = 0
+        for command in _prop_commands(1500, 1201):
+            with self.subTest(command=command):
+                got, unread = self._read(command)
+                kept, kept_unread = self._kept(command)
+                changed += got != kept
+                clis = {c.split(None, 1)[0] for c, _e in got if _CLI.match(c)}
+                kept_clis = {c.split(None, 1)[0] for c, _e in kept if _CLI.match(c)}
+                self.assertLessEqual(kept_clis, clis)
+                # 照合の env (候補と env の組) も落とさない
+                pairs = [(c, e) for c, e in got if _CLI.match(c)]
+                for pair in kept:
+                    if _CLI.match(pair[0]):
+                        self.assertIn(pair, pairs)
+                # 印も落とさない (印が減ると固定の判定が緩む)
+                for cand, keys in kept_unread.items():
+                    self.assertLessEqual(keys, unread.get(cand, set()), cand)
+        # 組み合わせの多くで飛ばす読みが効いている (空回りの性質テストにしない)
+        self.assertGreater(changed, 250)
 
 
 if __name__ == "__main__":

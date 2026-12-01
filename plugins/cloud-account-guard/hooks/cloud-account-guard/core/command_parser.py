@@ -1676,8 +1676,11 @@ _ENV_UNREADABLE_CHARS = "$`"
 # `_normalize_segment_chdir` の 1 回の呼び出しで、上の語を飛ばしたか (`_segment_candidates_once` が呼び出しの前に
 # 下ろして、後で読む)。
 _ENV_OPERANDS_SKIPPED = False
-# 上の語を飛ばす読みか。`_segment_candidates` が、飛ばした結果に CLI でない候補が出たセグメントを読み直す間だけ False。
+# 上の語を飛ばす読みか。`_segment_candidates` が、飛ばした結果に CLI でない候補が出たセグメントを読み直す間と、
+# `extract_candidate_readings` が 0.36.9 の読みを取り直す間だけ False。
 _ENV_OPERAND_SKIP = True
+# 分解の間に、上の語を飛ばしたか (`extract_candidate_readings` が 0.36.9 の読みを足す印。v0.36.10)。
+_ENV_OPERANDS_USED = False
 # 語の頭のリダイレクト (`2>$LOG` / `>"$OUT"` / `<<<"$x"` / `&>$L`。`core/workdir.py` の `_REDIRECT_WORD` が当たる語の頭と
 # 同じ)。env の引数ではなく、次のラウンドの `_strip_leading_syntax` が剥がす (v0.36.10)。
 _REDIRECT_WORD_HEAD = re.compile(r"[0-9]*[<>]|&>")
@@ -1686,15 +1689,17 @@ _REDIRECT_WORD_HEAD = re.compile(r"[0-9]*[<>]|&>")
 def _unreadable_env_operand_rest(cmd: str) -> str | None:
     """`cmd` の頭の語が env の名前=値と読めない引数 (`_ENV_UNREADABLE_CHARS`) なら、その後ろ (無ければ空文字)。
 
-    次の語は `$` か backtick があっても飛ばさない (v0.36.10。0.36.9 と同じに読む):
-    - 代入の形の語 (`X=$(cmd)`)。代入かどうかは `_parse_leading_env` が決める。0.29.9 の読みはその関数が値に `$(` の
-      ある代入で意図して止まり、置換の中のパス付き CLI を候補にする (`env X=$(/usr/bin/firebase deploy) aws ...` の
-      `firebase deploy) aws ...`)。飛ばすと、その CLI が消え、名前を読める形に印が付く
+    0.36.9 の候補は、飛ばすかどうかによらず `extract_candidate_readings` が飛ばさない読み (0.36.9 の読み) を並べて
+    残す。次の語は、飛ばすと名前を読める形に印を付けたり、走らない CLI を候補にしたりする (締める側に誤る) ので、
+    `$` か backtick があっても飛ばさない (v0.36.10):
+    - 代入の形の語 (`X=$(cmd)`)。代入かどうかは `_parse_leading_env` が決める (0.29.9 の読みはその関数が値に `$(` の
+      ある代入で止まる)。飛ばすと `env X=$(/bin/date +%s) aws ...` の aws に印が付き、固定の世界で止まる
     - 語の頭のリダイレクト (`env FOO=1 2>$LOG aws ...`)。次のラウンドの `_strip_leading_syntax` が剥がす
-    - 0.36.9 の読みが basename で CLI の候補にしていた語 (`env $D/aws gcloud ...` の `aws gcloud ...`。env はこの語を
-      コマンドとして起動する)。置換の中のパス付きコマンド (`$(/usr/bin/firebase deploy)`。`_inner_path_command`) は
-      別で、既定の読みでは飛ばして後ろの CLI を候補にし (`_skip_unreadable_env_operands` が 0.29.9 の読みを足す印を
-      立てる)、0.29.9 の読みでは飛ばさずに置換の中の CLI を候補にする (実際のシェルではどちらも走る)
+    - パス付きのコマンドの語 (`_strip_command_path` が basename に揃える語。`env $D/aws gcloud ...` /
+      `env $D/sudo aws ...`)。env はこの語をコマンドとして起動する (`gcloud` は aws の引数、sudo は env を scrub する)。
+      飛ばすと走らない CLI を候補にし、前の代入の値を sudo の後ろの CLI の照合に使う。置換の中のパス付きコマンド
+      (`$(/usr/bin/firebase deploy)`。`_inner_path_command`) は飛ばす (置換の中の CLI と後ろの CLI の両方が走る。
+      前者は 0.36.9 の読みが候補にする)
     """
     if _ASSIGNMENT_HEAD.match(cmd):
         return None
@@ -1702,10 +1707,7 @@ def _unreadable_env_operand_rest(cmd: str) -> str | None:
     word = cmd[:end]
     if not any(c in word for c in _ENV_UNREADABLE_CHARS) or _REDIRECT_WORD_HEAD.match(word):
         return None
-    if _inner_path_command(word.split(None, 1)[0]):
-        if _LEGACY_VALUE_READING:
-            return None
-    elif _bin_name(_strip_command_path(cmd)) in _BIN_RUNNER_NAMES:
+    if _strip_command_path(cmd) != cmd and not _inner_path_command(word.split(None, 1)[0]):
         return None
     return cmd[end:].lstrip()
 
@@ -1726,30 +1728,21 @@ def _skip_unreadable_env_operands(
     `env $(cat .env) FOO=1` / gh の `env $(cat .env) gh pr create`) は、`_segment_candidates` が `_ENV_OPERANDS_SKIPPED`
     を見て飛ばさずに読み直す (`_note_skipped_env_operands`。外部プログラムとして走る `cd` を移動と読む候補などを
     増やさない。gh は展開の結果が token / host の env を決めうるので照合しない)。
+    飛ばした読みは、0.36.9 の読み (飛ばさない読み) と並べて使う (`_ENV_OPERANDS_USED`。`extract_candidate_readings`)。
     """
-    global _ENV_OPERANDS_SKIPPED, _GH_UNREAD_SEEN, _LEGACY_VALUE_SEEN
+    global _ENV_OPERANDS_SKIPPED, _ENV_OPERANDS_USED
     if not _ENV_OPERAND_SKIP:
         return cmd, env
     rest = _unreadable_env_operand_rest(cmd)
     if rest is None:
         return cmd, env
     merged = dict(env)
-    # 飛ばした語の後ろの gh の token / host の代入 (`env $(x) GH_TOKEN=$(y) aws ...`) では、gh の候補を 0.29.9 の読みに回す
-    # 印を立てない (v0.36.10)。その代入が効くのは gh 以外の CLI (gh なら `_segment_candidates` が飛ばさずに読み直す)。
-    # 立てると `extract_candidates_with_separators` が heredoc の行のセグメントごと 0.29.9 の読みに置き換え、同じ行の
-    # 別の段 (`X=$(date) kubectl ...`) を剥がさなくなる
-    gh_seen = _GH_UNREAD_SEEN
     while rest is not None:
-        # 置換の中のパス付きコマンド (`$(/usr/bin/firebase deploy)`) を飛ばすときは、0.29.9 の読みも足す (v0.36.10。
-        # その読みでは飛ばさずに、置換の中の CLI を候補にする。`_unreadable_env_operand_rest`)
-        if _inner_path_command(cmd.split(None, 1)[0]):
-            _LEGACY_VALUE_SEEN = True
         cmd, more = _parse_leading_env(rest, home, unread, launch_env)
         merged.update(more)
         rest = _unreadable_env_operand_rest(cmd)
-    _GH_UNREAD_SEEN = gh_seen
     unread.add(UNKNOWN_ENV)
-    _ENV_OPERANDS_SKIPPED = True
+    _ENV_OPERANDS_SKIPPED = _ENV_OPERANDS_USED = True
     return cmd, merged
 
 
@@ -2732,10 +2725,37 @@ def extract_candidate_readings(
       0.36.7 の候補 (最初に値を飛ばした代入から後ろ) が置換の中のパス付き CLI を basename で拾っていた代入だけの行
       (`X=1 Y=$(/usr/bin/firebase deploy)`) を読んだとき、その読みを 0.36.7 までの読みでもう一度分解する。
       0.29.9 の読みと同じく、シェルの読み方ではないので `legacy_values=False` では足さない
+    - 0.36.9 の読み (env の引数を飛ばさない読み。v0.36.10): 上の読みのどれかが option の無い `env` の引数の
+      名前=値と読めない語を飛ばしたとき (`_ENV_OPERANDS_USED`。`_skip_unreadable_env_operands`)、飛ばさずに上の読みを
+      全部取り直して足す。取り直した読みは 0.36.9 の `extract_candidate_readings` の結果と同じなので、0.36.9 の読みの
+      候補と、その区切り・env はどれも残る (飛ばす読みは候補と印を足す側にだけ働く)。`legacy_values=False` では
+      取り直した読みだけを返す (語を飛ばすかはシェルの読み方の違いではないので、読みの数を 0.36.9 と同じにする。
+      `sure_chdirs` が読みの数で `cd` を確実とみなすかを決める)
 
     どれも既定の読みに足す側で、既定の読みの候補は減らない。読みごとに区切りの並びを保つので、
     `cd` の追跡 (`core/workdir.py`) は読みごとに辿る。
     """
+    global _ENV_OPERANDS_USED, _ENV_OPERAND_SKIP
+    saved = _ENV_OPERANDS_USED, _ENV_OPERAND_SKIP
+    _ENV_OPERANDS_USED = False
+    try:
+        readings = _candidate_readings(command, legacy_values)
+        if _ENV_OPERANDS_USED:
+            _ENV_OPERAND_SKIP = False
+            if not legacy_values:
+                return _candidate_readings(command, legacy_values)
+            for other in _candidate_readings(command, legacy_values):
+                if other not in readings:
+                    readings.append(other)
+    finally:
+        _ENV_OPERANDS_USED, _ENV_OPERAND_SKIP = saved
+    return readings
+
+
+def _candidate_readings(
+    command: str, legacy_values: bool,
+) -> list[list[tuple[str, dict[str, str], str]]]:
+    """`extract_candidate_readings` の、0.36.9 の読みを足す前の読みの列 (今の `_ENV_OPERAND_SKIP` で分解する)。"""
     global _LEGACY_VALUE_SEEN, _ASSIGNMENT_TAIL_SEEN
     saved_seen = (_LEGACY_VALUE_SEEN, _ASSIGNMENT_TAIL_SEEN)
     _LEGACY_VALUE_SEEN = _ASSIGNMENT_TAIL_SEEN = False

@@ -768,8 +768,10 @@ QUERY の不一致も止めたい場合は `accounts.local.json` に書く:
   引数のうち名前=値と読めない語 (`$` か backtick を含む語。`env $(cat .env | xargs) aws ...`) も飛ばして、後ろの CLI
   (gh を除く) を照合する。飛ばした後ろが CLI でない形 (`env $(cat .env) node app.js` / `env $(cat .env) cd sub`) は
   0.36.8 と同じく読む。代入の形の語 (`env X=$(cmd) aws ...`)・語の頭のリダイレクト (`env FOO=1 2>$LOG aws ...`)・
-  パス付きのコマンドの語 (`env $D/aws ...`) は読めない語に数えない。置換の中のパス付き CLI の語
-  (`env $(/usr/bin/firebase deploy) aws ...`) は、置換の中の firebase と後ろの aws の両方を照合する
+  パス付きのコマンドの語 (`env $D/aws ...` / `env $D/sudo aws ...`) は読めない語に数えない。語を飛ばす読みは、
+  飛ばさない読み (0.36.9 の読み) と並べて両方の候補を照合するので、0.36.9 が照合していた CLI と照合の env はそのまま
+  残る (置換の中のパス付き CLI の語 `env $(/usr/bin/firebase deploy) aws ...` は、置換の中の firebase と後ろの aws の
+  両方を照合する)
 - **実行ラッパ** (v0.9.0): `timeout` (先頭の DURATION 引数も消費) / `nice` /
   `stdbuf` / `setsid` / `caffeinate` / `watch` / `xargs`。
   `timeout 30 gh pr create` や `... | xargs -I{} gh pr close {}` の後段も検証する
@@ -1698,11 +1700,17 @@ hook は `hooks/hooks.json` の `timeout` (20 秒) を超えると Claude Code �
   しない)、シェル経由の wrapper の中身の段に CLI でないコマンドが並ぶ形 (`env $(cat .env) watch 'aws ... && echo done'`)、
   heredoc の宣言行に、読めない語を置いた env が CLI でないコマンドを起動する段が並ぶ形
   (`cat <<EOF > c.json && env $(cat .env) aws s3 cp c.json s3://b/k && env $(cat .env) node notify.js` + 改行 + 本文 +
-  `EOF`。同じ行の aws も照合しない。heredoc の無い行は段ごとに読むので照合する)、展開の無い引用符付きの代入
-  (`env 'AWS_PROFILE=prod' aws ...`) と glob・brace 展開の語 (`env {A,B}=x aws ...`)。
-  後ろのクラウド CLI は候補にならず検証されない。逆に、展開した語が名前=値でない形 (`env "$CMD" aws ...` /
-  `env 'x$y' aws ...`。env は展開した語をコマンドとして起動し、aws は走らない) の aws も照合する (止める側)。
-  パス付きの wrapper の語 (`env $D/nohup aws ...`。aws は起動時の値で走る) の aws も、固定とみなさない (止める側)
+  `EOF`。同じ行の aws も照合しない。heredoc の無い行は段ごとに読むので照合する)、heredoc の宣言行とシェル経由の
+  wrapper の中身で、読めない語の後ろに gh の token / host の値を読めない代入を置いた段と gh の段が並ぶ形
+  (`cat <<EOF && env $(cat .env) GH_TOKEN=$(cmd) wrangler deploy && gh pr create` + 改行 + 本文 + `EOF`。行ごと
+  0.29.9 の読みで分解するので、その段の CLI は候補にならない)、展開の無い引用符付きの代入
+  (`env 'AWS_PROFILE=prod' aws ...`) と glob・brace 展開の語 (`env {A,B}=x aws ...`)、引用符で包んだパス付きの
+  コマンドの語 (`env $(cat .env) "$BIN/aws" s3 ls` / `env $(cat .env) "/usr/bin/aws" s3 ls`)。
+  後ろのクラウド CLI は候補にならず検証されない (0.36.9 と同じ)。前に読めない語を置いた置換の中のパス付き CLI
+  (`env $(cat .env) $(/usr/bin/firebase deploy) aws ...` の firebase。後ろの aws は照合する) も、0.36.9 と同じく
+  候補にならない。逆に、展開した語が名前=値でない形 (`env "$CMD" aws ...` / `env 'x$y' aws ...` /
+  `env $((1)) aws ...`。env は展開した語をコマンドとして起動し、aws は走らない) の aws と、引用符で包んだパス付きの
+  コマンドの語の後ろの CLI の名前 (`env "$BIN/aws" kubectl get pods` の kubectl。走るのは aws) も照合する (止める側)
 - コマンド語の無い heredoc に演算子が続く形 (`<<E && aws ...`) の後ろのクラウド CLI
 - heredoc と、シェル経由の wrapper (`watch` / `sudo -s` / `sudo -i` / `npx -c`) に引用符で包んで渡す
   複合コマンドを組み合わせた形 (`cat <<EOF && watch 'true && kubectl ...'` + 改行 + 本文 + `EOF` /
