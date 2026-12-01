@@ -15,6 +15,14 @@
 (更新判定のキーは各 plugin の `plugin.json` の `version`)、semver を振ると
 「plugin のバージョン」と混同されるため採っていません。
 
+## 2026-12-01
+
+### Added
+
+- plugin `cc-devtool` を追加した (marketplace entry、README の Plugins / Privacy / Codex の表、SECURITY.md の前提)。
+  marketplace / plugin のひな形生成・entry のレビュー・一括 validate・manifest 編集後の自動 validate・実機検証の手順と、
+  CLI の版つきの仕様リファレンスをまとめる
+
 ## 2026-11-28
 
 ### Added
