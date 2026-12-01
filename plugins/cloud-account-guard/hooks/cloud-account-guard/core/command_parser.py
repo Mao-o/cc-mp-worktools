@@ -1522,7 +1522,8 @@ def _keeps_launch_value(key: str, raw: str, launch_env) -> bool:
 
 
 def _parse_leading_env(
-    cmd: str, home: str | None = None, unread: set[str] | None = None, launch_env=None
+    cmd: str, home: str | None = None, unread: set[str] | None = None, launch_env=None,
+    launch_kept: dict[str, str] | None = None,
 ) -> tuple[str, dict[str, str]]:
     """先頭の `KEY=VALUE` 群を剥がし (残りコマンド, 収集 env dict) を返す。
 
@@ -1560,13 +1561,19 @@ def _parse_leading_env(
     値が同じキーの素の参照だけで値が `launch_env` の値のままの代入 (`AWS_PROFILE=${AWS_PROFILE:-dev} aws ...`。
     `_keeps_launch_value`) には印を付けない (v0.36.5)。印を外しもしない (値は前の状態のまま)。None なら全部に印を
     付ける (0.36.3 まで)。
+
+    `launch_kept` (dict) を渡すと、`launch_env` で印を付けなかった代入のキーに、その値 (hook の env の値) を入れる
+    (v0.36.11。`sudo AWS_PROFILE=$AWS_PROFILE aws ...` の aws は、Bash のシェルが展開した起動時の値を sudo の引数として
+    受け取る。`_normalize_segment_chdir` の sudo の env の記録)。代入だけのセグメントは、呼んだときの状態に戻す。
+    同じキーへの静的な代入とは並ばない (`_self_reference_env` は、ほかの場所に名前があるキーを返さない)。
     """
     global _LEGACY_VALUE_SEEN, _GH_UNREAD_SEEN, _ASSIGNMENT_TAIL_SEEN, _ASSIGNMENT_ONLY_RETURNED
     _ASSIGNMENT_ONLY_RETURNED = False
     collected: dict[str, str] = {}
-    # 代入だけのセグメントで返す、先頭の代入から後ろの文字列と、呼んだときの `unread` (v0.36.8)
+    # 代入だけのセグメントで返す、先頭の代入から後ろの文字列と、呼んだときの `unread` / `launch_kept` (v0.36.8)
     origin = cmd
     unread_at_origin = set(unread) if unread is not None else set()
+    launch_kept_at_origin = dict(launch_kept) if launch_kept is not None else {}
     # 最初に値を飛ばした (0.29.9 が剥がすのをやめた) 代入から後ろの文字列と、その前までに集めた env と `unread`
     # (0.36.7 までの読み (`_ASSIGNMENT_TAIL_READING`) が返す)
     first_dynamic = None
@@ -1630,6 +1637,9 @@ def _parse_leading_env(
             if unread is not None:
                 unread.clear()
                 unread.update(unread_at_origin)
+            if launch_kept is not None:
+                launch_kept.clear()
+                launch_kept.update(launch_kept_at_origin)
             _ASSIGNMENT_ONLY_RETURNED = True
             return origin, {}
         if rest[0] not in " \t":
@@ -1653,8 +1663,11 @@ def _parse_leading_env(
             collected[key] = value
             if unread is not None:
                 unread.discard(key)
-        elif unread is not None and not (plain and _keeps_launch_value(key, written, launch_env)):
-            unread.add(key)
+        elif unread is not None:
+            if not (plain and _keeps_launch_value(key, written, launch_env)):
+                unread.add(key)
+            elif launch_kept is not None:
+                launch_kept[key] = launch_env[key]
         cmd = rest.lstrip()
 
 
@@ -2160,6 +2173,67 @@ def _sudo_preserves_env(cmd_after_sudo: str, whole_env: bool = False) -> bool:
     return False
 
 
+def _sudo_kept_env(cmd_after_sudo: str) -> frozenset[str] | None:
+    """`sudo` が後ろのコマンドに残す、起動時の env の名前 (v0.36.11)。None なら env をそのまま残す。
+
+    `-E` / `--preserve-env` (値の無い形) があれば None。無ければ sudo は env を消す (sudoers の env_reset。sudo(8))。
+    `--preserve-env=LIST` は LIST の名前だけを残す (何度書いても和)。sudoers の env_keep が残す名前は読めないので
+    数えない (消える側に倒す)。flag 領域の読みは `_parse_wrapper_flags` (剥がしと同じ消費規則。束ねた `-nE` も `-E`
+    と読む。`-uE` の `E` は `-u` の値)。LIST は引用符を外して `,` で分けた語をそのまま名前にする。展開のある要素
+    (`--preserve-env=$KEYS` の `$KEYS`) は hook の env のどの名前とも一致しないので、何も残さない (消える側)。
+
+    `_sudo_preserves_env` (pre-sudo の収集 env を verify に渡すか) とは別の読み: あちらは `--preserve-env=LIST` を
+    保持に倒し、束ねた `-nE` を scrub に倒す (どちらも verify に渡す env は変えない)。こちらはディレクトリ単位の固定の
+    判定 (`core/dispatcher.py` の `_pinned`) で、CLI が見る env を作るのに使う。
+    """
+    flags, _rest = _parse_wrapper_flags(cmd_after_sudo, "sudo")
+    kept: set[str] = set()
+    for name, value in flags:
+        if name == "-E" or (name == "--preserve-env" and value is None):
+            return None
+        if name == "--preserve-env":
+            kept |= _preserved_names(value)
+    return frozenset(kept)
+
+
+def _preserved_names(value: str) -> set[str]:
+    """`--preserve-env=LIST` の LIST (`value`。引用符を外す前の 1 語) の名前 (v0.36.11)。引用符が閉じない・空なら空集合。"""
+    try:
+        words = shlex.split(value)
+    except ValueError:
+        return set()
+    if not words:
+        return set()
+    return set(words[0].split(","))
+
+
+def _compose_sudo_env(
+    outer: tuple[frozenset[str] | None, dict[str, str]],
+    inner: tuple[frozenset[str] | None, dict[str, str]],
+) -> tuple[frozenset[str] | None, dict[str, str]]:
+    """CLI が見る env の記録 (残す起動時の env の名前, 代入の値) を、外側 → 内側の順に重ねる (v0.36.11)。
+
+    内側に env を消す sudo があれば (`inner` の名前が None でない)、外側の代入の値もその sudo の名前の外は消える。
+    """
+    outer_kept, outer_values = outer
+    inner_kept, inner_values = inner
+    if inner_kept is None:
+        return outer_kept, {**outer_values, **inner_values}
+    kept = inner_kept if outer_kept is None else outer_kept & inner_kept
+    survived = {k: v for k, v in outer_values.items() if k in inner_kept}
+    return kept, {**survived, **inner_values}
+
+
+def _sudo_env_record(
+    state: tuple[frozenset[str] | None, dict[str, str]],
+) -> tuple[frozenset[str], tuple[tuple[str, str], ...]] | None:
+    """記録の状態を `sudo_env_candidates` の値の形にする (env を消す sudo が無ければ None。v0.36.11)。"""
+    kept, values = state
+    if kept is None:
+        return None
+    return kept, tuple(sorted(values.items()))
+
+
 # セグメント先頭に現れうる shell 予約語。これらの直後がコマンド本体になる形
 # (`if gh pr create; then` / `for f in *; do gh release upload ...; done` を
 # `;` で割った `do gh release upload ...`) を候補として拾えるようにする。
@@ -2495,10 +2569,18 @@ def _normalize_segment(cmd: str, max_iter: int = 8) -> tuple[str, dict[str, str]
 
 def _normalize_segment_chdir(
     cmd: str, max_iter: int = 8, home: str | None = None, launch_shell: bool = True
-) -> tuple[str, dict[str, str], bool, bool, bool, frozenset[str], bool, bool]:
+) -> tuple[str, dict[str, str], bool, bool, bool, frozenset[str], bool, bool, tuple, tuple]:
     """wrapper と先頭 env を剥がし (正規化コマンド, 収集 env, 作業ディレクトリを変えたか,
     外部プログラムを剥がしたか, シェル経由 wrapper の中身を取り出したか, 値を読めなかった代入の
-    キー, heredoc の本文を落としたか, 中身を env を scrub したシェルが読むか) を返す。
+    キー, heredoc の本文を落としたか, 中身を env を scrub したシェルが読むか, 正規化コマンドの
+    先頭の段が見る env の記録, 正規化コマンドの全段が見る env の記録) を返す。
+
+    9 つ目と 10 個目は、env を消す sudo (`_sudo_kept_env` が None でない) の後ろで CLI が見る env の記録
+    (残す起動時の env の名前 (None は消す sudo が無い), CLI に届く代入の値) (v0.36.11。`sudo_env_candidates`)。
+    代入の値は、剥がした代入の値 (自己参照で起動時の値のままの代入 (`_keeps_launch_value`) は起動時の値) のうち、
+    後ろの sudo が消さないもの。10 個目は、最後にシェル経由 wrapper の中身を取り出した時点の記録 (取り出していなければ
+    消す sudo の無い記録) で、中身を分割し直した 2 つ目以降の段に当てる (`watch 'sudo true && aws ...'` の aws は
+    sudo の外で走る)。9 個目はそれより後の sudo と代入も含み、先頭の段に当てる。
 
     6 つ目は、剥がした代入のうち値を静的に読めず収集 env に入れなかったもののキー (v0.30.3。
     `_parse_leading_env` の `unread`)。内側 (後に出現) の静的な代入が同じキーにあれば外し、
@@ -2568,6 +2650,10 @@ def _normalize_segment_chdir(
     # env を scrub する sudo を剥がしたか / その後でシェル経由 wrapper の中身を取り出したか (docstring の 8 つ目)
     scrubbed = False
     scrubbed_shell = not launch_shell
+    # env を消す sudo の後ろで CLI が見る env の記録 (docstring の 9 つ目) と、最後にシェル経由 wrapper の中身を取り出した
+    # 時点の記録 (10 個目)
+    sudo_env: tuple[frozenset[str] | None, dict[str, str]] = (None, {})
+    sudo_env_all = sudo_env
     # heredoc 本文はデータであってコマンドラインではない。先に落としておかないと
     # 後段の option 走査が本文の行を引数として読む (`_strip_heredoc_bodies` 参照)。
     raw = cmd
@@ -2591,15 +2677,18 @@ def _normalize_segment_chdir(
         round_unread: set[str] = set()
         assigned = cmd
         launch_env = None if scrubbed_shell else _SELF_REFERENCE_ENV
-        cmd, env = _parse_leading_env(cmd, home, round_unread, launch_env)
+        launch_kept: dict[str, str] = {}
+        cmd, env = _parse_leading_env(cmd, home, round_unread, launch_env, launch_kept)
         if env_operands:
-            # env の引数の名前=値と読めない語 (`env $(cat .env | xargs) aws ...`) を飛ばす
+            # env の引数の名前=値と読めない語 (`env $(cat .env | xargs) aws ...`) を飛ばす。飛ばした後ろの自己参照の代入の値は
+            # sudo の env の記録に入れない (飛ばした候補には `UNKNOWN_ENV` の印が付き、固定とみなされない)
             cmd, env = _skip_unreadable_env_operands(cmd, env, home, round_unread, launch_env)
         if cmd != assigned:
             reserved_position = False  # `X=1 time ...` の time は外部の time
         collected.update(env)  # 内側 (後段) が外側を上書きする
         unread.difference_update(env)
         unread.update(round_unread)
+        sudo_env = (sudo_env[0], {**sudo_env[1], **launch_kept, **env})
         pathed = cmd
         # 代入だけの行 (コマンドの呼び出しではない) は basename に揃えない (`_ASSIGNMENT_ONLY_RETURNED`。v0.36.8)
         if not _ASSIGNMENT_ONLY_RETURNED:
@@ -2608,10 +2697,15 @@ def _normalize_segment_chdir(
             reserved_position = False  # `\time` / `/usr/bin/time` は予約語ではない
             if "/" in pathed.split(None, 1)[0]:
                 external = True  # `/usr/bin/cd sub` は外部の cd (`\cd` は組み込みのまま)
+            if _inner_path_command(pathed.split(None, 1)[0]):
+                # 置換の中のパス付きコマンド (0.29.9 / 0.36.7 / 0.36.9 の読みの候補。`sudo X=$(/usr/bin/firebase deploy)
+                # aws ...` の firebase) は、この行を読むシェルが sudo の前に走らせる (docstring の 9 つ目。v0.36.11)
+                sudo_env = sudo_env_all
         # sudo を剥がす直前の判定: preserve-env 指定が無ければ、ここまでに集めた
         # pre-sudo env を sudo が scrub するので破棄する。剥がし自体は
         # _strip_one_wrapper に委ねる (sudo の flag 消費規則と一致させる)。
         toks = _tokens(cmd)
+        sudo_kept = None
         if toks and toks[0] == "sudo":
             rest_after_sudo = _drop_tokens(cmd, 1)
             if not _sudo_preserves_env(rest_after_sudo):
@@ -2623,12 +2717,17 @@ def _normalize_segment_chdir(
                 scrubbed = True
             if _has_flag(rest_after_sudo, "sudo", _SUDO_CHDIR_FLAGS):
                 chdir = True
+            sudo_kept = _sudo_kept_env(rest_after_sudo)
         stripped, via_shell = _strip_one_wrapper_kind(cmd)
         if stripped is not None:
+            if sudo_kept is not None:
+                # env を消す sudo (docstring の 9 つ目)。剥がした sudo だけを数える
+                sudo_env = _compose_sudo_env(sudo_env, (sudo_kept, {}))
             if via_shell:
                 reread = True
                 if scrubbed:
                     scrubbed_shell = True
+                sudo_env_all = sudo_env
             # option 付きの `time -p` / `time --` / `builtin --` は、zsh では後ろの cd を走らせない
             # (bash も `time --` は走らせない)。シェル内の wrapper とみなさず外部側に倒す
             optioned = len(toks) > 1 and toks[1].startswith("-")
@@ -2648,7 +2747,7 @@ def _normalize_segment_chdir(
             break
     return (
         _strip_trailing_syntax(cmd), collected, chdir, external, reread, frozenset(unread), heredoc,
-        scrubbed_shell,
+        scrubbed_shell, sudo_env, sudo_env_all,
     )
 
 
@@ -2887,17 +2986,18 @@ def extract_candidates_with_separators(
         if _GH_UNREAD_SEEN and any(cand.split(None, 1)[:1] == ["gh"] for cand, *_rest in found):
             with _legacy_value_reading(None):
                 found = _segment_candidates(seg, sep, home)
-        for cand, env, cand_sep, chdir, external, reread, unread in found:
-            _note_chdir(cand, chdir, external, reread=reread, unread=unread)
+        for cand, env, cand_sep, chdir, external, reread, unread, sudo_env in found:
+            _note_chdir(cand, chdir, external, reread=reread, unread=unread, sudo_env=sudo_env)
             out.append((cand, env, cand_sep))
     return out
 
 
 def _segment_candidates(
     seg: str, sep: str, home: str | None
-) -> list[tuple[str, dict[str, str], str, bool, bool, bool, frozenset[str]]]:
-    """1 つのセグメントの候補 (候補, env, 区切り, chdir, external, reread, 値を読めなかった代入のキー)
-    の列 (`extract_candidates_with_separators` の 1 セグメント分。最後の 4 つは `_note_chdir` に渡す)。
+) -> list[tuple[str, dict[str, str], str, bool, bool, bool, frozenset[str], tuple | None]]:
+    """1 つのセグメントの候補 (候補, env, 区切り, chdir, external, reread, 値を読めなかった代入のキー,
+    env を消す sudo の後ろで CLI が見る env の記録) の列 (`extract_candidates_with_separators` の 1 セグメント分。
+    最後の 5 つは `_note_chdir` に渡す)。
 
     env の引数の名前=値と読めない語を飛ばした (`_skip_unreadable_env_operands`) 読みで、その env が起動する段の
     候補が gh 以外の CLI の呼び出しでなければ (`_note_skipped_env_operands`。`env $(cat .env) cd sub` /
@@ -2954,13 +3054,21 @@ def _note_skipped_env_operands(candidate: str) -> bool:
 
 def _segment_candidates_once(
     seg: str, sep: str, home: str | None
-) -> tuple[list[tuple[str, dict[str, str], str, bool, bool, bool, frozenset[str]]], bool]:
+) -> tuple[list[tuple[str, dict[str, str], str, bool, bool, bool, frozenset[str], tuple | None]], bool]:
     """`_segment_candidates` の 1 回分の読み。(候補の列, env の引数を飛ばした段に CLI の呼び出しでない候補が
-    あるか (空になった段を含む)) を返す。"""
+    あるか (空になった段を含む)) を返す。
+
+    分割し直した段の、env を消す sudo の記録 (v0.36.11) は、段を取り出した経路で決まる: 先頭の段は
+    `_normalize_segment_chdir` の 9 つ目 (`sudo cat <<EOF && aws ...` の cat / `watch 'sudo true && aws ...'` の true)、
+    2 つ目以降の先頭の段 (シェル経由 wrapper の中身の段) は 10 個目 (`sudo watch 'true && aws ...'` の aws は sudo の
+    後ろ、`watch 'sudo true && aws ...'` の aws は外)、heredoc の本文を落とした行の引用符の外の区切りの後ろの段
+    (`sudo cat <<EOF && aws ...` の aws) は外のシェルで走るので記録しない。その上に段自身の sudo と代入を重ねる
+    (`_compose_sudo_env`)。
+    """
     global _ENV_OPERANDS_SKIPPED
     _ENV_OPERANDS_SKIPPED = False
     (
-        normalized, env, chdir, external, reread, unread, heredoc, scrubbed_shell
+        normalized, env, chdir, external, reread, unread, heredoc, scrubbed_shell, sudo_env, sudo_env_all
     ) = _normalize_segment_chdir(seg, home=home)
     skipped = _ENV_OPERANDS_SKIPPED
     if not normalized:
@@ -3014,10 +3122,12 @@ def _segment_candidates_once(
             _ENV_OPERANDS_SKIPPED = False
             (
                 inner, inner_env, inner_chdir, inner_external, inner_reread, inner_unread, _heredoc,
-                _scrubbed,
+                _scrubbed, inner_sudo_env, _inner_sudo_env_all,
             ) = _normalize_segment_chdir(
                 part, home=home if outer else part_home, launch_shell=outer or not scrubbed_shell
             )
+            # 段が見る env の記録 (docstring)
+            base_sudo_env = (None, {}) if outer else (sudo_env if k == 0 else sudo_env_all)
             # 外側で飛ばした env が起動する段 (外側の代入を継ぐ段) と、段の中で飛ばした段 (v0.36.10。docstring)
             if (skipped and inherits) or _ENV_OPERANDS_SKIPPED:
                 unsure |= _note_skipped_env_operands(inner)
@@ -3037,9 +3147,13 @@ def _segment_candidates_once(
                     external or inner_external,
                     (reread and not outer) or inner_reread,
                     frozenset(outer_unread.difference(inner_env)) | inner_unread,
+                    _sudo_env_record(_compose_sudo_env(base_sudo_env, inner_sudo_env)),
                 ))
         return found, unsure
-    return [(normalized, env, sep, chdir, external, reread, unread)], skipped and _note_skipped_env_operands(normalized)
+    return (
+        [(normalized, env, sep, chdir, external, reread, unread, _sudo_env_record(sudo_env))],
+        skipped and _note_skipped_env_operands(normalized),
+    )
 
 
 # `unread_env_candidates` が分解の間だけ立てる記録先 (候補の文字列 → キーの集合)。None なら記録しない。
@@ -3074,15 +3188,54 @@ def unread_env_candidates(command: str) -> dict[str, frozenset[str]]:
     return {cand: frozenset(keys) for cand, keys in seen.items()}
 
 
+# `sudo_env_candidates` が分解の間だけ立てる記録先 (候補の文字列 → 記録の集合)。None なら記録しない。
+_SUDO_ENV_SEEN: dict[str, set[tuple]] | None = None
+
+
+def sudo_env_candidates(
+    command: str,
+) -> dict[str, frozenset[tuple[frozenset[str], tuple[tuple[str, str], ...]]]]:
+    """候補 → env を消す sudo の後ろで走るとき、その CLI が見る env の記録の集合 (v0.36.11)。
+
+    記録は (sudo が残す起動時の env の名前, CLI に届く代入の (名前, 値) の並び)。CLI が見る env は、hook の env の
+    うち残す名前の値に、代入の値を重ねたもの。`sudo aws ...` の aws は (frozenset(), ()) (起動時の env を何も見ない)、
+    `sudo AWS_PROFILE=dev aws ...` は (frozenset(), (("AWS_PROFILE", "dev"),))、`sudo --preserve-env=AWS_PROFILE aws ...`
+    は ({"AWS_PROFILE"}, ())。`-E` / `--preserve-env` (値の無い形) の sudo だけを通る候補と、sudo の無い候補は
+    含めない (`_sudo_kept_env`)。sudo は既定で env を消す (sudoers の env_reset) ので、ディレクトリ単位の固定を
+    hook の env で確かめても、その CLI の固定にはならない (`core/dispatcher.py` の `_pinned` が、この env でも
+    確かめる)。0.36.10 までは hook の env だけで確かめ、`sudo aws s3 rm ...` を `AWS_PROFILE` の固定で通していた。
+
+    sudo の引数の、自己参照で値が起動時の値のままの代入 (`sudo AWS_PROFILE=$AWS_PROFILE aws ...`。Bash のシェルが
+    展開する) は起動時の値を記録する (`_self_reference_env`。`unread_env_candidates` と同じ)。同じ文字列の候補が
+    別の経路で現れるときは記録の和を返す (呼び出し側は全部の env で確かめる)。読みは `extract_candidate_readings`
+    と同じ。コマンドに `sudo` の綴りが無ければ分解せずに空を返す (候補の頭が sudo になる語は `sudo` の綴りを含む)。
+    """
+    global _SUDO_ENV_SEEN, _SELF_REFERENCE_ENV
+    if "sudo" not in command.replace("\\\n", ""):
+        return {}
+    saved = _SUDO_ENV_SEEN, _SELF_REFERENCE_ENV
+    seen: dict[str, set[tuple]] = {}
+    _SUDO_ENV_SEEN = seen
+    _SELF_REFERENCE_ENV = _self_reference_env(command)
+    try:
+        extract_candidate_readings(command)
+    finally:
+        _SUDO_ENV_SEEN, _SELF_REFERENCE_ENV = saved
+    return {cand: frozenset(records) for cand, records in seen.items()}
+
+
 def _note_chdir(
     candidate: str,
     chdir: bool,
     external: bool,
     reread: bool = False,
     unread: frozenset[str] = frozenset(),
+    sudo_env: tuple | None = None,
 ) -> None:
     """`wrapper_chdir_candidates` / `external_chdir_candidates` / `shell_string_candidates` /
-    `unread_env_candidates` の分解中なら候補を記録する。"""
+    `unread_env_candidates` / `sudo_env_candidates` の分解中なら候補を記録する。"""
+    if sudo_env is not None and _SUDO_ENV_SEEN is not None:
+        _SUDO_ENV_SEEN.setdefault(candidate, set()).add(sudo_env)
     if unread and _UNREAD_ENV_SEEN is not None:
         _UNREAD_ENV_SEEN.setdefault(candidate, set()).update(unread)
     if reread and _SHELL_STRING_SEEN is not None:
