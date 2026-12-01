@@ -386,7 +386,119 @@ class OnlyTightensTests(_Base):
         self.assertGreater(tightened, 20)
 
 
+class HookEnvWorldIsKeptTests(_Base):
+    """sudo の後ろの env で固定でも、hook の env で固定でなければ固定とみなさない (AND)。"""
+
+    def test_hook_env_world_still_decides(self):
+        # hook の env で project を固定し、sudo の後ろでは消える。`--project p2` を止めるのは hook の env の世界だけ
+        os.environ["CLOUDSDK_CORE_PROJECT"] = "p1"  # setUp の patch.dict が戻す
+        for accounts in (None, {"github": "me"}):
+            if accounts is not None:
+                self._write_accounts(accounts)
+            for form in (
+                "sudo --preserve-env=CLOUDSDK_CORE_ACCOUNT gcloud --project p2 run deploy x",
+                "sudo CLOUDSDK_CORE_ACCOUNT=a@example.com gcloud --project p2 run deploy x",
+            ):
+                with self.subTest(form=form, accounts=accounts):
+                    decision, reason = self._decision(form)
+                    self.assertEqual(decision, "deny", reason)
+            # 対照: project を指さなければ、両方の世界で固定
+            form = "sudo --preserve-env=CLOUDSDK_CORE_ACCOUNT gcloud run deploy x"
+            with self.subTest(form=form, accounts=accounts):
+                self.assertEqual(self._decision(form), ("allow", ""))
+
+
+class SudoContextOptionTests(_Base):
+    """sudo の後ろで、固定と同じ値を指す option だけでは固定とみなさない (README の守らない範囲)。
+
+    deny の固定の案内に、sudo の後ろでの直し方 (sudo -E / --preserve-env=<名前> / sudo の引数の代入) を書いている。
+    案内どおりに直した形は固定で通る。
+    """
+
+    def test_option_alone_is_not_a_pin_and_the_hint_names_the_fix(self):
+        stopped = {
+            "sudo aws --profile prod s3 rm s3://b/k": "sudo --preserve-env=AWS_PROFILE を付けるか",
+            "sudo gcloud --account a@example.com run deploy x": "sudo --preserve-env=<固定に使う環境変数の名前> を",
+            "sudo firebase --project my-proj deploy": "sudo --preserve-env=<その環境変数の名前> を付けるか",
+        }
+        fixed = [
+            "sudo -E aws --profile prod s3 rm s3://b/k",
+            "sudo --preserve-env=AWS_PROFILE aws --profile prod s3 rm s3://b/k",
+            "sudo AWS_PROFILE=prod aws --profile prod s3 rm s3://b/k",
+            "sudo -E gcloud --account a@example.com run deploy x",
+            "sudo --preserve-env=CLOUDSDK_CORE_ACCOUNT gcloud --account a@example.com run deploy x",
+            "sudo CLOUDSDK_CORE_ACCOUNT=a@example.com gcloud --account a@example.com run deploy x",
+            "sudo -E firebase --project my-proj deploy",
+            "sudo --preserve-env=XDG_CONFIG_HOME firebase --project my-proj deploy",
+            "sudo XDG_CONFIG_HOME=$XDG_CONFIG_HOME firebase --project my-proj deploy",
+        ]
+        for accounts in (None, {"github": "me"}):
+            if accounts is not None:
+                self._write_accounts(accounts)
+            for form, hint in stopped.items():
+                with self.subTest(form=form, accounts=accounts):
+                    decision, reason = self._decision(form)
+                    self.assertEqual(decision, "deny", reason)
+                    self.assertIn(hint, reason)
+                    self.assertEqual(reason.count("sudo の後ろでは、"), 1, reason)
+            for form in fixed:
+                with self.subTest(form=form, accounts=accounts):
+                    self.assertEqual(self._decision(form), ("allow", ""))
+
+
+class SudoWorldDedupTests(_Base):
+    """同じ env の sudo の世界は 1 つにする (firebase の固定の判定が段の数 × ディレクトリの数に伸びない)。"""
+
+    def test_firebase_checks_each_world_once_per_directory(self):
+        from services import firebase
+
+        n = 12
+        store = Path(os.environ["XDG_CONFIG_HOME"]) / "configstore" / "firebase-tools.json"
+        active = {os.path.realpath(self.project_dir): "my-proj"}
+        for i in range(n):
+            d = self.project_dir / f"d{i}"
+            d.mkdir()
+            (d / "firebase.json").write_text("{}", encoding="utf-8")
+            active[os.path.realpath(d)] = "my-proj"
+        store.write_text(json.dumps({"activeProjects": active}), encoding="utf-8")
+        command = "; ".join(
+            f"cd {self.project_dir}/d{i} && sudo --preserve-env=XDG_CONFIG_HOME firebase deploy --only f{i}"
+            for i in range(n)
+        )
+        with mock.patch.object(firebase, "is_pinned", wraps=firebase.is_pinned) as spy:
+            self.assertEqual(self._decision(command), ("allow", ""))
+        # hook の env と、sudo の後ろの env (どの段も同じ) の 2 つ × ディレクトリ (段ごとの n 個と、起動した repo)
+        self.assertLessEqual(spy.call_count, 2 * (n + 1))
+        self.assertGreaterEqual(spy.call_count, 2 * n)
+
+
 class DispatcherWorldTests(unittest.TestCase):
+    def test_sudo_worlds_are_unique(self):
+        env = {"AWS_PROFILE": "prod", "OTHER": "o"}
+        plain = frozenset({(frozenset(), ())})
+        kept = frozenset({(frozenset({"AWS_PROFILE"}), ())})
+        assigned = frozenset({(frozenset(), (("AWS_PROFILE", "prod"),))})
+        other = frozenset({(frozenset({"OTHER"}), ())})
+        dev = frozenset({(frozenset(), (("AWS_PROFILE", "dev"),))})
+        cases = [
+            # 段ごとに同じ記録
+            ({"a": plain, "d": plain}, [{}]),
+            # 記録は違うが env は同じ (残した値と代入した値が同じ)
+            ({"a": kept, "d": assigned}, [{"AWS_PROFILE": "prod"}]),
+            # 違う env は残し、最初に現れた順に並べる
+            ({"a": other, "d": kept, "e": other}, [{"OTHER": "o"}, {"AWS_PROFILE": "prod"}]),
+            # 名前が同じでも値が違えば別の env (まとめると dev の世界の確かめが抜ける)
+            ({"a": kept, "d": dev}, [{"AWS_PROFILE": "prod"}, {"AWS_PROFILE": "dev"}]),
+        ]
+        cands = [("a", "a"), ("d", "d"), ("e", "e")]
+        for records, expected in cases:
+            with self.subTest(records=records):
+                try:
+                    got = dispatcher._sudo_worlds(env, cands, records)
+                except Exception as e:  # noqa: BLE001
+                    self.fail(f"例外: {e!r}")
+                self.assertEqual(got, expected)
+
     def test_sudo_worlds(self):
         env = {"AWS_PROFILE": "prod", "OTHER": "o", "HOME": "/h"}
         cands = [("a", "a"), ("b", "b"), ("c", "c")]

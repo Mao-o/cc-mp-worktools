@@ -165,8 +165,9 @@ option 表を取り違えた場合の劣化方向は**片側だけ**である点
 cloud-account-guard の方針は **誤 allow より誤 deny を回避** (ログイン済みなら通す)。
 env を伝播しない方向に倒したとき:
 
-- **env を破棄 (sudo scrub)**: 検証はデフォルト env で走る。
-  - ログイン済み & デフォルト env でアカウント一致 → allow (誤 deny にならない)
+- **env を破棄 (sudo scrub)**: pre-sudo の代入を渡さず、検証は hook の env (と sudo の引数の代入) で走る。
+  sudo が消す起動時の env (`AWS_PROFILE` など) は検証からは消さない (README の「守らない範囲」)。
+  - ログイン済み & hook の env でアカウント一致 → allow (誤 deny にならない)
   - 不一致 / 未ログイン → deny (安全側。false-allow を防ぐ本来の目的)
 - **検証スキップ (env -i 等)**: そのセグメントは検証されず素通り (allow 相当)。
   - これは「静的解析できない経路は検証しない」既存ポリシーと同じ譲歩。env -i で

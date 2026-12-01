@@ -157,6 +157,8 @@ PIN_HINT = (
     "ツールで設定してください (/cloud-account-guard:project-accounts)。"
     "固定済みでも、コマンドの --profile が固定と違う値を指すと固定とみなされません。"
     "その option を外すか、固定と同じ値にしてください。"
+    "sudo の後ろでは、sudo が既定で環境変数を消すので、sudo -E か sudo --preserve-env=AWS_PROFILE を"
+    "付けるか、sudo の引数で AWS_PROFILE=<固定の値> を渡さないと固定とみなされません。"
 )
 
 

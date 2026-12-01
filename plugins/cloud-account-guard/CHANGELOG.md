@@ -24,7 +24,7 @@
   - sudo の前の代入も `--preserve-env=LIST` の外は消える (`AWS_PROFILE=prod sudo --preserve-env=OTHER aws ...` /
     `AWS_PROFILE=$AWS_PROFILE sudo --preserve-env=OTHER aws ...` は固定とみなさない)
   - sudo を重ねた形は、残す名前を共通部分にする (`sudo sudo -E aws ...` / `sudo -E sudo aws ...` は固定とみなさない)
-  - sudo の後ろのシェル経由 wrapper の中身 (`sudo watch '...'` / `sudo sh -c '...'` / `sudo npx -c '...'`) と、シェル経由
+  - sudo の後ろのシェル経由 wrapper の中身 (`sudo watch '...'` / `sudo -s '...'` / `sudo npx -c '...'`) と、シェル経由
     wrapper の中の sudo (`watch 'sudo aws ...'`) も同じ。`watch 'sudo true && aws ...'` の aws と、heredoc の行
     `sudo cat <<EOF && aws ...` の aws は sudo の外で走るので変えない
   - sudoers の env_keep が残す名前と、LIST を読めない形 (`--preserve-env=$KEYS`) の名前は、残らない側に数える
@@ -34,18 +34,35 @@
     読まない)
   - sudo の後ろの置換の中の CLI (`sudo X=$(/usr/bin/firebase deploy)`) は sudo の前にシェルが走らせるので、hook の環境
     変数だけで確かめる (0.36.10 と同じ)
+  - 固定と同じ値を指す option だけの形 (`sudo aws --profile prod ...` / `sudo gcloud --account a@example.com ...` /
+    `sudo firebase --project my-proj ...`) は固定とみなさない (止める側の締めすぎ。固定の無い世界の
+    `aws --profile prod ...` と同じ判定)。固定の値を sudo の引数で渡す (`sudo AWS_PROFILE=prod aws --profile prod ...`)
+    か、`sudo -E` / `sudo --preserve-env=<名前>` を付けると通る (README の守らない範囲)
 - 記録を読むのは固定の判定 (`core/dispatcher.py` の `_pinned`) だけで、hook の環境変数で確かめた 0.36.10 の判定に条件を
   AND で足す。固定とみなす候補は増えない。候補・読み・verify に渡す service と env と context・ほかの印は変えていない。
-  gh / kubectl は固定の仕組みが無いので変わらない。期待値を登録した service の照合も変わらない
+  gh / kubectl は固定の仕組みが無いので変わらない。期待値を登録した service の照合も変わらない。記録ごとの env のうち
+  同じものは 1 つにまとめて確かめる (段ごとに同じ記録が付く形で、firebase の確かめる回数が段の数 × ディレクトリの数に
+  伸びない)
 - 0.36.10 のテストで固定のまま通る形に数えていた `env $(cat .env) sudo aws ...` / `AWS_PROFILE=prod env $D/sudo aws ...` /
   `env AWS_PROFILE=prod $D/sudo aws ...` は、`sudo aws ...` と同じ判定 (未登録の deny) になった
-- README の「守らない範囲」から「`-E` の無い `sudo` の後ろの aws / gcloud」を外した
+
+### Changed: 固定の案内の文面と README (判定は変えない)
+
+- 未登録の deny に付く aws / gcloud / firebase の固定の案内に、sudo の後ろでは `sudo -E` か `sudo --preserve-env=<名前>` を
+  付けるか、sudo の引数で値を渡さないと固定とみなされないことを 1 文足した (静的な 1 文で、sudo の無いコマンドの deny
+  にも出る。値は出さない)。3 service を 1 コマンドに並べた最長の deny の文面は約 3.8KB → 約 4.6KB
+- README の「守らない範囲」の「`-E` の無い `sudo` の後ろの aws / gcloud」を、期待値を登録した service の照合 (sudo が
+  消す起動時の環境変数を消さずに、hook の環境変数で走る。0.36.10 と同じ) に書き直した。固定の判定は上のとおり直した。
+  同じ節に、固定と同じ値を指す option だけの形 (締めすぎ) と直し方を足した。README の「透過 wrapper を跨ぐときの env
+  伝播」と docs/wrapper-env-audit.md の「検証はデフォルト env で走る」を、hook の環境変数 (と sudo の引数の代入) で走ると
+  書き直した
 
 ### 比較
 
 - 候補の分解の比較 (0.36.10 と入力ごとに比べる。計 858,894 形): sudo の位置の前後に、値を読めない代入 (`X=$(date)` /
   backtick)・パス付きの語 (`$D/` / `\`)・`env $(cat .env)`・リダイレクト・heredoc の宣言行・シェル経由の wrapper の中身
-  (`watch` / `sh -c` / `npx -c`)・自己参照の代入・`cd`・サブシェル・`if` を置いた前置き 22 種 × sudo の形 29 種 (`-E` /
+  (`watch` / `npx -c`。中身を分解しない `sh -c` も前置きに入れた)・自己参照の代入・`cd`・サブシェル・`if` を置いた
+  前置き 22 種 × sudo の形 29 種 (`-E` /
   束ねた `-nE` / `-uE` / `--preserve-env` の 7 形 / 二重の sudo / `-s` / `-i` / `-D` / sudo なし など) × sudo の後ろ 21 種
   (代入・自己参照・`env`・wrapper・置換・パス付きの語・sudo) × CLI 7 種 × 後置き 7 種の直積の全部 (重複を除いて
   650,524 形)、前の版の比較の入力 128,757 形、乱択 fuzz 79,613 形。既存の消費者が読む出力 (読みの和・値の読みを切った
@@ -66,13 +83,15 @@
   - sudo の後ろの CLI が手元で走らない 935 形 (引数の展開が語に割れる `X=$(date)` 509 形、未定義の置換・変数 169 形、
     `${N}=x` など 63 形、手元に無い偽のコマンド・`$((1))` など 194 形)。走るときは env を消す sudo の後ろで走る
   - `aws --profile prod` が sudo の後ろにある 356 形 (締めすぎ。option だけでは固定とみなさない、環境変数の固定の無い
-    世界と同じ判定)
+    世界と同じ判定。README の守らない範囲と固定の案内に直し方を書いた)
   - `--preserve-env=$KEYS` の 45 形 (締めすぎ。手元の `KEYS` は `AWS_PROFILE`。LIST を読めない形は残らない側に数える)
 - `HOME` の下の固定の世界で判定が締まった、firebase だけを含む 1,331 形は、macOS の既定の sudoers (`HOME` を残す) では
   締めすぎ (`HOME` を root の HOME にする Linux では正しい)
 - 性質テスト (suite に入れた。固定 seed で 500 回引いた前置き・sudo・後ろ・CLI・後置きの組み合わせ × 2 つの世界): 記録を足しても deny は残り、verify に渡す
   service・env・context は同じ
-- 大きなコマンド (sudo の段 200〜300 個、19KB まで) で、固定の世界の dispatch の所要は 0.36.10 の 1.1〜1.25 倍 (最大 0.22 秒)
+- 大きなコマンド (sudo の段 200〜300 個、19KB まで) で、固定の世界の dispatch の所要は 0.36.10 の 1.1〜1.3 倍 (最大 0.20 秒)。
+  段ごとに別々のディレクトリへ `cd` してから `sudo --preserve-env=XDG_CONFIG_HOME firebase deploy` を走らせる 200 段
+  (firebase の記録のある 200 ディレクトリ、28KB) は 0.14 秒 → 0.17 秒 (`sudo -E` の同じ形は 0.12 秒 → 0.13 秒。どれも 3 回の最小)
 
 ## 0.36.10
 

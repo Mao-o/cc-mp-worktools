@@ -950,14 +950,20 @@ def _pinned(
 def _sudo_worlds(env: dict, cands, sudo_env: dict | None) -> list[dict]:
     """target の候補が env を消す sudo の後ろで見る env の列 (`_pinned` の sudo_env。v0.36.11)。
 
-    記録 (残す名前, 代入の並び) ごとに、`env` (hook の env) のうち残す名前の値に代入の値を重ねる。
+    記録 (残す名前, 代入の並び) ごとに、`env` (hook の env) のうち残す名前の値に代入の値を重ねる。同じ env は 1 つに
+    する (`_pinned` は全部の env で確かめるだけなので結果は変わらない。firebase は env ごとに全部のディレクトリで
+    確かめるので、重ねると段の数 × ディレクトリの数の回数になる)。
     """
     worlds: list[dict] = []
+    seen: set = set()
     for orig, _norm in cands:
         for kept, values in (sudo_env or {}).get(orig, ()):
             world = {k: env[k] for k in kept if k in env}
             world.update(values)
-            worlds.append(world)
+            key = frozenset(world.items())
+            if key not in seen:
+                seen.add(key)
+                worlds.append(world)
     return worlds
 
 
