@@ -1907,6 +1907,30 @@ hook は `hooks/hooks.json` の `timeout` (20 秒) を超えると Claude Code �
   空白を含むと、語に分かれて後ろの語が別の名前の代入になる (`V='a AWS_PROFILE=prod'` なら、export 済みの `AWS_PROFILE`
   が `prod` になる。実測) が、hook は `FOO` だけを数える (引用符で包まない `$V` の分割は読まない。前に何も付けない
   `export FOO=$V` は bash 3.2 でも分かれない)。固定のある世界では、後ろの CLI を固定の値のまま通す
+- `sudo` の直後に、展開してから名前=値になりうる語を置いた形 (`sudo $(cat .env) aws s3 rm s3://b/k`)。hook は
+  `$(...)` で始まる語をコマンドの語と読むので、後ろの `aws` は候補にならず検証されない (`env` を挟んだ
+  `sudo env $(cat .env) aws ...` は、`aws` を候補にする)。値を読めない `NAME=$(cmd)` を `sudo` の引数に置く形
+  (`sudo AWS_PROFILE=$(cmd) aws ...`) は、これとは別に読む
+- コマンド語の前の `>|` リダイレクト (`>|out aws s3 rm s3://b/k`)。`>` の直後の `|` をパイプと読むので、ファイル名の
+  `out` をコマンドの語と読み、後ろの `aws` は候補にならず検証されない (空白を挟む `> out aws ...` と `>out aws ...` は
+  検証する)
+- サブシェルの括弧の中に置いた、シェル経由の wrapper の中身 (`(watch 'aws s3 rm s3://b/k')` /
+  `(sudo -s 'aws s3 rm s3://b/k')`)。引用符の塊が残り全体でない (閉じの `)` が続く) ので、中身は候補にならず検証されない
+  (括弧の無い `watch 'aws s3 rm s3://b/k'` は検証する)。括弧を外すか、クラウド CLI を直接書くと検証される
+- シェル経由の wrapper の中身で、先頭のリダイレクトの直後に空白なしの区切りが続く形 (`watch '>/dev/null;aws s3 rm
+  s3://b/k'`) の、後ろのクラウド CLI。`;` の前までをリダイレクトのファイル名と読み、`aws` は候補にならず検証されない
+  (`;` の前後に空白を置いた `'>/dev/null ; aws ...'` は検証する)
+- heredoc を置いた行か、シェル経由の wrapper に引用符で渡した中身で、`GH_TOKEN=$(cmd)` を前置きした gh 以外の CLI の段と
+  gh の段が並ぶ形 (`cat <<EOF && GH_TOKEN=$(cmd) aws s3 ls && gh pr create` + 改行 + 本文 + `EOF` /
+  `watch 'GH_TOKEN=$(cmd) aws s3 ls && gh pr create'`)。gh の段のために行ごと 0.29.9 の読みで分解し直すので、
+  `aws` の段は代入を剥がさない形 (`GH_TOKEN=$(cmd) aws s3 ls`) のまま候補になり、CLI として照合されない
+  (heredoc の無い行を段ごとに読む形は、`aws s3 ls` を照合する)。0.29.10 から同じ読み
+- 止める側の締めすぎ (v0.36.12 時点): シェル経由の wrapper の中身で、代入の後ろに空白を置いて `;` を続けた形
+  (`watch 'AWS_PROFILE=dev; aws s3 rm s3://b/k'`)。`;` を値の一部と読み、aws を `AWS_PROFILE=dev;` という値で照合する
+  ので、期待値を登録していれば一致せずに止まる (wrapper を使わない `AWS_PROFILE=dev; aws ...` は代入だけの段と aws の
+  段に分けて読む)。`AWS_PROFILE=dev aws ...` と書く
+- 止める側の締めすぎ: `sudo -l <コマンド>` (許可を表示するだけで、コマンドは走らない) の `<コマンド>` も、走らせる形として
+  読んで検証する (`sudo -l aws s3 rm s3://b/k` の aws は候補になる)。`sudo -l` にコマンドを続けない
 
 新しい形が見つかったときは「普段どおりに書くコマンドか」で範囲を決める。範囲外ならこの一覧に
 足す (読みや追跡は増やさない)。

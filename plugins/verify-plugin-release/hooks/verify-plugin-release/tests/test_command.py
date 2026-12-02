@@ -187,10 +187,19 @@ class CommentHandlingTest(unittest.TestCase):
     def test_commented_out_invocation_is_not_found(self):
         self.assertEqual(find_invocations("git status # gh pr create\ngit diff"), [])
 
-    def test_option_after_comment_line_is_not_swallowed(self):
-        inv = find_invocation("git status # c\ngh pr create --base dev # more")
-        self.assertIsNotNone(inv)
-        self.assertEqual(inv.base, "dev")
+    def test_option_after_a_hash_is_not_swallowed(self):
+        # ラベルは統合前のテスト名そのもの。`#` の後ろの `--base dev` が、コメントに巻き込まれずに読まれる
+        cases = {
+            "test_option_after_comment_line_is_not_swallowed": "git status # c\ngh pr create --base dev # more",
+            "test_escaped_space_before_hash_is_not_a_comment": "gh pr create --title a\\ #b --base dev",
+            # `\`+改行は消えるだけ。空白に置き換えると `#1` が単語の先頭になりコメントと読まれる
+            "test_continuation_is_not_replaced_by_a_space": "gh pr create --title a\\\n#1 --base dev",
+        }
+        for label, cmd in cases.items():
+            with self.subTest(label):
+                inv = find_invocation(cmd)
+                self.assertIsNotNone(inv)
+                self.assertEqual(inv.base, "dev")
 
     def test_hash_inside_an_argument_is_kept(self):
         inv = find_invocation("gh pr create --base feature#1 --head x${y##*/}z --draft")
@@ -212,18 +221,6 @@ class CommentHandlingTest(unittest.TestCase):
         inv = find_invocation("gh pr create \\\n --draft")
         self.assertIsNotNone(inv)
         self.assertTrue(inv.draft)
-
-
-    def test_escaped_space_before_hash_is_not_a_comment(self):
-        inv = find_invocation("gh pr create --title a\\ #b --base dev")
-        self.assertIsNotNone(inv)
-        self.assertEqual(inv.base, "dev")
-
-    def test_continuation_is_not_replaced_by_a_space(self):
-        # `\`+改行は消えるだけ。空白に置き換えると `#1` が単語の先頭になりコメントと読まれる
-        inv = find_invocation("gh pr create --title a\\\n#1 --base dev")
-        self.assertIsNotNone(inv)
-        self.assertEqual(inv.base, "dev")
 
     def test_redirect_operator_is_a_word_start_for_comments(self):
         self.assertEqual(self._kinds("git log ># don't\ngh pr create"), ["create"])

@@ -1,6 +1,7 @@
 """__main__.py (PreToolUse hook の入口) を subprocess で実行する end-to-end テスト。"""
 from __future__ import annotations
 
+import copy
 import importlib.util
 import io
 import json
@@ -66,12 +67,17 @@ class MainTest(unittest.TestCase):
     def test_unrelated_command_is_silent(self):
         self.assertIsNone(run_hook(bash("git status", self.root)))
         self.assertIsNone(run_hook({"tool_name": "Read", "tool_input": {}}))
+        # Bash 以外の tool は、入力に command があっても見ない (hooks.json の matcher と二重の守り)。
+        # 判定が壊れると、不備のある repo でゲートまで進んで deny になる
+        self.assertIsNone(run_hook({"tool_name": "Read", "tool_input": {"command": "gh pr create -t x"}, "cwd": str(self.root)}))
         self.assertIsNone(run_hook("not json"))
 
     def test_incomplete_release_is_denied(self):
         write(self.root, "plugins/alpha/hooks/alpha/__main__.py", "print('x')\n")
         commit_all(self.root, "change without bump")
-        out = run_hook(bash("gh pr create -t x -b y", self.root))
+        # 改行の後ろの gh: main() が複数行の command をそのまま evaluate に渡すことも、ここで確かめる
+        # (経路のテスト RoutingTest は evaluate を直接呼ぶので、複数行の入力が main() を通るのはここだけ)
+        out = run_hook(bash("git status\ngh pr create -t x -b y", self.root))
         self.assertEqual(self.decision(out), "deny")
         reason = out["hookSpecificOutput"]["permissionDecisionReason"]
         self.assertIn("version[alpha]", reason)
@@ -224,40 +230,6 @@ class MainTest(unittest.TestCase):
         self.assertEqual(self.decision(out), "deny")
         self.assertIn("set-default", out["hookSpecificOutput"]["permissionDecisionReason"])
 
-    def test_cd_back_to_the_root_runs_the_gate(self):
-        # 最後の cd (`../..`) だけで解決すると repo の外になり、ゲートが走らずに通っていた
-        write(self.root, "plugins/alpha/hooks/alpha/__main__.py", "print('x')\n")
-        commit_all(self.root, "change without bump")
-        for cmd in (
-            "cd plugins/alpha && python3 -m unittest && cd ../.. && gh pr create -t x",
-            "cd plugins && cd alpha && cd ../.. && gh pr create -t x",
-        ):
-            with self.subTest(cmd=cmd):
-                out = run_hook(bash(cmd, self.root))
-                self.assertEqual(self.decision(out), "deny")
-                self.assertIn("version[alpha]", out["hookSpecificOutput"]["permissionDecisionReason"])
-        # 合成した先が repo の外なら従来どおり何もしない
-        self.assertIsNone(run_hook(bash("cd plugins && cd ../.. && gh pr create -t x", self.root)))
-
-    def test_composed_cd_follows_links_like_the_shell(self):
-        write(self.root, "plugins/alpha/hooks/alpha/__main__.py", "print('x')\n")
-        commit_all(self.root, "change without bump")
-        outside = Path(self._tmp.name) / "outside" / "deep"
-        outside.mkdir(parents=True)
-        # (1) 移動先が repo を指す symlink
-        (Path(self._tmp.name) / "repo-link").symlink_to(self.root)
-        out = run_hook(bash("cd repo-link && cd plugins && cd .. && gh pr create -t x", Path(self._tmp.name)))
-        self.assertEqual(self.decision(out), "deny")
-        # (2) 途中の dir が repo の外を指す symlink: `..` は shell と同じく symlink を辿る前の親 (= repo root)
-        link = self.root / "ext"
-        link.symlink_to(outside)
-        out = run_hook(bash("cd ext && cd .. && gh pr create -t x", self.root))
-        self.assertEqual(self.decision(out), "deny")
-        out = run_hook(bash("cd ext/.. && gh pr create -t x", self.root))
-        self.assertEqual(self.decision(out), "deny")
-        # symlink の先そのものは repo の外
-        self.assertIsNone(run_hook(bash("cd plugins && cd ../ext && gh pr create -t x", self.root)))
-
     def test_composed_cd_with_a_case_insensitive_name(self):
         probe = Path(self._tmp.name) / "CaseProbe"
         probe.mkdir()
@@ -269,6 +241,142 @@ class MainTest(unittest.TestCase):
         self.assertEqual(self.decision(out), "deny")
         self.assertIn("version[alpha]", out["hookSpecificOutput"]["permissionDecisionReason"])
 
+    def test_japanese_payload_as_utf8_bytes(self):
+        # Windows では stdin の既定 codec が UTF-8 でないため、日本語タイトルで
+        # decode に失敗して素通りする経路があった。bytes で渡して確かめる
+        write(self.root, "plugins/alpha/hooks/alpha/__main__.py", "print('x')\n")
+        commit_all(self.root, "change without bump")
+        payload = json.dumps(bash('gh pr create --title "機能追加: 検証ゲート"', self.root), ensure_ascii=False)
+        r = launch_hook(input=payload.encode("utf-8"), text=False, drop=("VERIFY_PLUGIN_RELEASE_MODE", "PYTHONUTF8"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = json.loads(r.stdout.decode("utf-8"))
+        self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny")
+
+    def test_non_plugin_repo_is_ignored(self):
+        other = Path(self._tmp.name) / "plain"
+        other.mkdir()
+        sh(other, "init", "-q", "-b", "main")
+        self.assertIsNone(run_hook(bash("gh pr create -t x", other)))
+
+    def test_outside_git_is_ignored(self):
+        outside = Path(self._tmp.name) / "nogit"
+        outside.mkdir()
+        self.assertIsNone(run_hook(bash("gh pr create -t x", outside), {"GIT_CEILING_DIRECTORIES": self._tmp.name}))
+
+
+MEMO_VERIFY = os.environ.get("VPR_MEMO_VERIFY") == "1"
+
+
+def _gate_snapshot(rep):
+    return (rep.base, rep.branch, [(r.check, r.status, r.detail) for r in rep.results], list(rep.notes), rep.failed)
+
+
+class RoutingTest(HermeticGitTestCase):
+    """cd の読みと、それで決まる検査先 (どの repo でゲートを走らせるか / 手前で止めるか) を `evaluate` で確かめる (in-process)。
+
+    hook の入出力 (stdin の JSON・bytes・deny の出力・tool の判定・cwd の受け渡し・mode の env) は MainTest が subprocess で確かめる。
+    ここは入力の形ごとのケースが多く、1 ケースごとに hook を起動すると、同じ repo の状態のゲート (git 約 21 回 + plugin の suite) を
+    何度も走らせる。ゲートはテストの中で、repo の状態 (HEAD・未 commit の変更・refs・設定・base) が同じなら 1 回だけ走らせ、
+    結果を写して返す。`VPR_MEMO_VERIFY=1` なら覚えた値を使わず毎回本物も走らせ、結果が一致することを確かめる。
+    """
+
+    def setUp(self):
+        super().setUp()
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = make_marketplace(Path(self._tmp.name) / "repo", ["alpha"])
+        # validate は claude の有無で SKIP / WARN が変わるが、どちらも deny には効かない
+        write_json(self.root, ".claude/verify-plugin-release.json", {"fetch": False})
+        sh(self.root, "switch", "-q", "-c", "feat")
+        self.mod = _load_entry()
+        # subprocess の hook と同じ env: claude を PATH から外し、mode と GH の指定、CDPATH を持ち込まない
+        env = mock.patch.dict(os.environ, {"PATH": _testutil.path_without_claude()})
+        env.start()
+        self.addCleanup(env.stop)
+        for name in ("VERIFY_PLUGIN_RELEASE_MODE", "GH_HOST", "GH_REPO", "CDPATH"):
+            os.environ.pop(name, None)
+        real = self.mod.gate.run_gate
+        cache: dict = {}
+        # memo の中で例外を投げると、製品の `_evaluate_one` の `except Exception` が deny に変えて握る (deny を期待するテストが通る)。
+        # 鍵を作れなかったことと検証版の食い違いはここに記録し、evaluate から戻った後の hook() で落とす
+        self.memo_errors: list[str] = []
+
+        def memo(root, cfg, dl, base_hint=None, **kwargs):
+            try:
+                # 結果を決めるのは repo の状態。status を鍵に入れないと、途中で repo の中に作ったファイルが結果を変えても気付けない。
+                # status は変わったファイルの名前しか持たないので、追跡中のファイルの内容は diff で、今の branch 名は abbrev-ref で見る
+                key = (
+                    str(root),
+                    sh(root, "rev-parse", "HEAD"),
+                    sh(root, "rev-parse", "--abbrev-ref", "HEAD"),
+                    sh(root, "status", "--porcelain"),
+                    sh(root, "diff", "HEAD", "--binary"),
+                    sh(root, "for-each-ref"),
+                    sh(root, "config", "--local", "--list"),
+                    repr(cfg),
+                    base_hint,
+                )
+            except Exception as e:
+                self.memo_errors.append(f"ゲートの鍵を作れない: {e!r}")
+                raise
+            if key not in cache or MEMO_VERIFY:
+                rep = real(root, cfg, dl, base_hint=base_hint, **kwargs)
+                if key not in cache:
+                    cache[key] = copy.deepcopy(rep)
+                elif _gate_snapshot(rep) != _gate_snapshot(cache[key]):
+                    self.memo_errors.append(
+                        f"覚えたゲートの結果が本物と食い違う: {_gate_snapshot(cache[key])!r} != {_gate_snapshot(rep)!r}"
+                    )
+            return copy.deepcopy(cache[key])  # 呼び出し側が notes に追記するので、覚えた値は渡さない
+
+        patcher = mock.patch.object(self.mod.gate, "run_gate", memo)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def decision(self, out: dict | None) -> str | None:
+        return None if out is None else out["hookSpecificOutput"].get("permissionDecision")
+
+    def hook(self, command: str, cwd: Path) -> dict | None:
+        out = self.mod.evaluate(command, str(cwd))
+        if self.memo_errors:
+            errors, self.memo_errors[:] = list(self.memo_errors), []
+            self.fail("\n".join(errors))
+        return out
+
+    def test_composed_cd_follows_links_like_the_shell(self):
+        write(self.root, "plugins/alpha/hooks/alpha/__main__.py", "print('x')\n")
+        commit_all(self.root, "change without bump")
+        outside = Path(self._tmp.name) / "outside" / "deep"
+        outside.mkdir(parents=True)
+        # (1) 移動先が repo を指す symlink
+        (Path(self._tmp.name) / "repo-link").symlink_to(self.root)
+        out = self.hook("cd repo-link && cd plugins && cd .. && gh pr create -t x", Path(self._tmp.name))
+        self.assertEqual(self.decision(out), "deny")
+        # (2) 途中の dir が repo の外を指す symlink: `..` は shell と同じく symlink を辿る前の親 (= repo root)
+        link = self.root / "ext"
+        link.symlink_to(outside)
+        out = self.hook("cd ext && cd .. && gh pr create -t x", self.root)
+        self.assertEqual(self.decision(out), "deny")
+        out = self.hook("cd ext/.. && gh pr create -t x", self.root)
+        self.assertEqual(self.decision(out), "deny")
+        # symlink の先そのものは repo の外
+        self.assertIsNone(self.hook("cd plugins && cd ../ext && gh pr create -t x", self.root))
+
+    def test_cd_back_to_the_root_runs_the_gate(self):
+        # 最後の cd (`../..`) だけで解決すると repo の外になり、ゲートが走らずに通っていた
+        write(self.root, "plugins/alpha/hooks/alpha/__main__.py", "print('x')\n")
+        commit_all(self.root, "change without bump")
+        for cmd in (
+            "cd plugins/alpha && python3 -m unittest && cd ../.. && gh pr create -t x",
+            "cd plugins && cd alpha && cd ../.. && gh pr create -t x",
+        ):
+            with self.subTest(cmd=cmd):
+                out = self.hook(cmd, self.root)
+                self.assertEqual(self.decision(out), "deny")
+                self.assertIn("version[alpha]", out["hookSpecificOutput"]["permissionDecisionReason"])
+        # 合成した先が repo の外なら従来どおり何もしない
+        self.assertIsNone(self.hook("cd plugins && cd ../.. && gh pr create -t x", self.root))
+
     def test_unresolvable_composed_cd_is_denied(self):
         cases = {
             "missing step": ("cd no-such-dir && cd .. && gh pr create -t x", "存在しない"),
@@ -278,7 +386,7 @@ class MainTest(unittest.TestCase):
         }
         for label, (cmd, why) in cases.items():
             with self.subTest(label):
-                out = run_hook(bash(cmd, self.root))
+                out = self.hook(cmd, self.root)
                 self.assertEqual(self.decision(out), "deny")
                 reason = out["hookSpecificOutput"]["permissionDecisionReason"]
                 self.assertIn("cd の移動先", reason)
@@ -292,7 +400,7 @@ class MainTest(unittest.TestCase):
             "gh pr create -t x --body-file - <<'EOF'\nI don't know\nEOF",
         ):
             with self.subTest(cmd=cmd):
-                out = run_hook(bash(cmd, self.root))
+                out = self.hook(cmd, self.root)
                 self.assertEqual(self.decision(out), "deny")
                 reason = out["hookSpecificOutput"]["permissionDecisionReason"]
                 self.assertIn("version[alpha]", reason)
@@ -301,7 +409,7 @@ class MainTest(unittest.TestCase):
     def test_unresolvable_cd_is_denied(self):
         for cmd in ('cd "$WT" && gh pr create -t x', "cd no-such-dir && gh pr create -t x"):
             with self.subTest(cmd=cmd):
-                out = run_hook(bash(cmd, self.root))
+                out = self.hook(cmd, self.root)
                 self.assertEqual(self.decision(out), "deny")
                 self.assertIn("cd の移動先", out["hookSpecificOutput"]["permissionDecisionReason"])
 
@@ -316,7 +424,7 @@ class MainTest(unittest.TestCase):
             f'X="$(cd {out_dir})" gh pr create --base main -t x',
         ):
             with self.subTest(cmd=cmd):
-                out = run_hook(bash(cmd, self.root))
+                out = self.hook(cmd, self.root)
                 self.assertEqual(self.decision(out), "deny")
                 self.assertIn("version[alpha]", out["hookSpecificOutput"]["permissionDecisionReason"])
         # 値を読めない形は、検査先を決めずに止める
@@ -327,7 +435,7 @@ class MainTest(unittest.TestCase):
             f"cd {out_dir} && X=$(a b) gh pr create --base main -t x",
         ):
             with self.subTest(cmd=cmd):
-                out = run_hook(bash(cmd, self.root))
+                out = self.hook(cmd, self.root)
                 self.assertEqual(self.decision(out), "deny")
                 self.assertIn("解析できない", out["hookSpecificOutput"]["permissionDecisionReason"])
 
@@ -350,7 +458,7 @@ class MainTest(unittest.TestCase):
             f"nohup -- cd {out_dir}; gh pr create -t x",
         ):
             with self.subTest(cmd=cmd):
-                out = run_hook(bash(cmd, self.root))
+                out = self.hook(cmd, self.root)
                 self.assertEqual(self.decision(out), "deny")
                 self.assertIn("version[alpha]", out["hookSpecificOutput"]["permissionDecisionReason"])
 
@@ -369,7 +477,7 @@ class MainTest(unittest.TestCase):
             f"$x cd {out_dir}; gh pr create -t x",
         ):
             with self.subTest(cmd=cmd):
-                out = run_hook(bash(cmd, self.root))
+                out = self.hook(cmd, self.root)
                 self.assertEqual(self.decision(out), "deny")
                 self.assertIn("cd の移動先", out["hookSpecificOutput"]["permissionDecisionReason"])
                 self.assertIn("静的に解決できない", out["hookSpecificOutput"]["permissionDecisionReason"])
@@ -397,7 +505,7 @@ class MainTest(unittest.TestCase):
         }
         for cmd, why in cases.items():
             with self.subTest(cmd=cmd):
-                out = run_hook(bash(cmd, out_dir))
+                out = self.hook(cmd, out_dir)
                 self.assertEqual(self.decision(out), "deny")
                 self.assertIn(why, out["hookSpecificOutput"]["permissionDecisionReason"])
 
@@ -406,7 +514,7 @@ class MainTest(unittest.TestCase):
         write(self.root, "plugins/alpha/CHANGELOG.md", "# Changelog\n\n## 0.2.0\n")
         bump(self.root, "alpha", "0.2.0")
         commit_all(self.root, "release")
-        self.assertIsNone(self.decision(run_hook(bash("gh pr create --base main -t x", self.root))))
+        self.assertIsNone(self.decision(self.hook("gh pr create --base main -t x", self.root)))
         for cmd in (
             "cd plugins/alpha && cd ../.. && gh pr create --base main -t x",
             "cd plugins; cd ..; gh pr create --base main -t x",
@@ -416,31 +524,9 @@ class MainTest(unittest.TestCase):
             "git status && gh pr create --base main -t x",
         ):
             with self.subTest(cmd=cmd):
-                self.assertIsNone(self.decision(run_hook(bash(cmd, self.root))))
+                self.assertIsNone(self.decision(self.hook(cmd, self.root)))
         # 同じ形で repo の外へ移る cd は移動として読む
-        self.assertIsNone(run_hook(bash(f"cd {shell_path(self._tmp.name)}; gh pr create --base main -t x", self.root)))
-
-    def test_japanese_payload_as_utf8_bytes(self):
-        # Windows では stdin の既定 codec が UTF-8 でないため、日本語タイトルで
-        # decode に失敗して素通りする経路があった。bytes で渡して確かめる
-        write(self.root, "plugins/alpha/hooks/alpha/__main__.py", "print('x')\n")
-        commit_all(self.root, "change without bump")
-        payload = json.dumps(bash('gh pr create --title "機能追加: 検証ゲート"', self.root), ensure_ascii=False)
-        r = launch_hook(input=payload.encode("utf-8"), text=False, drop=("VERIFY_PLUGIN_RELEASE_MODE", "PYTHONUTF8"))
-        self.assertEqual(r.returncode, 0, r.stderr)
-        out = json.loads(r.stdout.decode("utf-8"))
-        self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny")
-
-    def test_non_plugin_repo_is_ignored(self):
-        other = Path(self._tmp.name) / "plain"
-        other.mkdir()
-        sh(other, "init", "-q", "-b", "main")
-        self.assertIsNone(run_hook(bash("gh pr create -t x", other)))
-
-    def test_outside_git_is_ignored(self):
-        outside = Path(self._tmp.name) / "nogit"
-        outside.mkdir()
-        self.assertIsNone(run_hook(bash("gh pr create -t x", outside), {"GIT_CEILING_DIRECTORIES": self._tmp.name}))
+        self.assertIsNone(self.hook(f"cd {shell_path(self._tmp.name)}; gh pr create --base main -t x", self.root))
 
 
 def _load_entry():
