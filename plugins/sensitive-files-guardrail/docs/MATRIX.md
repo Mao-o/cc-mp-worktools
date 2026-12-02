@@ -668,6 +668,7 @@ handler と、`glob` は **Bash の operand glob と同じ三態** (deny /
 | `path` 未指定・`glob` 未指定 | allow | allow | allow | allow | allow |
 | `path` が機密名の**通常ファイル** (`.env` / `/abs/dir/.env` / `production.env`) | **deny** | **deny** | **deny** | **deny** | **deny** |
 | `path` が `~` 始まり・前後に空白付きで、展開すると上の行に当たる (`~/keys/server.pem` / `" .env"` / `"/abs/dir/.env "`。0.36.8) | **deny** | **deny** | **deny** | **deny** | **deny** |
+| Windows で `path` が Git Bash の表記 (`/c/...`) で、`C:\...` に読み替えると「機密名の**通常ファイル**」の行に当たる (`/c/Users/u/proj/.env`。0.36.11) | **deny** | **deny** | **deny** | **deny** | **deny** |
 | `path` が非機密ファイル / 機密名の**ディレクトリ** (`python -m venv .env` 構成) / 存在しない path | allow | allow | allow | allow | allow |
 | `path` が機密名の symlink | ask | ask | ask | ask | **deny** |
 | `path` が機密名の特殊ファイル (FIFO/socket/device) | ask | ask | ask | ask | **deny** |
@@ -757,6 +758,11 @@ handler と、`glob` は **Bash の operand glob と同じ三態** (deny /
 > 展開済みの絶対パスで hook に届く)。0.36.7 までは cwd に結合した存在しない
 > パスとして allow し、ホームの下の機密ファイルの行が返っていた。`~user` は
 > CLI と同じく展開しない (cwd 相対)。各行の「`path` が〜」は展開後のパスで読む。
+> Windows では、`/` + 英字 1 文字 + `/` で始まる `path` も CLI と同じく Git Bash の
+> 表記と読み、`/c/x` を `C:\x` に読み替える (0.36.11。CLI 2.1.334 の本体の読み。
+> Windows の実機では未実測)。`/c`・`/cygdrive/c/...`・`//c/...` は CLI も読み替えない。
+> 0.36.10 までは存在しないパスとして allow していた。macOS / Linux の CLI は読み替えない
+> ので、判定は 0.36.10 と同じ。
 >
 > **`path` と `glob` は OR で評価する** (片方でも当たれば強い方を採る)。
 > `path=ok.py, glob=.env` は deny、`path=sub, glob=*.py` は ask。

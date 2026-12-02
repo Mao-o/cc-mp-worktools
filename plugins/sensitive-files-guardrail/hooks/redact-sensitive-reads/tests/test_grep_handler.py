@@ -422,6 +422,80 @@ class TestGrepPathAsCliExpands(BaseGrep):
         self.assertEqual(_decision(tilde), "deny")
 
 
+@unittest.skipUnless(os.name == "nt", "Git Bash の表記を読み替えるのは Windows の Claude Code だけ")
+class TestGrepPathGitBashDriveOnWindows(BaseGrep):
+    """Windows では Git Bash の表記 ``/c/...`` の path を ``C:\\...`` と同じに判定する (0.36.11)。
+
+    CLI 2.1.334 の本体の読み: Windows の Grep は path が ``/`` + 英字 1 文字 + ``/`` で
+    始まると ``C:\\...`` に読み替えて検索する。0.36.10 までの hook は読み替えず、存在
+    しないパスとして allow していた。macOS / Linux の CLI は読み替えないので、文字列の
+    変換は ``test_safepath.TestExpandLikeCliGitBashDrive`` がどの OS でも見て、この
+    クラスは Windows でだけ走る。
+    """
+
+    def setUp(self):
+        super().setUp()
+        proj = Path(self.tmp) / "proj"
+        proj.mkdir()
+        (proj / ".env").write_text("JWT_SECRET=dummy\n")
+        (proj / "README.md").write_text("# hi\n")
+        self.proj = proj
+
+    def _drive_path(self, name: str) -> str:
+        """``<tmp>/proj/<name>`` をドライブ文字 (大文字) で始まる絶対パスで書いた形。"""
+        drive, rest = os.path.splitdrive(str(self.proj / name))
+        if len(drive) != 2 or drive[1] != ":" or not rest.startswith("\\"):
+            self.skipTest("tmp がドライブ文字で始まらない: " + str(self.proj))
+        return drive.upper() + rest
+
+    def _git_bash_forms(self, drive_path: str) -> list[str]:
+        """同じファイルを Git Bash の表記で書いた形。CLI はどれも ``drive_path`` に読み替える。"""
+        letter, rest = drive_path[0], drive_path[2:]
+        slashed = rest.replace("\\", "/")
+        return [
+            "/" + letter.lower() + slashed,
+            "/" + letter.upper() + slashed,
+            " /" + letter.lower() + slashed + "\t",
+            "/" + letter.lower() + "/" + rest[1:],  # 先頭の後ろは ``\`` 区切りのまま
+        ]
+
+    def test_sensitive_file_denies_in_every_mode(self):
+        forms = self._git_bash_forms(self._drive_path(".env"))
+        self.assertEqual(len(forms), 4)
+        for form in forms:
+            for mode in _MODES:
+                with self.subTest(path=form, mode=mode):
+                    r = self._grep({"pattern": "SECRET", "path": form}, mode=mode)
+                    self.assertEqual(_decision(r), "deny")
+
+    def test_every_form_gets_the_same_response_as_the_drive_path(self):
+        """配置の形 (symlink / hard link / ディレクトリ / 無い / 大文字小文字違い) ごとに、
+        Git Bash の表記がドライブ文字の絶対パスと同じ応答 (判定と文面) を返す。"""
+        os.symlink(self.proj / "README.md", self.proj / "link.env")
+        os.link(self.proj / "README.md", self.proj / "hard.env")
+        os.link(self.proj / ".env", self.proj / "hardcopy.txt")
+        (self.proj / "dir.env").mkdir()
+        names = (".env", "README.md", "link.env", "hard.env", "hardcopy.txt",
+                 "dir.env", "missing.env", ".ENV")
+        seen: set[str | None] = set()
+        for name in names:
+            drive_path = self._drive_path(name)
+            for mode in ("default", "auto", "bypassPermissions"):
+                expected = self._grep({"pattern": "x", "path": drive_path}, mode=mode)
+                seen.add(_decision(expected))
+                for form in self._git_bash_forms(drive_path):
+                    with self.subTest(name=name, mode=mode, path=form):
+                        self.assertEqual(
+                            self._grep({"pattern": "x", "path": form}, mode=mode),
+                            expected,
+                        )
+        # 比較が空にならないこと: ドライブ文字の側で deny / ask / allow が全部出ている
+        self.assertTrue({"deny", "ask"} <= seen, seen)
+        self.assertTrue(
+            output.is_allow(self._grep({"pattern": "x", "path": self._drive_path("README.md")}))
+        )
+
+
 class TestGrepGlob(BaseGrep):
     def test_literal_sensitive_glob_denies(self):
         for glob in (".env", ".npmrc", "id_rsa"):

@@ -20,6 +20,7 @@ Windows 分岐:
 from __future__ import annotations
 
 import os
+import re
 import stat
 from pathlib import Path
 from typing import Literal
@@ -47,7 +48,14 @@ _JS_TRIM_CHARS = (
 )
 
 
-def expand_like_cli(raw: str) -> str:
+# Windows の Claude Code が Git Bash の表記 (``/c/...``) として読む path の先頭
+# (CLI 2.1.334 の ``/^\/[a-z]\//i``)。JavaScript の ``i`` は unicode フラグが無いと
+# ASCII の英字にしか当たらない。Python の ``re.I`` は ``[a-z]`` を ``ſ`` (U+017F) と
+# ``K`` (U+212A) にも当てるので使わず、``[A-Za-z]`` と書く
+_GIT_BASH_DRIVE_RE = re.compile(r"/[A-Za-z]/")
+
+
+def expand_like_cli(raw: str, *, windows: bool = os.name == "nt") -> str:
     """Claude Code がツールの path を解決する前の展開を写す (0.36.8)。
 
     Grep の ``tool_input.path`` は、Claude Code が展開しないまま hook に渡し、
@@ -67,6 +75,13 @@ def expand_like_cli(raw: str) -> str:
       絶対パスの片で先頭からやり直すので、そのままでは ``/x`` になる)
     - ホームは CLI と同じ場所を使う (``_cli_home``。``HOME`` が空なら passwd の
       ホーム)。決められないときは展開しない
+    - Windows (``windows``。既定は ``os.name == "nt"``) では、``/`` + 英字 1 文字 +
+      ``/`` で始まる path を Git Bash の表記と読み、``/c/x`` を ``C:\\x`` に読み替える
+      (0.36.11。CLI 2.1.334 の本体: ``/^\\/[a-z]\\//i`` に当たれば、ドライブ文字を
+      大文字にし、残りの ``/`` を ``\\`` にする)。英字は ASCII だけ。``/c`` (後ろの
+      ``/`` が無い)・``/cygdrive/c/...``・``//c/...`` は CLI も読み替えない。``..`` や
+      重なった区切りは呼び出し側の ``normalize`` が畳む (CLI も読み替えの後に normalize
+      する)。macOS / Linux の CLI は読み替えないので、``windows=False`` では何もしない
 
     写さないもの:
 
@@ -74,12 +89,11 @@ def expand_like_cli(raw: str) -> str:
       比較が文字列で行われるので、パスだけ NFC にすると NFD のディレクトリ名
       (macOS の Finder で作った濁点入りの名前など) の下で path 形 rule の照合が
       外れる。ASCII の名前には影響しない
-    - Windows で ``/c/...`` を ``C:\\...`` に読み替える処理 (未対応。既知の限界)。
-      CLI は ``/c/...`` を ``C:\\...`` に読み替えて検索するが、hook は読み替えない
-      ので、存在しないパスとして判定する (README の既知制限 4)
     """
     s = raw.strip(_JS_TRIM_CHARS)
     if s != "~" and not s.startswith("~/"):
+        if windows and _GIT_BASH_DRIVE_RE.match(s):
+            return s[1].upper() + ":" + s[2:].replace("/", "\\")
         return s
     home = _cli_home()
     if home is None:

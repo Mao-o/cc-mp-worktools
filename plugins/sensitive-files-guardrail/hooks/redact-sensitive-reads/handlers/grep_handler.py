@@ -77,7 +77,9 @@ Edit / Write の ``file_path`` は Claude Code が ``~`` の展開と前後の�
 除去を済ませた絶対パスで hook に届くが、Grep の ``path`` にはその処理が無く、
 実行時に同じ展開をしてから検索する (``~/x/keep.pem`` も ``" /abs/keep.pem"``
 もホーム・絶対パスの ``keep.pem`` を検索した)。hook も
-``core.safepath.expand_like_cli`` で同じ展開をしてから判定する。
+``core.safepath.expand_like_cli`` で同じ展開をしてから判定する。Windows では
+Git Bash の表記 ``/c/...`` を ``C:\\...`` に読み替えてから検索するので、hook も
+同じく読み替える (0.36.11。CLI 2.1.334 の本体の読み。Windows の実機では未実測)。
 
 ``glob`` も**書いたまま**届き、Claude Code は実行時に空白とカンマで分けて、
 片ごとに ``--glob`` で ripgrep に渡す (CLI 2.1.334 の本体の読みと実測、

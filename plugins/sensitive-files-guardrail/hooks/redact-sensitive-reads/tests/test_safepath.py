@@ -77,6 +77,79 @@ class TestExpandLikeCli(unittest.TestCase):
                 self.assertEqual(expand_like_cli(ch + ".env" + ch), ch + ".env" + ch)
 
 
+class TestExpandLikeCliGitBashDrive(unittest.TestCase):
+    """Windows では Git Bash の表記 ``/c/...`` を ``C:\\...`` に読み替える (0.36.11)。
+
+    CLI 2.1.334 の本体 (Grep の path の展開): 前後の空白を落とした後、Windows で
+    ``/^\\/[a-z]\\//i`` に当たれば、ドライブ文字を大文字にし、残りの ``/`` を ``\\`` に
+    する。macOS / Linux の CLI は読み替えない。文字列だけの変換なので、``windows`` を
+    明示すればどの OS でも同じ結果になる。
+    """
+
+    # (入力, windows=True の期待)。windows=False では前後の空白を落とすだけ
+    TRANSLATED = (
+        ("/c/Users/u/.env", "C:\\Users\\u\\.env"),
+        ("/C/Users/u/.env", "C:\\Users\\u\\.env"),
+        ("/d/x", "D:\\x"),
+        ("/z/a/b/", "Z:\\a\\b\\"),
+        ("/c/", "C:\\"),
+        (" /c/x\t", "C:\\x"),
+        ("\ufeff/c/x\u3000", "C:\\x"),
+        ("/c/a\\b/.env", "C:\\a\\b\\.env"),
+        ("/c//x", "C:\\\\x"),
+        ("/c/a/../.env", "C:\\a\\..\\.env"),
+    )
+    # CLI も読み替えない形 (windows=True でも前後の空白を落とすだけ)
+    UNCHANGED = (
+        "/c",
+        " /c ",
+        "/cc/x",
+        "/cygdrive/c/x",
+        "//c/x",
+        "/1/x",
+        "/_/x",
+        "/\u017f/x",
+        "/\u212a/x",
+        "/\u00e9/x",
+        "c/x",
+        "./c/x",
+        "x/c/y",
+        "\\c\\x",
+        "C:\\x",
+        "C:/x",
+        "/abs/.env",
+    )
+
+    def _expand(self, raw: str, windows: bool) -> str:
+        # 変異で例外が漏れたら ERROR ではなく FAIL に数える
+        try:
+            return expand_like_cli(raw, windows=windows)
+        except Exception as e:  # noqa: BLE001
+            self.fail(f"expand_like_cli raised {type(e).__name__}: {e}")
+
+    def test_git_bash_drive_is_translated_only_on_windows(self):
+        self.assertEqual(len(self.TRANSLATED), 10)
+        for raw, want in self.TRANSLATED:
+            with self.subTest(raw=raw):
+                self.assertEqual(self._expand(raw, True), want)
+                self.assertEqual(self._expand(raw, False), raw.strip(" \t\ufeff\u3000"))
+
+    def test_forms_the_cli_does_not_translate(self):
+        self.assertEqual(len(self.UNCHANGED), 17)
+        for raw in self.UNCHANGED:
+            for windows in (True, False):
+                with self.subTest(raw=raw, windows=windows):
+                    self.assertEqual(self._expand(raw, windows), raw.strip(" "))
+
+    def test_platform_default(self):
+        # 既定は Windows でだけ読み替える (CLI の ``E()==="windows"`` と同じ)
+        self.assertEqual(
+            self._expand("/c/x/.env", os.name == "nt"), expand_like_cli("/c/x/.env")
+        )
+        want = "C:\\x\\.env" if os.name == "nt" else "/c/x/.env"
+        self.assertEqual(expand_like_cli("/c/x/.env"), want)
+
+
 def _home_env(state: str) -> dict[str, str]:
     """``HOME`` を空 (``"empty"``) か未設定 (``"unset"``) にした env。"""
     env = {k: v for k, v in os.environ.items() if k != "HOME"}
