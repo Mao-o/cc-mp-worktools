@@ -151,6 +151,16 @@ option 表を取り違えた場合の劣化方向は**片側だけ**である点
 確かめる (`command_parser.sudo_env_candidates`。LIST の中身を読む。束ねた `-nE` は `-E` と読む)。固定とみなすのを
 減らす向きにしか働かないので、上の伝播 (検証に渡す env) と、自己参照の代入の印は変えない。
 
+例外 (v0.36.12): 期待値を登録した service の照合 (`dispatcher._sudo_verify_envs`) も、hook の env (と行頭の代入) での
+照合が通ったときに、同じ記録 (`sudo_env_candidates`) ごとに、照合の env の identity の変数 (`IDENTITY_ENV_VARS` /
+`IDENTITY_ENV_PREFIXES`。`HOME` を除く) を、sudo が残す名前の hook の env の値と CLI に届く代入の値に置き換えた env
+でも照合する。照合を足すだけ (AND) なので、旧 deny は残る。identity でない変数 (`PATH` など) と `HOME` は置き換えない
+(macOS の既定の sudoers は `HOME` を残す。Linux の root の `HOME` の設定は hook から読めない)。sudo の後ろの env が
+ある target は成功 cache を読まず書かず、この env の不一致では自動切替しない。CLI が見る値を決められない記録は照合を
+足さない側に倒す: sudo の引数の値を読めない代入 (記録の値が `SUDO_UNREAD_VALUE` の印) は、その名前を hook の env の値の
+まま照合し、名前も読めない env の引数 (`UNKNOWN_ENV` の印) と、残す名前に展開がある `--preserve-env=LIST` の記録は
+env を作らない。
+
 ### 3. env のリセット系 — wrapper として剥がさない (opaque)
 
 `env -i` / `env -u NAME` / `env --` は **透過 wrapper として剥がさない**。剥がして
@@ -166,7 +176,7 @@ cloud-account-guard の方針は **誤 allow より誤 deny を回避** (ログ�
 env を伝播しない方向に倒したとき:
 
 - **env を破棄 (sudo scrub)**: pre-sudo の代入を渡さず、検証は hook の env (と sudo の引数の代入) で走る。
-  sudo が消す起動時の env (`AWS_PROFILE` など) は検証からは消さない (README の「守らない範囲」)。
+  期待値を登録した service は、加えて sudo が消した後の env でも照合する (v0.36.12。上の例外。`HOME` は消さない)。
   - ログイン済み & hook の env でアカウント一致 → allow (誤 deny にならない)
   - 不一致 / 未ログイン → deny (安全側。false-allow を防ぐ本来の目的)
 - **検証スキップ (env -i 等)**: そのセグメントは検証されず素通り (allow 相当)。

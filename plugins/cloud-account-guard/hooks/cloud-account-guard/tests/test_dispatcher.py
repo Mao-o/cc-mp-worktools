@@ -391,7 +391,12 @@ class TestServiceInteractions(BaseWithTmpProject):
 
     def test_wrapper_decomposes_and_verifies(self):
         self._write_accounts({"github": "Mao-o"})
-        with mock.patch(
+        # 照合の回数を、外の env に依らずに数える。sudo が消す gh の identity の変数 (`XDG_CONFIG_HOME` など) が hook の
+        # env にあると、sudo が消した後の env でももう 1 回照合する (v0.36.12。tests/test_sudo_verify_env.py)
+        from services import github
+
+        kept = {k: v for k, v in os.environ.items() if k == "HOME" or k not in github.IDENTITY_ENV_VARS}
+        with mock.patch.dict(os.environ, kept, clear=True), mock.patch(
             "services.github.verify", return_value=None
         ) as mock_verify:
             result = dispatch("sudo gh pr list", str(self.project_dir))

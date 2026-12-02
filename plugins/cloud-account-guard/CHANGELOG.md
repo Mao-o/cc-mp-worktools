@@ -1,5 +1,103 @@
 # Changelog
 
+## 0.36.12
+
+### Fixed: 期待値を登録した service の照合が、env を消す `sudo` の後ろの CLI を hook の環境変数のまま照合していた
+
+- 期待値を登録した service は、env を消す `sudo` (`-E` / 値の無い `--preserve-env` の無い形) の後ろの CLI も、hook の
+  環境変数 (と sudo の引数の代入) で照合していた。`sudo aws s3 rm s3://b/k` を hook の `AWS_PROFILE=dev` で照合し、一致
+  すれば通すが、sudo は既定で環境変数を消す (sudoers の env_reset) ので、aws は `AWS_PROFILE` の無い env (既定の profile。
+  別のアカウントでありうる) で走る。`--preserve-env=LIST` の sudo の前の代入も、LIST の外の名前まで照合の env に渡して
+  いた。固定のある世界の同じ根は 0.36.11 で直した
+- 0.36.12 は、hook の環境変数 (と行頭の代入) での照合が一致したときに、sudo の後ろで CLI が見る環境変数 (0.36.11 から
+  読んでいる記録 = sudo が残す `--preserve-env=LIST` の名前の hook の値と、sudo の引数の `NAME=値`) で service の identity
+  の環境変数 (aws は `AWS_*`、gcloud は `CLOUDSDK_*` など。`HOME` を除く) を置き換えた env でも照合し、両方が一致したとき
+  だけ通す:
+  - 照合を足すだけ (AND) なので、0.36.11 の deny は残る。hook の環境変数の側の照合 (sudo の前の代入を LIST の外まで渡す)
+    も変えていないので、その照合の不一致で止める締めすぎは 0.36.11 のまま
+  - identity でない環境変数 (`PATH` など) と `HOME` は置き換えない。`HOME` は、macOS の既定の sudoers が残し、Linux の
+    root の `HOME` の設定は hook から読めないので、hook の値のまま照合する (README の守らない範囲)
+  - 照合が 1 回のままの形: `sudo -E aws ...` / `sudo --preserve-env aws ...` / `sudo --preserve-env=AWS_PROFILE aws ...` /
+    `sudo AWS_PROFILE=<値> aws ...` / `sudo AWS_PROFILE=$AWS_PROFILE aws ...` (sudo の後ろの env の identity が hook の側と
+    同じ)。hook の環境変数に identity の変数が無いときも同じ
+  - CLI が見る値を hook から決められない形は、照合を足さない側に倒す (README の守らない範囲の「値を読めない代入」と
+    同じく、決められない値で止めない)。sudo の引数の値を読めない代入 (`sudo AWS_PROFILE=$(cat .p) aws ...` /
+    `sudo AWS_PROFILE=$P aws ...` / `"$P"` / backtick / `sudo watch 'AWS_PROFILE=$(cat .p) aws ...'` /
+    `sudo KUBECONFIG=$K kubectl ...`) は、その名前を sudo の無い形と同じく hook の環境変数の値のまま照合する。名前=値と
+    読めない `env` の引数 (`sudo env $(cat .env) aws ...`) と、`--preserve-env=` の名前に展開がある形
+    (`sudo --preserve-env=$KEYS aws ...`。残す名前を決められない) は照合を足さない。sudo の前の値を読めない代入
+    (`AWS_PROFILE=$P sudo aws ...`) は sudo が消すので、値の無い環境変数で照合する (CLI の値は決まる)。parser の記録
+    (`sudo_env_candidates`) は、値を読めなかった代入の値の代わりに印を持つ (後ろの sudo が消せば印も消える。ディレクトリ
+    単位の固定の判定は、その名前を前から上書きに数えているので変わらない)
+  - 足した照合の不一致の deny の文面に、`sudo -E` / `sudo --preserve-env=<名前>` / sudo の引数で値を渡す形と、案内の
+    `NAME=値` の前置きを sudo の後ろに置くことを書いた 1 文を足す (値は出さない)。この deny には aws の「AWS_PROFILE=<profile>
+    は元のコマンドの行頭に付けて」の注記を付けない (元のコマンドの行頭は sudo の前で、案内どおり
+    `AWS_PROFILE=dev sudo aws ...` と打つと sudo が消して同じ deny になる)。gh などの「案内したコマンドは単独で実行」の
+    注記は付ける。この不一致では自動切替しない (切替は hook の環境変数の照合の不一致の経路だけ。gh の自動
+    切替で一致した後も、足した照合は切り替えた後の状態で行う)
+  - sudo の後ろの env の照合がある target は、照合の成功 cache を読まず書かない (cache のキーは hook の環境変数の identity
+    なので、足した照合を経ていない成功で通さない)。予算切れの判定は足した照合の前にも置く。debug trace
+    (`CLOUD_ACCOUNT_GUARD_DEBUG=1`) に足した env の数を `sudo_verify` として残す
+- 実測: env_reset を模した偽の sudo (0.36.11 と同じ。PATH と HOME だけを残し、`--preserve-env=LIST` の名前と sudo の引数の
+  `NAME=値` を足す。sudo 自体は起動しない) と偽の CLI で、bash 3.2 と zsh -f に 72 形を流し、CLI が見た identity の変数を
+  記録した。CLI が hook の値と違う値で走る 47 形のうち、0.36.11 は 36 形を通していた (残りは hook の環境変数の照合で
+  止めていた)。0.36.12 の判定は 72 形すべてで「CLI が hook の値で走るときだけ通す」と一致
+
+### Fixed: シェル経由の wrapper の中身で、代入の値の直後に空白なしで区切りを続けると、後ろの CLI を検証していなかった
+
+- `watch 'X=1;aws s3 rm s3://b/k'` / `npx -c 'X=1&&aws ...'` / `sudo watch 'X=1;aws ...'` / 改行で続けた形の aws を候補に
+  していなかった。wrapper の中身の先頭の代入の値を空白とタブでしか終えず、`1;aws` を値と読んでいた (シェルは区切りで語を
+  終え、`X=1` の段と aws の段に分ける)。最上位の `X=1;aws ...` は先に区切りで分けるので当たらない
+- 0.36.12 は、既定の読み (と zsh / bash / ANSI-C の読み) がその形の値を読んだときだけ、引用符・置換の外の区切りで値を
+  終える読みを足して、候補の和集合を検証する (それまでの候補は落とさない。`sure_chdirs` の読みの数は変えない)。
+  `&>` / `>&` / `<&` の `&` と、区切りの後ろが空白か末尾の形 (`watch 'X=1; aws ...'` / `watch 'X=1;'`) は当たらない。
+  区切りの前の代入は代入だけの段として返し、後ろの CLI の照合の env に入れない (値を読めない代入の印も代入の段のもの)
+- 実測: 偽の watch / npx / sudo (sudo は上の模型) と偽の aws で、bash 3.2 と zsh -f に 89 形 (値の basename が cd /
+  pushd / sudo の形、空白を置いた形、`;` を含む引用符の値、heredoc の宣言行、最上位の形を含む) を流した。aws が走る
+  71 形のうち 0.36.11 は 44 形の aws を候補にしていなかった。0.36.12 は 71 形すべての aws を候補にする。走らない 18 形の
+  うち 17 形は 0.36.12 が候補にする (締めすぎ。`||` の後ろ、`;;`、bash 3.2 の `|&`、`sudo -s 'X=1;aws ...'` (実際の sudo
+  は先頭の引数を代入と読む) など。0.36.11 は 4 形)
+
+### Changed: README / docs
+
+- README の「透過 wrapper を跨ぐときの env 伝播」に足した照合を書き、「守らない範囲」の「期待値を登録した service の、
+  env を消す `sudo` の後ろの aws / gcloud の照合」を、照合の `HOME` と、sudoers の env_keep で identity の変数を残す設定の
+  締めすぎに書き直した。値の直後に空白なしで区切りを続けた代入の項を足した。docs/wrapper-env-audit.md と
+  docs/DEVELOPMENT.md も同じ内容に揃えた
+
+### 比較
+
+- 候補の分解の差分 fuzz (0.36.11 と 0.36.12 の `extract_candidates` を入力ごとに比べ、候補が違う入力を bash 3.2 と zsh -f
+  で偽の CLI に流す): 平らな断片の生成器 2 万件と、入れ子を組み、マーカーを中身の最上位に置く文法型の生成器 3 万件 ×
+  2 seed。シェルで走る CLI が 0.36.11 の候補にあって 0.36.12 の候補に無い入力は 0 件。0.36.12 で候補に増え、シェルで走る
+  CLI は 251 / 2,252 / 2,149 件。候補に増え、どちらのシェルでも走らない CLI は 591 / 5,637 / 5,677 件で、そのうち同じ
+  入力で何かが走ったものは 15 / 72 / 78 件 (表示した 55 件のうち 36 件は代入の直後の `||` の後ろ。最上位の
+  `X=1 || aws ...` を検証するのと同じ扱い。残りは同じ段の構文エラーで走らない形)。例外は 0 件
+- 世界の比較 (dispatch を 8 つの世界で流す。CLI は起動しない。世界は、全 service を登録・環境変数の固定・sub だけの
+  `firebase use` の記録・起動 repo の外・自動切替と、照合の env を見分ける 3 つ (verify が、渡された identity の env が
+  hook の env と同じときだけ / 違うときだけ一致する。前者に gh の自動切替を足したもの))。入力は 25,219 形: sudo の位置の
+  前後に、値を読めない代入・パス付きの語・リダイレクト・heredoc の宣言行・シェル経由の wrapper の中身・自己参照の代入・
+  `cd`・サブシェル・`if` を置いた前置き 25 種 × sudo の形 21 種 × sudo の後ろ 18 種 × CLI 9 種 × 後置き 8 種から乱択した
+  16,000 形と `sudo` の綴りを含まない 4,000 形、上の 2 つの実測の表の形 (ここまで 20,163 形) に、sudo の前と後ろの
+  値を読めない代入 (置換・変数・backtick・`"$P"`・`${P:-dev}`)、名前=値と読めない `env` の引数、`--preserve-env=` の
+  名前に展開がある形 (`$K` / `"$K"` / `OTHER,$K` / `$K,AWS_PROFILE` / backtick) を必ず 1 つ含む 5,000 形と、確かめた
+  形 56 形を足した:
+  - 0.36.11 に対して、deny → 非deny、verify に渡る identity の env の減り、例外は、どの世界でも 0 件
+  - `sudo` の綴りも、代入の直後の区切りも含まない 3,308 形は、どの世界でも判定・verify の呼び出しが 0.36.11 と同じ
+  - 非deny → deny は、照合の env を見分けない 5 つの世界と、違うときだけ一致する世界では 378〜450 件 (どの世界でも判定は
+    値を読めない代入を直す前と全入力で同じ)。hook の env と同じときだけ一致する世界では 8,543 件、それに gh の自動切替の
+    設定を足した世界 (hook の env に `GH_TOKEN` があるので切替は起きない) では 6,625 件。足した照合と自動切替の組み合わせは
+    テストで確かめた (切り替えた後の状態で足した照合を行う / 足した照合の不一致では切り替えない)
+  - 値を読めない代入を直す前と比べると、変わったのはこの 2 つの世界の deny → 非deny だけ (1,290 件 / 1,126 件)。非deny →
+    deny は 0 件
+  - 自動切替の回数の違いは 59 件で、どれも代入の直後に区切りを続けた形の gh が新たに候補になったもの (0.36.11 は gh を
+    検証していなかった)。足した照合による自動切替の違いは 0 件
+- 実測 (値を読めない代入): 値を読めない代入・名前=値と読めない `env` の引数・`--preserve-env=` の名前の展開を sudo の
+  前と後ろに置いた 62 形を、上の偽の sudo と偽の CLI で bash 3.2 に 2 回ずつ流した (hook の env は同じで、変数・読む
+  ファイル・置換の出力を 2 通りに変えた)。env を消す sudo の後ろの CLI が見る値が変わった形は 0.36.12 がどれも照合を足さず
+  (deny は、静的な代入 `AWS_PROFILE=prod` での hook の側の照合の不一致の 2 形だけで、0.36.11 と同じ)、0.36.12 が足した照合で
+  止める形はどれも、sudo の後ろの CLI が見る値が 2 回で同じだった
+
 ## 0.36.11
 
 ### Fixed: env を消す `sudo` の後ろの aws / gcloud / firebase を、hook の環境変数の固定を根拠に通していた

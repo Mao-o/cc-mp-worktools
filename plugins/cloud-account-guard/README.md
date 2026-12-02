@@ -779,6 +779,12 @@ QUERY の不一致も止めたい場合は `accounts.local.json` に書く:
 - **シェルで読み方が割れる形** (v0.29.2): bash 3.2 と zsh で分解が割れる形
   (パラメータ展開の中の素の `{`、配列代入の閉じの直後の `#`) と ANSI-C 引用符 `$'...'` を含む
   コマンドは、別の読みでも分解して候補の和集合を検証する
+- **値の直後に空白なしで区切りを続けた代入** (v0.36.12): シェル経由の wrapper の中身で、代入の値の直後に空白なしで
+  区切りと次のコマンドを続けた形 (`watch 'X=1;aws s3 rm ...'` / `npx -c 'X=1&&aws ...'` / 改行で続けた形) は、
+  シェルと同じく区切りで値を終えて、後ろの CLI も検証する (0.36.11 までは値を `1;aws` と読み、後ろの CLI を検証して
+  いなかった)。区切りの後ろに空白を置いた形 (`watch 'X=1; aws ...'`) は前から検証している。引用符の中の区切り
+  (`X="a;b";aws ...`) とリダイレクトの `&` (`X=1&>/dev/null aws ...`) は区切りに数えない。それまでの読みも残して
+  候補の和集合を検証する (検証していた CLI は減らない)
 - **透過的 wrapper**: `sudo` / `time` / `nohup` / `command` / `builtin` / `exec` /
   `env [KEY=val...]` (ただし `env -i` / `env --` など option 付きは不透明扱い)。v0.36.10 から、option の無い `env` の
   引数のうち名前=値と読めない語 (`$` か backtick を含む語。`env $(cat .env | xargs) aws ...`) も飛ばして、後ろの CLI
@@ -1197,9 +1203,19 @@ AWS_PROFILE=prod aws s3 ls
 - **`sudo` (preserve 無し) は継承 env を scrub する**ため、
   `AWS_PROFILE=prod sudo aws ...` の `AWS_PROFILE` は実行時の `sudo aws ...` には
   届かない。検証側もこれに合わせ pre-sudo env を伝播しない (= 「検証は prod / 実行は別アカウント」の
-  誤 allow を防ぐ)。検証は hook の環境変数 (と sudo の引数の代入) で走り、sudo が消す起動時の環境変数
-  (`AWS_PROFILE` など) は検証からは消さない ([守らない範囲](#守る範囲と守らない範囲))。`sudo -E` /
-  `--preserve-env` を付けた場合は env が保持されるので検証にも反映される
+  誤 allow を防ぐ)。期待値を登録した service の検証は、hook の環境変数 (と sudo の引数の代入) での照合に加えて、
+  sudo が消した後の環境変数 (sudo が残す `--preserve-env=LIST` の名前の値と、sudo の引数の `NAME=値`) でも照合し、
+  両方が一致したときだけ通す (v0.36.12。0.36.11 までは sudo が消す起動時の環境変数 (`AWS_PROFILE` など) を検証から
+  消さず、`sudo aws s3 rm ...` を hook の `AWS_PROFILE` で照合していた)。`HOME` は消さない
+  ([守らない範囲](#守る範囲と守らない範囲))。CLI が見る値を hook から決められない形は、照合を足さない側に倒す:
+  sudo の引数の値を読めない代入 (`sudo AWS_PROFILE=$(cat .p) aws ...` / `sudo AWS_PROFILE=$P aws ...`) と、名前=値と
+  読めない `env` の引数 (`sudo env $(cat .env) aws ...`) は、sudo の無い形と同じく hook の環境変数の値のまま照合し、
+  `--preserve-env=` の名前に展開がある形 (`sudo --preserve-env=$KEYS aws ...`) は残す名前を決められないので照合を
+  足さない。sudo の前の値を読めない代入 (`AWS_PROFILE=$P sudo aws ...`) は sudo が消すので、値の無い環境変数で照合する。
+  sudo が消した後の環境変数の照合が通らないときの deny の文面には、`sudo -E` / `sudo --preserve-env=<名前>` / sudo の
+  引数で値を渡す形と、案内の `NAME=値` の前置きを sudo の後ろに置くことを書いた 1 文が付く (aws の「元のコマンドの
+  行頭に付けて」の注記は付けない。行頭は sudo の前で、sudo が消す。自動切替はしない)。
+  `sudo -E` / `--preserve-env` を付けた場合は env が保持されるので検証にも反映される
 - 期待値が未登録の service のディレクトリ単位の固定も、env を消す `sudo` の後ろでは sudo が残す環境変数でも
   確かめる (v0.36.11。[期待値の代わりにディレクトリ単位の固定を使う](#期待値の代わりにディレクトリ単位の固定を使う--v0190) の節)
 - `env -i` / `env -u` / `env --` は環境をリセット/縮小するため透過剥がしの対象外
@@ -1713,7 +1729,10 @@ hook は `hooks/hooks.json` の `timeout` (20 秒) を超えると Claude Code �
   代入した値ではなく起動時の値で照合する (起動時の値が期待どおりなら通る)。期待値が未登録でディレクトリ単位の
   固定で通す service では、この形を固定とみなさない。option の無い `env` の引数に名前=値と読めない語を置いた形
   (`env $(cat .env | xargs) aws ...` / `env $V aws ...`) も同じで、展開した値ではなく起動時の値と読めた代入
-  (`env $(cat .env) AWS_PROFILE=prod aws ...` の `prod`) で照合する (v0.36.10)
+  (`env $(cat .env) AWS_PROFILE=prod aws ...` の `prod`) で照合する (v0.36.10)。env を消す `sudo` の後ろに置いた形
+  (`sudo AWS_PROFILE=$(cmd) aws ...` / `sudo env $(cat .env) aws ...`) も、sudo が消した後の環境変数の照合でその名前を
+  起動時の値のまま照合する (v0.36.12)。`sudo` の前に置いた形 (`AWS_PROFILE=$(cmd) sudo aws ...`) は sudo が消すので、
+  値の無い環境変数で照合する
 - option の無い `env` の引数に名前=値と読めない語を置いた形のうち、次のもの。gh (`env $(cat .env) gh pr create`。
   展開した値が token / host の env を決めうるので、値を読めない `GH_TOKEN=$(cmd) gh ...` と同じく照合も自動切替も
   しない)、シェル経由の wrapper の中身の段に CLI でないコマンドが並ぶ形 (`env $(cat .env) watch 'aws ... && echo done'`)、
@@ -1789,9 +1808,14 @@ hook は `hooks/hooks.json` の `timeout` (20 秒) を超えると Claude Code �
   (`kubectl -An --context x apply`)。hook は `x` で照合し、kubectl は既定の context で動く
 - 読み取り権限の無いディレクトリへの、大文字小文字だけ違う綴りの `cd` (大文字小文字を区別しない
   FS)。firebase の `firebase use` の記録の照合で、綴りが firebase-tools と食い違いうる
-- 期待値を登録した service の、env を消す `sudo` (`-E` / `--preserve-env` の無い形) の後ろの aws / gcloud の
-  照合。sudo は起動時の環境変数 (`AWS_PROFILE` など) を消すが、照合は hook の環境変数 (と sudo の引数の代入) で
-  走る (期待値が未登録の service のディレクトリ単位の固定の判定は、v0.36.11 から sudo が残す環境変数でも確かめる)
+- 期待値を登録した service の、env を消す `sudo` (`-E` / `--preserve-env` の無い形) の後ろの CLI が見る `HOME`。
+  v0.36.12 から sudo が消した後の環境変数でも照合するが、`HOME` は hook の値のまま照合する (macOS の既定の sudoers は
+  `HOME` を残す。Linux の既定は root の `HOME` にするが、hook は root の設定ファイルを読めない)。root の `HOME` の
+  設定 (`~/.aws` など) で走る sudo は、hook の `HOME` の設定で照合する
+- 止める側の締めすぎ (v0.36.12): sudoers の env_keep で identity の環境変数 (`AWS_PROFILE` など) を残す設定でも、
+  env を消す `sudo` の後ろの CLI を、その変数を消した環境変数で照合して止める (hook は sudoers を読まない)。
+  `sudo -E` か `sudo --preserve-env=<名前>` を付けるか、sudo の引数で値を渡す (`sudo AWS_PROFILE=$AWS_PROFILE aws ...`)
+  と、渡した値で照合する
 - 止める側の締めすぎ: env を消す `sudo` の後ろで、固定と同じ値を指す option を付けた形 (`sudo aws --profile prod ...` /
   `sudo gcloud --account a@example.com ...` / `sudo firebase --project my-proj ...`)。option だけでは固定とみなさない
   (固定の無い世界の `aws --profile prod ...` と同じ判定) ので、期待値が未登録なら deny になる (v0.36.11。0.36.10 は
