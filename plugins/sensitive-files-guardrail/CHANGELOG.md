@@ -33,6 +33,34 @@ commit 52113a1 で完了)。
 - 上記完了後に `.claude-plugin/plugin.json` を 1.0.0 に bump し、本セクションを
   `## 1.0.0` として cut する
 
+## 0.36.11
+
+**Windows で、Grep の `path` の Git Bash の表記 `/c/...` を、Claude Code と同じく `C:\...` に読み替えてから判定する。`/c/Users/<名前>/proj/.env` は存在しないパスとして全 mode で allow になり、機密ファイルの一致行が返りえた (patch bump)。**
+
+- Claude Code (2.1.334) は Windows で、Grep の `path` の前後の空白を落とした後、`/` + 英字 1 文字 + `/` で始まれば
+  ドライブ文字を大文字にし、残りの `/` を `\` にしてから検索する (本体の読み。Windows の実機では未実測)。0.36.10
+  までの hook は `/c/...` のまま判定し、存在しないパスとして allow していた。0.36.7 以前も同じで、退行ではない
+- hook は `core/safepath.py` の `expand_like_cli` で同じ読み替えをしてから判定する:
+  - 読み替えるのは Windows (`os.name == "nt"`) だけ。macOS / Linux の CLI は読み替えないので、判定は 0.36.10 と同じ
+  - 英字は ASCII だけ (CLI の正規表現は unicode フラグの無い大文字小文字無視で、ASCII の英字にしか当たらない)。
+    `/c` (後ろの `/` が無い)・`/cygdrive/c/...`・`//c/...` は CLI も読み替えない
+  - deny の文面の `matched_target` と除外の案内は、読み替えた後の `C:\...` で出す
+- README の既知の制限 4 から、Grep の `/c/...` を読み替えない旨を外した (Bash の operand の `/c/...` を
+  ドライブ path と読まない制限は残る)
+- 0.36.10 と判定が変わる入力:
+  - macOS (POSIX) で旧版と新版に同じ 708 の Grep の入力 (`/c/...`・`/C/...`・`/cygdrive/c/...`・`//c/...`・
+    空白付き・ASCII でない英字・相対・絶対・`~` の 45 の path × 5 つの glob × 3 mode と、0.36.8 の比較の 33 入力) を
+    流した: 出力の差は 0 件 (判定・文面・開示 note の有無とも。開示 note は旧新とも 56 件、handler の例外は旧新とも 0 件)
+  - Windows では `/c/...` の形が `C:\...` と同じ判定になる。0.36.10 は `/c/...` を今のドライブの `\c\...` として
+    判定していたので、そこに同じ名前のファイルがあると旧 deny → 新 allow になりうる。Grep が検索するのは `C:\...`
+    の側なので、新版の判定は Grep が検索するパスを `C:\...` で書いたときと同じ
+- テスト: `tests/test_safepath.py::TestExpandLikeCliGitBashDrive` (3 件。文字列の変換は `windows` を明示して
+  どの OS でも見る) と、Windows でだけ走る `tests/test_grep_handler.py::TestGrepPathGitBashDriveOnWindows`
+  (2 件。配置の形 (symlink・hard link・ディレクトリ・無い・大文字小文字違い) ごとに、Git Bash の表記が
+  ドライブ文字の絶対パスと同じ応答になる) を足した。Windows の CI では未確認で、macOS では Windows の読みの
+  模擬 (`PureWindowsPath`・`windows` の既定・`os.name` を差し替え、ドライブ C: を `/` に見立てる) で通ることと、
+  読み替えを外すと落ちることを確かめた。redact 1,302 → **1,307** (macOS では 2 件 skip)
+
 ## 0.36.10
 
 **Grep の `glob` の片を、ripgrep と同じくバックスラッシュのエスケープを解いた形でも判定する。`\.npmrc`・`.np\mrc`・`id_rs\a` は全 mode で allow、`*\.env`・`\.env*` は ask (auto で allow) になり、機密ファイルの一致行が返っていた (patch bump)。**
