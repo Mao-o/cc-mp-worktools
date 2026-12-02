@@ -23,7 +23,7 @@ grep -rn "開発モード:" CLAUDE.md AGENTS.md CLAUDE.local.md .claude/CLAUDE.m
 | 宣言が無い | careful として扱う。fast にするかは人が決める (勝手に fast にしない) |
 | fast と careful の両方がある・値が読めない | careful として扱い、宣言を 1 つに直すよう人に伝える |
 
-宣言として読まれるのは、行の先頭にある `開発モード: fast` / `開発モード: careful` だけ (箇条書きの記号・引用・太字は付いていてよい)。コードフェンスの中と、文の途中に出てくるものは読まれない。
+宣言として読まれるのは、行の先頭にある `開発モード: fast` / `開発モード: careful` だけ (箇条書きの記号・引用・太字は付いていてよい)。コードフェンスの中と、文の途中に出てくるものは読まれない。値は英字の 1 語で書く。`開発モード: 慎重` のような値や、fast の宣言の同じ行 (後ろの説明を含む) に careful と書いたものは、読めない値として careful になる。
 
 会話の中で人がその場のモードを言ったときは、その言葉を宣言より優先する (その会話の間だけ)。
 
@@ -138,7 +138,7 @@ Workflow ツールに `name` と `args` を渡す。`args` は JSON の値のま
 4. **未レビューの数を出す。** 毎回、統合のたびに打つ。
 
 ```bash
-python3 ${CLAUDE_SKILL_DIR}/scripts/sweep_mark.py status --repo <本線の checkout>
+python3 "${CLAUDE_SKILL_DIR}/scripts/sweep_mark.py" status --repo <本線の checkout>
 ```
 
 fast のプロジェクトでは、この出力の 1 行目 (未レビューのコミットの数) を、人への報告に毎回入れる。印が無いと言われたら、fast で流し始める前の本線のコミットに印を付ける (`sweep_mark.py set <コミット> --repo <dir>`)。

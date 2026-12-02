@@ -37,8 +37,9 @@ DEFINITION = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file
 REPORT_TOOLS = ("SubagentHandback", "StructuredOutput")
 # 見出しは `## implementer へのフィードバック` が正。brief の番号つき形式に押されて
 # `10. implementer へのフィードバック` や `**…**` で書かれた場合も拾う。
+# 行の前後の空白は strip してから当てる。`\s*` を隣り合わせると、空白だけの長い行で 3 乗の時間になる
 HEADING_RE = re.compile(
-    r"^\s*(#{1,6})?\s*(?:\d+[.)]\s*)?(?:\*\*)?\s*implementer\s*へのフィードバック\s*(?:\*\*)?\s*[:：]?\s*$"
+    r"^(?:(#{1,6})\s*)?(?:\d+[.)]\s*)?(?:\*\*\s*)?implementer\s*へのフィードバック(?:\s*\*\*)?(?:\s*[:：])?$"
 )
 ANY_HEADING_RE = re.compile(r"^\s*(#{1,6})\s+\S")
 NUMBERED_SECTION_RE = re.compile(r"^\d+[.)]\s+\S")
@@ -95,7 +96,7 @@ def extract_section(text):
     lines = text.splitlines()
     start, level = None, None
     for i, line in enumerate(lines):
-        m = HEADING_RE.match(line)
+        m = HEADING_RE.match(line.strip())
         if m:
             start, level = i, (len(m.group(1)) if m.group(1) else None)
     if start is None:
@@ -166,7 +167,8 @@ def build_record(payload):
     key_src = f"{agent_id}\n{status}\n{section}"
     return {
         "ts": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
-        "key": hashlib.sha1(key_src.encode("utf-8")).hexdigest()[:16],
+        # transcript の JSON に孤立したサロゲートの escape があっても、その 1 件を落とさない
+        "key": hashlib.sha1(key_src.encode("utf-8", "replace")).hexdigest()[:16],
         "status": status,
         "items": items,
         "raw": section[:RAW_LIMIT],
@@ -181,7 +183,9 @@ def build_record(payload):
 
 def append(record, path):
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "a+", encoding="utf-8") as f:
+    # 既存の行に UTF-8 として読めない行 (書き込みの途中で切れた行など) があっても、以後の記録を止めない。
+    # strict のままだと毎回同じ行で例外になり、main() が握るので記録が黙って全部止まる
+    with open(path, "a+", encoding="utf-8", errors="replace") as f:
         if fcntl is not None:
             fcntl.flock(f, fcntl.LOCK_EX)
         try:

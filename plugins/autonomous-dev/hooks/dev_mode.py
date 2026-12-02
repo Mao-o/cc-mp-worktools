@@ -9,7 +9,9 @@
 判定:
 - 行の先頭 (箇条書きの記号・引用・太字は許す) にある `開発モード: fast` か `開発モード: careful` だけを宣言として読む。
   コードフェンスの中・HTML コメントの中・文の途中に出てくるものは宣言にしない (説明や例を拾わないため)
-- 値は 1 語で読む。`fast-track` や `fast/careful`、同じ行に fast と careful の両方が出てくる宣言は、読めない値として扱う
+- 値は 1 語で読む。`fast-track` や `fast/careful`、同じ行に fast と careful の両方が出てくる宣言は、読めない値として扱う。
+  宣言の形 (見出しの形を含む) で値が英字で始まらないもの (`開発モード: 慎重` など) も、捨てずに読めない値として数える
+- ファイルの先頭の BOM は外して読む
 - fast になるのは、読めた宣言がすべて fast のときだけ。宣言が無い・値が読めない・fast と careful が混ざる、は
   すべて careful (迷ったら慎重な側に倒す)
 - 内部の失敗でも exit 0。何も決められなければ careful として出す
@@ -24,7 +26,10 @@ import sys
 FILES = ("CLAUDE.md", "AGENTS.md", "CLAUDE.local.md", os.path.join(".claude", "CLAUDE.md"))
 MAX_BYTES = 512 * 1024      # 1 ファイルで読む上限。これより後ろは見ない
 MAX_PARENTS = 40            # リポジトリの root を探して上へたどる段数の上限
-LINE = re.compile(r"^[ \t]{0,3}(?:[-*+>][ \t]+)*(?:\*\*|__)?開発モード(?:\*\*|__)?[ \t]*[:：][ \t]*(?:\*\*|__|`)?[ \t]*([A-Za-z][A-Za-z0-9_/+-]*)(.*)$")
+# コロンの後の空白は記号の後ろにだけ付ける。`[ \t]*` を 2 つ並べると、値の無い長い空白で分け方を全部試して 2 乗の時間になる
+LINE = re.compile(r"^[ \t]{0,3}(?:[-*+>][ \t]+)*(?:\*\*|__)?開発モード(?:\*\*|__)?[ \t]*[:：][ \t]*(?:(?:\*\*|__|`)[ \t]*)?([A-Za-z][A-Za-z0-9_/+-]*)(.*)$")
+# 宣言の形 (見出しの形を含む)。LINE で値が読めなかった行がこれに当たれば、読めない値として数える
+DECL = re.compile(r"^[ \t]{0,3}(?:[-*+>][ \t]+)*(?:#{1,6}[ \t]+)?(?:\*\*|__)?開発モード(?:\*\*|__)?[ \t]*[:：]")
 WORD = re.compile(r"(?<![A-Za-z0-9_-])(fast|careful)(?![A-Za-z0-9_-])", re.IGNORECASE)
 COMMENT = re.compile(r"<!--.*?(?:-->|\Z)", re.DOTALL)
 FENCE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})")
@@ -54,6 +59,8 @@ def declared(text: str) -> list[str]:
             # (「fast または careful」) も、どちらか決められないので読めない値にする
             others = {w.lower() for w in WORD.findall(m.group(2))} - {value}
             out.append(value if value in VALUES and not others else "?")
+        elif DECL.match(line):
+            out.append("?")     # 宣言の形で値が読めない (慎重・大胆など)。黙って捨てると、別のファイルの fast が通る
     return out
 
 
@@ -62,7 +69,7 @@ def read_head(path: str) -> str:
         if not os.path.isfile(path):
             return ""
         with open(path, "rb") as f:
-            return f.read(MAX_BYTES).decode("utf-8", errors="replace")
+            return f.read(MAX_BYTES).decode("utf-8-sig", errors="replace")     # 先頭の BOM を外す (外さないと 1 行目の宣言を読まない)
     except OSError:
         return ""
 
@@ -99,7 +106,7 @@ def resolve(cwd: str) -> tuple[str, str]:
     if values == {"careful"}:
         return "careful", f"{names} の宣言"
     if "?" in values:
-        return "careful", f"{names} の宣言に fast / careful 以外の値がある。careful として扱う"
+        return "careful", f"{names} の宣言に、読めない値 (fast / careful 以外か、同じ行に両方) がある。careful として扱う"
     return "careful", f"{names} に fast と careful の両方がある。careful として扱う"
 
 

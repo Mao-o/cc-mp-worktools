@@ -1,17 +1,23 @@
 """後追いレビューの印 (skills/pacing-dev-workflows/scripts/sweep_mark.py) を確かめる。"""
 from __future__ import annotations
 
+import contextlib
+import importlib.util
+import io
 import os
 import pathlib
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 SCRIPT = pathlib.Path(__file__).resolve().parent.parent / "skills/pacing-dev-workflows/scripts/sweep_mark.py"
 ENV = {**{k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
        "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid", "GIT_COMMITTER_NAME": "t",
-       "GIT_COMMITTER_EMAIL": "t@example.invalid", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}
+       "GIT_COMMITTER_EMAIL": "t@example.invalid", "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull,
+       # TMPDIR が別のリポジトリの中にあっても、一時ディレクトリから上のリポジトリを拾わない
+       "GIT_CEILING_DIRECTORIES": os.path.realpath(tempfile.gettempdir())}
 
 
 class SweepMark(unittest.TestCase):
@@ -94,9 +100,36 @@ class SweepMark(unittest.TestCase):
         self.assertEqual(self.refs(), before)
 
     def test_not_a_repository(self) -> None:
-        p = self.run_script("status", "--repo", self._tmp.name)
-        self.assertEqual(p.returncode, 0)
-        self.assertEqual(self.run_script("set", "HEAD", "--repo", self._tmp.name).returncode, 1)
+        for repo in (self._tmp.name, os.path.join(self._tmp.name, "missing")):
+            with self.subTest(repo=repo):
+                p = self.run_script("status", "--repo", repo)
+                self.assertEqual(p.returncode, 0)
+                lines = p.stdout.splitlines()
+                self.assertGreaterEqual(len(lines), 1, p.stdout)
+                self.assertEqual(lines[0], f"{repo} は git のリポジトリではありません")   # 「印を付けよ」とは案内しない
+                self.assertEqual(self.run_script("set", "HEAD", "--repo", repo).returncode, 1)
+
+    def test_status_when_the_count_fails(self) -> None:
+        """rev-list だけが失敗しても traceback で落ちず、exit 0 で数えられないことを 1 行出す。"""
+        spec = importlib.util.spec_from_file_location("sweep_mark_under_test", SCRIPT)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        real = mod.git
+
+        def fake(repo: str, *a: str) -> tuple[int, str]:
+            if a[:1] == ("rev-list",):
+                return 128, "fatal: bad object"
+            return real(repo, *a)
+
+        self.run_script("set", self.first, "--repo", self.repo)
+        out = io.StringIO()
+        with mock.patch.object(mod, "git", fake), mock.patch.dict(os.environ, ENV, clear=True), contextlib.redirect_stdout(out):
+            try:
+                code = mod.status(self.repo, "HEAD")
+            except Exception as e:  # noqa: BLE001 — 例外で落ちるのは検出 (FAIL) として数える
+                self.fail(f"status raised {e!r}")
+        self.assertEqual(code, 0)
+        self.assertEqual(out.getvalue().splitlines(), ["未レビューのコミットを数えられません: fatal: bad object"])
 
 
 if __name__ == "__main__":

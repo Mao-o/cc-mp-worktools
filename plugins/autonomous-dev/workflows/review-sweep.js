@@ -77,6 +77,7 @@ const VERDICT_SCHEMA = {
 
 const a = args
 if (!a || typeof a !== 'object' || typeof a.dir !== 'string' || !a.dir.startsWith('/') || !a.base) return { error: 'args.dir (absolute path) and args.base are required', usage: USAGE }
+if (Array.isArray(a.groups) && a.groups.some((g) => !g || typeof g.name !== 'string' || !Array.isArray(g.paths) || !g.paths.length)) return { error: 'args.groups[].name and paths (non-empty array) are required', usage: USAGE }
 const head = a.head || 'HEAD'
 const range = `${a.base}..${head}`
 const cap = a.max_groups || 8
@@ -126,6 +127,9 @@ const results = await pipeline(
     agent(
       `Someone claims this defect exists in the git checkout ${a.dir}, introduced in the range ${range}. Try to refute it by reading the code and, if it helps, running read-only checks or the tests. Do not edit anything.\n\nFile: ${f.file}${f.line ? ':' + f.line : ''}\nClaim: ${f.summary}\nSaid to fail when: ${f.failure_scenario}\n\nreal = true only if you could confirm the failure yourself. in_range = false if the same defect was already there before ${a.base} (check with git -C ${a.dir} show ${a.base}:<path>).`,
       { label: `verify:${f.file}`, phase: 'Verify', model: 'sonnet', effort: 'high', schema: VERDICT_SCHEMA })
+      // A verify agent() that throws would make parallel() drop the finding from every list. Treat it like one
+      // that returned nothing, so the finding lands in unverified.
+      .catch((e) => { log(`review-sweep: could not verify ${f.file}: ${String(e && e.message)}`); return null })
       .then((v) => ({ ...f, area: g.name, verdict: v }))
   )).then((vs) => ({ area: g.name, reviewed: true, not_checked: found.not_checked, verdicts: vs.filter(Boolean) })),
 )

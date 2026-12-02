@@ -34,6 +34,10 @@ def status(repo: str, head: str) -> int:
     if is_option(head):
         print(f"--head の値が読めません: {head!r}")
         return 0
+    code, _ = git(repo, "rev-parse", "--git-dir")
+    if code != 0:
+        print(f"{repo} は git のリポジトリではありません")
+        return 0
     code, mark = git(repo, "rev-parse", "--verify", "--quiet", REF)
     if code != 0 or not mark:
         print(f"後追いレビューの印がありません。始める位置を決めて印を付けます: sweep_mark.py set <コミット> --repo {repo}")
@@ -46,8 +50,11 @@ def status(repo: str, head: str) -> int:
     if code != 0:
         print(f"印 {mark[:9]} が {head} の祖先ではありません (履歴を書き換えたか、別の枝)。印を付け直してください。")
         return 0
-    _, n = git(repo, "rev-list", "--count", "--no-merges", f"{mark}..{tip}")
-    count = int(n or 0)
+    code, n = git(repo, "rev-list", "--count", "--no-merges", f"{mark}..{tip}")
+    if code != 0 or not n.isdigit():
+        print(f"未レビューのコミットを数えられません: {n}")
+        return 0
+    count = int(n)
     due = "(後追いレビューを流す目安を超えています)" if count >= DUE else ""
     print(f"未レビューのコミット: {count} 件 {due}".rstrip())
     print(f"範囲: {mark[:9]}..{tip[:9]}  (base={mark} head={tip})")

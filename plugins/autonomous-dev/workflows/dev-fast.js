@@ -71,8 +71,10 @@ function problem(a) {
   const dirs = new Set()
   for (const [i, l] of a.lanes.entries()) {
     if (!l || typeof l.dir !== 'string' || !l.dir.startsWith('/')) return `lanes[${i}].dir must be an absolute path`
-    if (dirs.has(l.dir)) return `lanes[${i}].dir is used by two lanes (one lane = one worktree)`
-    dirs.add(l.dir)
+    // Compare without trailing slashes: /w/a and /w/a/ are the same worktree.
+    const dir = l.dir.replace(/\/+$/, '') || '/'
+    if (dirs.has(dir)) return `lanes[${i}].dir is used by two lanes (one lane = one worktree)`
+    dirs.add(dir)
     if (!Array.isArray(l.tickets) || !l.tickets.length) return `lanes[${i}].tickets is missing or empty`
     for (const [j, t] of l.tickets.entries()) if (!t || !t.id || !t.brief) return `lanes[${i}].tickets[${j}] needs id and brief`
   }
@@ -113,13 +115,25 @@ async function review(lane, t, done) {
   const important = found.findings.filter((f) => f.severity === 'important')
   if (!important.length) return { reviewed: true, findings: found.findings, not_checked: found.not_checked, fixed: false }
   const list = important.map((f, i) => `${i + 1}. ${f.file}${f.line ? ':' + f.line : ''} — ${f.summary}\n   fails when: ${f.failure_scenario}`).join('\n')
-  const fix = await agent(
-    `A review of your change for ticket ${t.id} in the git worktree ${lane.dir} found the defects below. Fix each one (or say in the report why it is not a defect), add or fix the tests, and commit there. Do not widen the scope.\n\n## Defects\n${list}\n\n## Ticket ${t.id}\n${t.brief}${common}`,
-    { label: `fix:${t.id}`, phase: 'Review', agentType: IMPLEMENTER, model: impl.model, effort: impl.effort, schema: IMPL_SCHEMA })
+  // A fix or re-check agent() that throws (an exhausted budget, for example) must not take the review's findings and
+  // the fix commits down with it: keep them in the result and say what failed.
+  let fix
+  try {
+    fix = await agent(
+      `A review of your change for ticket ${t.id} in the git worktree ${lane.dir} found the defects below. Fix each one (or say in the report why it is not a defect), add or fix the tests, and commit there. Do not widen the scope.\n\n## Defects\n${list}\n\n## Ticket ${t.id}\n${t.brief}${common}`,
+      { label: `fix:${t.id}`, phase: 'Review', agentType: IMPLEMENTER, model: impl.model, effort: impl.effort, schema: IMPL_SCHEMA })
+  } catch (e) {
+    return { reviewed: true, findings: found.findings, not_checked: found.not_checked, fixed: false, note: `the fix agent failed (${String(e && e.message)}): the defects are still open` }
+  }
   if (!fix) return { reviewed: true, findings: found.findings, not_checked: found.not_checked, fixed: false, note: 'the fix agent returned nothing: the defects are still open' }
-  const again = await reviewer(
-    `Re-check a fix in the git worktree ${lane.dir} (ticket ${t.id}). Fix commits: ${fix.commits.join(' ') || '(none reported)'}.\n\nFor each defect below, say whether it is still present. Also report defects that the fix itself introduced. Check only these; this is not a new full review. Do not edit anything.\n\n${list}`,
-    { label: `recheck:${t.id}`, phase: 'Review', model: rev.model, effort: rev.effort, schema: RECHECK_SCHEMA })
+  let again = null
+  try {
+    again = await reviewer(
+      `Re-check a fix in the git worktree ${lane.dir} (ticket ${t.id}). Fix commits: ${fix.commits.join(' ') || '(none reported)'}.\n\nFor each defect below, say whether it is still present. Also report defects that the fix itself introduced. Check only these; this is not a new full review. Do not edit anything.\n\n${list}`,
+      { label: `recheck:${t.id}`, phase: 'Review', model: rev.model, effort: rev.effort, schema: RECHECK_SCHEMA })
+  } catch (e) {
+    log(`${lane.dir}: re-check of ${t.id} failed: ${String(e && e.message)}`)
+  }
   return { reviewed: true, findings: found.findings, not_checked: found.not_checked, fixed: true, fix_commits: fix.commits, fix_report: fix.report,
     unresolved: again ? again.unresolved : null, new_problems: again ? again.new_problems : null,
     ...(again ? {} : { note: 'the re-check returned nothing: the fix is not confirmed' }) }

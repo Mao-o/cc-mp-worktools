@@ -7,9 +7,11 @@ import pathlib
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 HOOK = pathlib.Path(__file__).resolve().parent.parent / "hooks" / "dev_mode.py"
+UNREADABLE = "careful (CLAUDE.md の宣言に、読めない値 (fast / careful 以外か、同じ行に両方) がある。careful として扱う)"
 
 
 def run(cwd: str | None, stdin: bytes | None = None) -> str:
@@ -81,9 +83,30 @@ class DevMode(unittest.TestCase):
 
     def test_unknown_value_is_careful_even_next_to_fast(self) -> None:
         self.write("CLAUDE.md", "開発モード: fast\n開発モード: faster\n")
-        self.assertIn("careful (CLAUDE.md の宣言に fast / careful 以外の値がある", self.mode())
+        self.assertIn(UNREADABLE, self.mode())
         self.write("CLAUDE.md", "開発モード: 大胆\n")
-        self.assertIn("careful (宣言なし", self.mode())
+        self.assertIn(UNREADABLE, self.mode())             # 宣言を書いた利用者に「宣言なし」とは出さない
+
+    def test_unreadable_declaration_next_to_fast_is_careful(self) -> None:
+        """英字で始まらない値・BOM の付いた先頭行・見出しの形の宣言を黙って捨てると、別のファイルの fast が通る。"""
+        self.write("CLAUDE.md", "開発モード: fast\n")
+        for other in ("開発モード: 慎重\n", "開発モード: 「careful」\n", "- **開発モード**:\n", "﻿開発モード: careful\n",
+                      "## 開発モード: careful\n"):
+            with self.subTest(other=other):
+                self.write("CLAUDE.local.md", other)
+                self.assertIn("careful (", self.mode())
+
+    def test_bom_at_the_start_of_the_file(self) -> None:
+        self.write("CLAUDE.md", "﻿開発モード: fast\n")
+        self.assertEqual(self.mode(), "## 開発モード: fast (CLAUDE.md の宣言)")
+
+    def test_whitespace_after_the_colon_does_not_stall(self) -> None:
+        """コロンの後の空白を 2 つの `[ \\t]*` で分けると、値の無い長い空白で 2 乗の時間になる (hook の timeout は 10 秒)。"""
+        self.write("CLAUDE.md", "開発モード:" + " " * 40_000 + "!\n")
+        start = time.perf_counter()
+        out = self.mode()
+        self.assertLess(time.perf_counter() - start, 1.0)
+        self.assertIn(UNREADABLE, out)
 
     def test_ambiguous_values_are_not_read_as_fast(self) -> None:
         """値の先頭だけを見ると fast に読めてしまう形。レビューを省く側に倒れないこと。"""
@@ -92,7 +115,7 @@ class DevMode(unittest.TestCase):
                      "開発モード: fast+careful", "開発モード: FAST or Careful"):
             with self.subTest(line=line):
                 self.write("CLAUDE.md", line + "\n")
-                self.assertIn("careful (CLAUDE.md の宣言に fast / careful 以外の値がある", self.mode())
+                self.assertIn(UNREADABLE, self.mode())
         for line in ("開発モード: fast。carefully reviewed later", "開発モード: fast, breakfast は関係ない", "開発モード: fast。"):
             with self.subTest(line=line):
                 self.write("CLAUDE.md", line + "\n")

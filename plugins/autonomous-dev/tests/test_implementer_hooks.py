@@ -7,6 +7,7 @@ import pathlib
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -134,6 +135,50 @@ class Collector(unittest.TestCase):
         self.collect(self.payload(agent_transcript_path=t))
         self.assertEqual(len(self.collect(self.payload(agent_transcript_path=t))), 1)
         self.assertEqual(len(self.collect(self.payload(agent_transcript_path=t, agent_id="a2"))), 2)
+
+    def test_a_broken_line_in_the_log_does_not_stop_recording(self) -> None:
+        """記録に UTF-8 として読めない行 (書き込みの途中で切れた行など) が 1 つあっても、以後の記録が止まらない。"""
+        t = self.transcript({"type": "tool_use", "name": "StructuredOutput", "input": {"report": f"{HEADING}\n- [道具] x"}})
+        self.collect(self.payload(agent_transcript_path=t))
+        with open(self.log, "ab") as f:
+            f.write(b'{"key": "0000000000000000", "raw": "\xe3\x83\n')
+        before = self.log.read_bytes().count(b"\n")
+        for agent_id in ("a2", "a3"):
+            with self.subTest(agent_id=agent_id):
+                p = run(COLLECT, json.dumps(self.payload(agent_transcript_path=t, agent_id=agent_id)).encode(), "--data", str(self.data))
+                self.assertEqual((p.returncode, p.stdout, p.stderr), (0, b"", b""))
+        self.assertEqual(self.log.read_bytes().count(b"\n"), before + 2)
+
+    def test_lone_surrogate_in_the_report_is_recorded(self) -> None:
+        """transcript の JSON の孤立したサロゲートの escape (`\\ud83d`) で、その 1 件が落ちない。"""
+        t = self.transcript({"type": "tool_use", "name": "StructuredOutput", "input": {"report": f"{HEADING}\n- [道具] a\ud83db"}})
+        self.assertIn("\\ud83d", pathlib.Path(t).read_text(encoding="utf-8"))
+        rows = self.collect(self.payload(agent_transcript_path=t))
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["status"], "ok")
+        self.assertEqual(len(rows[0]["items"]), 1)
+        self.assertEqual(rows[0]["items"][0]["tag"], "道具")
+
+    def test_heading_forms_with_surrounding_whitespace(self) -> None:
+        forms = ("## implementer へのフィードバック", "  ## implementer へのフィードバック  ", " \t### implementer へのフィードバック\t",
+                 "10. implementer へのフィードバック", "   **implementer へのフィードバック**：  ", "#implementer へのフィードバック:")
+        for i, heading in enumerate(forms):
+            with self.subTest(heading=heading):
+                t = self.transcript({"type": "tool_use", "name": "StructuredOutput", "input": {"report": f"結果\n{heading}\n- [道具] x{i}"}})
+                rows = self.collect(self.payload(agent_transcript_path=t, agent_id=f"h{i}"))
+                self.assertEqual(len(rows), i + 1)
+                self.assertEqual((rows[-1]["status"], rows[-1]["items"]), ("ok", [{"tag": "道具", "text": f"x{i}"}]))
+
+    def test_whitespace_only_line_in_the_report_does_not_stall(self) -> None:
+        """見出しの正規表現に `\\s*` が隣り合うと、空白だけの長い行と、見出しの語の後ろに長い空白が続く行で 3 乗の時間になる
+        (hook の timeout は 10 秒)。"""
+        report = "結果\n" + " " * 3000 + "\nimplementer へのフィードバック" + " " * 1500 + f"x\n{HEADING}\n- [道具] x"
+        t = self.transcript({"type": "tool_use", "name": "StructuredOutput", "input": {"report": report}})
+        start = time.perf_counter()
+        rows = self.collect(self.payload(agent_transcript_path=t))
+        self.assertLess(time.perf_counter() - start, 1.0)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["items"], [{"tag": "道具", "text": "x"}])
 
     def test_other_agents_are_not_recorded(self) -> None:
         t = self.transcript({"type": "tool_use", "name": "StructuredOutput", "input": {"report": f"{HEADING}\n- [道具] x"}})
