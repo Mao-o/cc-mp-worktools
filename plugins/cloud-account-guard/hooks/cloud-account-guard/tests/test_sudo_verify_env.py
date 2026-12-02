@@ -511,7 +511,7 @@ class UnreadSudoArgTests(_Base):
 
 class QuotedEnvOperandTests(_Base):
     """env の引数で語全体を引用符で包んだ代入 (`sudo env "PATH=$PATH" aws ...`) は名前を読めるので、sudo が消した後の env の
-    照合を外さない (v0.36.13)。名前も読めない `sudo env $(cat .env) aws ...` だけを外す。
+    照合を外さない (v0.36.14)。名前も読めない `sudo env $(cat .env) aws ...` だけを外す。
 
     0.36.12 は、名前=値と読めない語 (`$` か backtick を含み、代入の頭で始まらない語) をどれも「名前も読めない」印にしていた
     ので、引用符で包んだだけの `sudo env "PATH=$PATH" aws ...` (sudo の secure_path で CLI が見つからないときの定番) を
@@ -537,6 +537,8 @@ class QuotedEnvOperandTests(_Base):
             'sudo env "PATH=$PATH" gcloud run deploy x': ("gcloud", ["a@example.com", None]),
             'sudo env "PATH=$PATH" firebase deploy': ("firebase", ["/x/config", None]),
             f'sudo env "PATH=$PATH" AWS_PROFILE=prod {AWS}': ("aws", ["prod"]),
+            # 二重引用符の値の中のエスケープした引用符
+            f'sudo env "FOO=\\"$X\\"" {AWS}': ("aws", ["dev", None]),
         }
         for command, (svc, want) in cases.items():
             with self.subTest(command=command):
@@ -548,6 +550,8 @@ class QuotedEnvOperandTests(_Base):
         """対照: 名前を読めない語と、identity の名前の値を読めない語は、hook の値の照合だけ (直す前と同じ)。"""
         for command in (f"sudo env $(cat .env) {AWS}", f'sudo env "$V" {AWS}', f'sudo env "AWS_PROFILE=$P" {AWS}',
                         f'sudo env "PATH=$PATH" $V {AWS}', f'sudo env $V "PATH=$PATH" {AWS}',
+                        # 引用符の後ろに空白なしで展開が続く語 (語全体を包んでいない。`$V` が別の代入に分かれうる)
+                        f'sudo env "PATH=$PATH"$V {AWS}', f"sudo env 'A=$x'$V {AWS}",
                         f'sudo env "PATH=$PATH" AWS_PROFILE=$P {AWS}',
                         # 引用符の語の後ろの自己参照の代入は Bash のシェルが起動時の値に展開する (CLI は hook の値で走る)
                         f'sudo env "PATH=$PATH" AWS_PROFILE=$AWS_PROFILE {AWS}',

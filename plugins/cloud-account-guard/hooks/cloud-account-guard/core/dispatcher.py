@@ -862,9 +862,9 @@ def _touches_identity(svc, names) -> bool:
 
 
 def _demo_emulators(svc, cands, ctx, directories) -> bool:
-    """target の全セグメントが、emulator 専用の project (`demo-` で始まる) を指す emulator の起動か (v0.36.13)。
+    """target の全セグメントが、emulator 専用の project (`demo-` で始まる) を指す emulator の起動か (v0.36.14)。
 
-    firebase の `emulators:start` / `emulators:exec` (`services/firebase.py` の `is_demo_emulator`)。True なら照合の外に
+    firebase の `emulators:start` (`services/firebase.py` の `is_demo_emulator`。`emulators:exec` は照合する)。True なら照合の外に
     出す (期待値を登録した service の照合も、ディレクトリ単位の固定の判定もしない。起動したリポジトリの外の判定は
     この前に済んでいる)。`--project` の値は project root の `.firebaserc` の alias として解決してから見るので、target が
     走りうる全部のディレクトリで確かめる。ディレクトリを決められない (None を含む・空・作業ディレクトリを変える wrapper
@@ -1024,7 +1024,7 @@ def _sudo_verify_envs(svc, cands, inline_env: dict, sudo_env: dict | None) -> li
       値の無い env で照合する (`AWS_PROFILE=$P sudo aws ...`)
     - 名前も読めない env の引数 (`sudo env $(cat .env) aws ...`。印の名前が `command_parser.UNKNOWN_ENV`。語全体を引用符で
       包んだ代入 `sudo env "PATH=$PATH" aws ...` は名前を読めるので、上の値を読めない代入と同じくその名前の印になる。
-      v0.36.13) と、
+      v0.36.14) と、
       残す名前に展開がある `--preserve-env=LIST` (`sudo --preserve-env=$KEYS aws ...`。どの名前を残すか読めない) の記録は、
       env を作らない
     """
@@ -1221,7 +1221,7 @@ def _dispatch_impl(
             if not all(workdir.is_inside(d, launch_root) for d in dirs):
                 outside_problems.append(_outside_error(launch_root, stops=stops_t))
                 continue
-            # emulator 専用の project を指す emulator の起動は照合の外 (v0.36.13。`_demo_emulators`)
+            # emulator 専用の project を指す emulator の起動は照合の外 (v0.36.14。`_demo_emulators`)
             if _demo_emulators(svc, cands, ctx, pin_dirs(cands)):
                 continue
             if _pinned(
@@ -1380,7 +1380,7 @@ def _dispatch_impl(
         if not all(workdir.is_inside(d, launch_root) for d in dirs):
             problems.append(_outside_error(launch_root, stops=stops))
             continue
-        # emulator 専用の project を指す emulator の起動は照合の外 (v0.36.13。`_demo_emulators`)。期待値の有無と形によらない
+        # emulator 専用の project を指す emulator の起動は照合の外 (v0.36.14。`_demo_emulators`)。期待値の有無と形によらない
         if _demo_emulators(svc, cands, ctx, pin_dirs(cands)):
             continue
         entry = accounts.get(svc.ACCOUNT_KEY)

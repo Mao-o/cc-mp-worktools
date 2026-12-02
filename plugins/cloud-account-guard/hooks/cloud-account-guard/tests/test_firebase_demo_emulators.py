@@ -1,18 +1,18 @@
-"""v0.36.13: `demo-` で始まる project を指す emulator の起動 (`firebase emulators:start` / `emulators:exec`) は照合の外。
+"""v0.36.14: `demo-` で始まる project を指す emulator の起動 (`firebase emulators:start`) は照合の外。
 
-demo project は emulator 専用で、firebase-tools は実在の project の資源に触れない。0.36.12 までは emulators:* が tier の表に
+demo project は emulator 専用で、firebase-tools は実在の project の資源に触れない。0.36.13 までは emulators:* が tier の表に
 無く書き込み扱いで、期待値を登録した世界では `--project demo-x` が期待値と違うので deny、ディレクトリ単位の固定のある世界でも
 0.36.6 から deny だった (固定と違う `--project` を固定とみなさない)。
 
 照合する側に残すもの: `--project` の値を `.firebaserc` の alias として解決した project が `demo-` で始まらない形、値を静的に
-読めない形、emulator の起動でない形 (`deploy --project demo-x` など)、`emulators:exec` の後ろの語に照合する CLI 名か、中の
-シェルが読む語を決められない文字がある形 (hook の分解は exec のスクリプトの中身を候補にしない)、起動したリポジトリの外。
+読めない形、`emulators:start` でない形 (`deploy --project demo-x` / `emulators:exec` など)、起動したリポジトリの外。
+`emulators:exec` は demo- でも照合する: hook の分解は exec のスクリプトの中身を候補にせず、スクリプトの語は xargs が後ろに
+足す語や置き換える語にもなる (候補の文字列から見分けられない)。
 """
 from __future__ import annotations
 
 import json
 import os
-import re
 import shutil
 import tempfile
 import unittest
@@ -21,7 +21,7 @@ from unittest import mock
 
 import _testutil  # noqa: F401
 
-from core import command_parser, dispatcher  # noqa: E402
+from core import dispatcher  # noqa: E402
 from core.dispatcher import dispatch  # noqa: E402
 from services import firebase  # noqa: E402
 
@@ -55,14 +55,10 @@ DEMO = [
     "firebase -P demo-x --non-interactive emulators:start --import ./seed --export-on-exit",
     "npx firebase-tools emulators:start --project demo-x",
     "firebase emulators:start --project real --project demo-x",
-    "firebase emulators:exec --project demo-x 'npm test'",
-    "firebase emulators:exec 'npm run test:rules' --project demo-x",
-    "firebase emulators:exec --only firestore --project demo-x 'npm run thigh ghosts'",
-    "firebase --project demo-x emulators:exec \"pnpm vitest run\"",
     "cd sub && firebase emulators:start --project demo-x",
     "firebase emulators:start --project demo-x > emu.log 2>&1",
 ]
-# 照合する側に残す形 (0.36.12 と同じく、どの世界でも deny)
+# 照合する側に残す形 (0.36.13 と同じく、どの世界でも deny)
 STAYS = [
     # demo- でない project・値を静的に読めない・project の無い形・最後の値が demo- でない
     "firebase emulators:start --project real",
@@ -75,26 +71,20 @@ STAYS = [
     "firebase emulators:export ./dump --project demo-x",
     "firebase --project demo-x deploy",
     "firebase emulators:start --project demo-x && firebase deploy --project demo-x",
-    # exec の後ろの語に照合する CLI 名 (中のシェルが起動する)
+    # `emulators:exec` は demo- でも照合する。スクリプトがその行に書かれた形
+    "firebase emulators:exec --project demo-x 'npm test'",
+    "firebase emulators:exec 'npm run test:rules' --project demo-x",
+    "firebase --project demo-x emulators:exec \"pnpm vitest run\"",
+    "firebase emulators:exec --project demo-x -- 'npm test'",
     "firebase emulators:exec --project demo-x 'aws s3 rm s3://b/k'",
-    "firebase emulators:exec --project demo-x 'firebase deploy --project prod'",
-    "firebase emulators:exec --project demo-x 'npx firebase-tools deploy'",
-    "firebase emulators:exec --project demo-x 'gcloud run deploy x'",
-    "firebase emulators:exec --project demo-x 'kubectl apply -f x.yaml'",
-    "firebase emulators:exec --project demo-x 'gh pr create'",
-    "firebase emulators:exec --project demo-x 'wrangler deploy'",
-    "firebase emulators:exec --project demo-x 'cf push'",
-    "firebase emulators:exec --project demo-x './bin/aws-sync'",
-    # exec の後ろの語に、中のシェルが読む語を決められない文字
     'firebase emulators:exec --project demo-x "$CMD"',
-    "firebase emulators:exec --project demo-x 'echo `x`'",
-    "firebase emulators:exec --project demo-x \"aw''s s3 ls\"",
-    "firebase emulators:exec --project demo-x 'aw\"\"s s3 ls'",
-    "firebase emulators:exec --project demo-x 'a\\ws s3 ls'",
-    "firebase emulators:exec --project demo-x 'a* s3 ls'",
-    "firebase emulators:exec --project demo-x 'a?s s3 ls'",
-    "firebase emulators:exec --project demo-x '[a]ws s3 ls'",
-    "firebase emulators:exec --project demo-x 'a{w,}s s3 ls'",
+    # スクリプトの語が行に無い・xargs が後ろに足す語や置き換える語がスクリプトになる形
+    "firebase emulators:exec --project demo-x",
+    "printf 'aws s3 rm s3://b/k' | xargs -0 firebase emulators:exec --project demo-x",
+    "xargs firebase emulators:exec --only firestore --project demo-x < cmds.txt",
+    "xargs -a cmds.txt firebase emulators:exec -P demo-x --import ./seed 2>&1",
+    "printf 'firestore\\0aws s3 rm s3://b/k' | xargs -0 firebase emulators:exec --only --project demo-x",
+    "cat cmds.txt | xargs -I X firebase emulators:exec --project demo-x X",
     # 作業ディレクトリを変える wrapper の中 (どの project root か決められない)
     "sudo -D sub firebase emulators:start --project demo-x",
 ]
@@ -221,6 +211,11 @@ class AliasResolutionTests(_Base):
             with self.subTest(world=world):
                 self.assertEqual(self._dispatch("cd sub && firebase emulators:start --project demo-x"), "deny")
                 self.assertEqual(self._dispatch("firebase emulators:start --project demo-x"), "allow")
+                # 同じ target が起動側と sub の両方で走りうる (どれか 1 つのディレクトリで demo- でなければ照合する)
+                self.assertEqual(self._dispatch(
+                    "firebase emulators:start --project demo-x; cd sub && firebase emulators:start --project demo-x"),
+                    "deny")
+                self.assertEqual(self._dispatch("cd sub || true; firebase emulators:start --project demo-x"), "deny")
 
     def test_config_moves_the_project_root(self):
         sub = self.project_dir / "sub"
@@ -238,18 +233,20 @@ class AliasResolutionTests(_Base):
 
 
 class UnitTests(unittest.TestCase):
-    def test_exec_cli_names_match_the_parser(self):
-        """`emulators:exec` の後ろで見る CLI 名は、parser の CLI 名 (照合する CLI と照合しない CLI) と同じ。"""
-        m = re.search(r"\(\?:([a-z|]+)\)", firebase._EXEC_SCRIPT_CLI_RE.pattern)
-        self.assertIsNotNone(m)
-        self.assertEqual(set(m.group(1).split("|")), set(command_parser._BIN_RUNNER_NAMES))
-
-    def test_unbalanced_quote_is_verified(self):
+    def test_only_emulators_start(self):
+        """照合の外に出すのは `emulators:start` だけ (`emulators:exec` と、名前が続く形は照合する)。"""
         with tempfile.TemporaryDirectory() as d:
-            self.assertTrue(firebase.is_demo_emulator(
-                "firebase emulators:exec --project demo-x 'npm test'", {"project": "demo-x"}, d))
-            self.assertFalse(firebase.is_demo_emulator(
-                "firebase emulators:exec --project demo-x 'npm test", {"project": "demo-x"}, d))
+            ctx = {"project": "demo-x"}
+            self.assertTrue(firebase.is_demo_emulator("firebase emulators:start --project demo-x", ctx, d))
+            self.assertTrue(firebase.is_demo_emulator("firebase emulators:start", ctx, d))
+            for candidate in (
+                "firebase emulators:exec --project demo-x 'npm test'",
+                "firebase emulators:exec 'npm test'",
+                "firebase emulators:start:x --project demo-x",
+                "firebase emulators:export ./d --project demo-x",
+            ):
+                with self.subTest(candidate=candidate):
+                    self.assertFalse(firebase.is_demo_emulator(candidate, ctx, d))
 
     def test_undecidable_directories_and_errors_are_verified(self):
         svc = mock.Mock()

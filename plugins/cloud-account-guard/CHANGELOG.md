@@ -10,7 +10,7 @@
   期待値を登録した世界で、`sudo env "PATH=$PATH" aws s3 rm s3://b/k` (sudo の secure_path で CLI が見つからないときの定番の
   書き方) を hook の環境変数だけで照合して通していた。実シェルの aws は `AWS_*` の無い環境変数で走る (値は決まっていて hook と
   違う)。引用符で包まない `sudo env PATH=$PATH aws ...` は 0.36.12 も deny。kubectl / gcloud / firebase、`sudo -u root` でも同じ
-- 0.36.13 は、飛ばした語がどれも語全体を 1 組の引用符で包んだ代入のときは、名前も読めない印の代わりにその名前に印を付ける。
+- 0.36.14 は、飛ばした語がどれも語全体を 1 組の引用符で包んだ代入のときは、名前も読めない印の代わりにその名前に印を付ける。
   その名前は sudo の引数の値を読めない代入と同じく hook の環境変数の値のまま照合し、ほかの identity の変数は sudo が消した後の
   値で照合する。後ろの自己参照の代入 (`sudo env "PATH=$PATH" AWS_PROFILE=$AWS_PROFILE aws ...`) は、Bash のシェルが展開した
   起動時の値で照合する
@@ -23,47 +23,58 @@
 - ディレクトリ単位の固定の判定に使う印 (`unread_env_candidates`) は変えていない (名前も読めない印のまま。固定とみなす候補は
   変わらない)
 
-### Fixed: `firebase emulators:start` / `emulators:exec` に `--project demo-*` を付けた形を deny していた
+### Fixed: `firebase emulators:start` に `--project demo-*` を付けた形を deny していた
 
 - `demo-` で始まる project は emulator 専用で、firebase-tools は実在の project の資源に触れない。emulators:* は tier の表に
   無く書き込み扱いで、期待値を登録した世界では期待値と違う project として deny、ディレクトリ単位の固定のある世界でも 0.36.6
   から deny だった (固定と違う `--project` を固定とみなさない。0.36.5 までは allow)
-- 0.36.13 は、target の全部のセグメントが `emulators:start` / `emulators:exec` で、`--project` / `-P` の値 (静的に読めて、最後に
-  効くもの) を project root の `.firebaserc` の alias として解決した project が `demo-` で始まるとき、照合の外に出す (期待値の
-  照合も、固定の判定もしない。期待値のファイルが無い世界も同じ)。alias はコマンドが走りうる全部のディレクトリで解決し
-  (`cd sub &&` の先の project root、`--config` があればそのファイルのあるディレクトリ)、`"demo-x": "my-real-project"` のように
-  実在の project を指す alias なら照合する。起動したリポジトリの外の判定は先に行う (外で走る形は従来どおり止める)
+- 0.36.14 は、target の全部のセグメントが `emulators:start` で、`--project` / `-P` の値 (静的に読めて、最後に効くもの) を
+  project root の `.firebaserc` の alias として解決した project が `demo-` で始まるとき、照合の外に出す (期待値の照合も、固定の
+  判定もしない。期待値のファイルが無い世界も同じ)。alias はコマンドが走りうる全部のディレクトリで解決し (`cd sub &&` の先の
+  project root、`--config` があればそのファイルのあるディレクトリ)、`"demo-x": "my-real-project"` のように実在の project を
+  指す alias なら照合する。起動したリポジトリの外の判定は先に行う (外で走る形は従来どおり止める)
 - 従来どおり照合する形: `--project` が無い・値を静的に読めない・短い option の結合形 (`-jP x`) がある、`.firebaserc` を
   firebase-tools と同じ内容に読めると確かめられない、`--config` のファイルが無い、作業ディレクトリを変える wrapper
-  (`sudo -D <dir>`) の中、`emulators:start` / `emulators:exec` 以外 (`deploy --project demo-x` / `emulators:export`)。
-  `emulators:exec` は、後ろの語に検証する CLI 名 (と対象外の `wrangler` / `cf`。語の一部も) か、中のシェルが読む語を決められない
-  文字 (`$` / backtick / 引用符 / `\` / glob / brace) があれば照合する。hook は exec のスクリプトの中身を候補にしないので
-  (0.36.12 も同じ)、`firebase emulators:exec --project demo-x 'aws s3 rm ...'` の aws は firebase の照合でしか止まらない
+  (`sudo -D <dir>`) の中、`emulators:start` 以外 (`deploy --project demo-x` / `emulators:export`)
+- `emulators:exec` は `--project demo-x` でも照合する (0.36.13 と同じ)。firebase-tools は exec のスクリプトをシェルで起動するが、
+  hook はスクリプトの中身を候補にしない (`firebase emulators:exec --project demo-x 'aws s3 rm ...'` の aws は firebase の照合で
+  しか止まらない)。スクリプトの語はその行に書かれるとは限らず、xargs が後ろに足す語
+  (`printf 'aws s3 rm s3://b/k' | xargs -0 firebase emulators:exec --project demo-x`) や置き換える語
+  (`xargs -I X firebase emulators:exec --project demo-x X`) にもなるので、どのスクリプトが走るかを hook から決められない
 
 ### Changed: README / docs
 
 - README の「透過 wrapper を跨ぐときの env 伝播」の sudo の項に引用符で包んだ代入の扱いを、「検証をスキップする readonly
   コマンド」に demo project の emulator の起動を足した。docs/wrapper-env-audit.md と docs/DEVELOPMENT.md も揃えた
+- README のディレクトリ単位の固定の項に、語全体を引用符で包んだ代入 (`env "PATH=$PATH" aws ...`) は固定の判定では名前=値と
+  読めない語のまま (固定とみなさない) であることを、守らない範囲の gh の項に、その代入の後ろの gh
+  (`sudo env "PATH=$PATH" gh pr create`) も照合しないことを書いた
 
 ### 比較
 
-- 世界の比較 (0.36.12 と同じ 8 つの世界で dispatch する。CLI は起動しない):
+- 世界の比較 (0.36.12 と同じ 8 つの世界で dispatch する。CLI は起動しない。0.36.13 の hooks は 0.36.12 と同じ):
   - 0.36.12 の比較の入力 25,219 形は、どの世界でも判定・自動切替の回数が 0.36.12 と同じ (この入力には、引用符で包んだ代入を
     `env` の引数に置いた形と emulator の形が無い)
   - 名前=値と読めない `env` の引数 (`$(cat .env)` / `$V` / backtick) を含む 764 形について、その語を引用符で包んだ代入の双子
     (`"PATH=$PATH"` / `'A=$x'` / `$'A=1'` / `"FOO=$(cat .p)"` / `"AWS_PROFILE=$P"` / `"A=${arr[@]}"` / `"PATH=$PATH" $V` /
-    `"PATH=$PATH" AWS_PROFILE=$AWS_PROFILE`) に置き換えた 6,112 形と、emulator の形 29 種 (照合の外に出す 11 種と、照合する
-    側に残す 18 種) に前置き 23 種と後置き 8 種を組み合わせ、シェル経由の wrapper の中身に置いた形を足した 4,412 形 (計 10,524
-    形): deny → 非deny は全部 demo project の emulator の起動の形
-    (世界ごとに 200〜1,000 形)。非deny → deny (418 形) と allow → 警告 (48 形。リモート read) は、hook の環境変数と同じときだけ
-    照合が一致する 2 つの世界の、名前を読める引用符の代入を env を消す sudo の後ろに置いた形だけ。自動切替の回数の違いは 0
+    `"PATH=$PATH" AWS_PROFILE=$AWS_PROFILE`) に置き換えた 6,112 形と、emulator の形 29 種に前置き 23 種と後置き 8 種を
+    組み合わせ、シェル経由の wrapper の中身に置いた形を足した 4,412 形 (計 10,524 形): deny → 非deny は全部 demo project の
+    `emulators:start` の形 (世界ごとに 140〜704 形)。非deny → deny (418 形) と allow → 警告 (48 形。リモート read) は、hook の
+    環境変数と同じときだけ照合が一致する 2 つの世界の、名前を読める引用符の代入を env を消す sudo の後ろに置いた形だけ。
+    自動切替の回数の違いは 0
+  - emulator の形 37 種 (上の 29 種に、`--` 付きの形・スクリプトの無い `emulators:exec`・次の語を値に取る option の後ろに
+    `--project` を置いた形などを足した) に、上の前置きと、引数の語を後ろに足す・置き換える前置き 7 種 (`xargs` /
+    `xargs -0` / `xargs -a f` / `printf ... | xargs -0` / `xargs -n 1` / `xargs -I X` / `xargs -J X`) を組み合わせた
+    7,684 形: deny → 非deny は全部 demo project の `emulators:start` の形 (世界ごとに 160〜1,139 形)。`emulators:exec` の形は、
+    どの世界でも 0.36.13 と同じ判定
 - 実測 (偽の sudo (0.36.12 と同じ env_reset の模型) と偽の CLI。bash 3.2 と zsh -f):
   - 非deny → deny と allow → 警告の 466 形は、どれも sudo の後ろの CLI が見る identity の値が、変数・読むファイルを変えた 2 回で
     同じで、hook の値と違った (両シェル)
-  - deny → 非deny の 1,050 形で走った firebase は、どれも `emulators:start` / `emulators:exec` で最後の `--project` が `demo-`
-    (両シェル)。ほかに走る firebase (`; firebase deploy` / `firebase use other && ...` の 120 形) は、emulator のコマンドを
-    `true` に置き換えた形が 0.36.12 でも同じ世界で非deny だった
-  - 引用符で包んだ代入を `sudo env` の引数に置いた 32 形 (名前を読める 19 形と、その読めない双子 13 形): 0.36.13 の照合は、
+  - 10,524 形の deny → 非deny の 739 形で走った firebase の emulator は、どれも `emulators:start` で最後の `--project` が
+    `demo-` (両シェル。81 形はどの CLI も走らない)。ほかに走る firebase (`; firebase deploy` / `firebase use other && ...`
+    の 84 形) は、emulator のコマンドを `true` に置き換えた形が 0.36.13 でも同じ世界で非deny だった (7,684 形の側の
+    216 件 (形, 世界) も同じ)
+  - 引用符で包んだ代入を `sudo env` の引数に置いた 32 形 (名前を読める 19 形と、その読めない双子 13 形): 0.36.14 の照合は、
     sudo の後ろの CLI の値が決まって hook と違う形を全部止め、決まらない形と hook の値で走る形は 0.36.12 と同じく照合を
     足さない。`'PATH=$PATH'` / `"PATH=$((1+2))"` など PATH が壊れて CLI が走らない 3 形も止める (締めすぎ。止めても害は無い)
 

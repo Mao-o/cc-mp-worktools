@@ -38,7 +38,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import shlex
 import shutil
 import subprocess
 from pathlib import Path
@@ -717,58 +716,36 @@ def is_pinned(env, project_dir: str, context=None) -> bool:
     return _resolve_alias(projects, project) == _resolve_alias(projects, recorded)
 
 
-# emulator を起動するコマンド (v0.36.13。`is_demo_emulator`)。
-_EMULATORS_RE = re.compile(rf"^{_CLI}\s+emulators:(start|exec)(?=\s|$)")
+# 照合の外に出す emulator の起動 (v0.36.14。`is_demo_emulator`)。`emulators:exec` は含めない (下の docstring)。
+_EMULATORS_START_RE = re.compile(rf"^{_CLI}\s+emulators:start(?=\s|$)")
 # emulator 専用の project の接頭辞 (firebase-tools の demo project。この接頭辞の project では emulator が実在の
 # project の資源に触れない)。
 DEMO_PROJECT_PREFIX = "demo-"
-# `emulators:exec` の引数の語に現れたら照合の外に出さない CLI 名 (`core/command_parser.py` の `_BIN_RUNNER_NAMES` と
-# 同じ。一致は tests/test_firebase_demo_emulators.py が確かめる)。前後が英数字と `_` でなければ語の一部でも当たる
-# (`npx firebase-tools` / `./bin/aws`)。
-_EXEC_SCRIPT_CLI_RE = re.compile(
-    r"(?<![A-Za-z0-9_])(?:gh|firebase|aws|gcloud|kubectl|wrangler|cf)(?![A-Za-z0-9_])"
-)
-# `emulators:exec` の引数の語にあれば、スクリプトを起動するシェルが読む語を決められない文字 (展開・引用・`\`・glob・
-# brace。閉じの `]` / `}` だけでは何も起きないので数えない)。
-_EXEC_SCRIPT_UNREADABLE_CHARS = frozenset("$`'\"\\*?[{")
-
-
-def _exec_args_plain(rest: str) -> bool:
-    """`emulators:exec` の後ろ (`rest`) の語が、どれも照合する CLI 名と読めない文字を含まないか。
-
-    firebase-tools は `emulators:exec <script>` の script をシェル (`spawn(script, {shell: true})`) で起動するが、hook の
-    分解は script の中身を候補にしない (`firebase emulators:exec --project demo-x 'aws s3 rm ...'` の aws は照合されない。
-    0.36.12 までは firebase の照合が、この形をまるごと止めていた)。script がどの語か (option の値か) は読まないので、
-    後ろの語を全部見る。引用符を外した後に上の文字が残る語 (`a'w's` / `$CMD` / `a?s`) は、中のシェルがどの CLI を起動
-    するかを決められないので、照合の外に出さない。
-    """
-    try:
-        words = shlex.split(rest)
-    except ValueError:
-        return False
-    return not any(
-        _EXEC_SCRIPT_UNREADABLE_CHARS.intersection(word) or _EXEC_SCRIPT_CLI_RE.search(word)
-        for word in words
-    )
 
 
 def is_demo_emulator(candidate: str, context, directory: str) -> bool:
-    """`demo-` で始まる project を指す emulator の起動 (`firebase emulators:start` / `emulators:exec`) か (v0.36.13)。
+    """`demo-` で始まる project を指す emulator の起動 (`firebase emulators:start`) か (v0.36.14)。
 
-    demo project は emulator 専用で、firebase-tools は実在の project の資源に触れない。0.36.12 までは emulators:* が
+    demo project は emulator 専用で、firebase-tools は実在の project の資源に触れない。0.36.13 までは emulators:* が
     tier の表に無く書き込み扱いで、期待値を登録した世界では `--project demo-x` が期待値と違うので deny、ディレクトリ
     単位の固定のある世界でも 0.36.6 から deny だった (固定と違う `--project` を固定とみなさない)。True なら
     dispatcher は照合の外に出す (照合も固定の判定もしない。起動したリポジトリの外の判定は残す)。
 
+    `emulators:exec <script>` は demo- でも False (0.36.13 と同じく照合する)。firebase-tools は script をシェル
+    (`spawn(script, {shell: true})`) で起動するが、hook の分解は script の中身を候補にしない
+    (`firebase emulators:exec --project demo-x 'aws s3 rm ...'` の aws は firebase の照合でしか止まらない)。script の語は
+    その行に書かれるとは限らず、xargs が後ろに足す語 (`... | xargs firebase emulators:exec --project demo-x`) や置き換える語
+    (`xargs -I X firebase emulators:exec --project demo-x X`) にもなり、候補の文字列からは見分けられない。
+
     candidate は CLI 名の直後の global option を剥がした形 (`firebase --project demo-x emulators:start` は
     `firebase emulators:start`)。context は候補の context option (`find_context_options` の結果。`--project` / `-P` の値は
     静的に読めたときだけ入り、最後の値が勝つ)。directory はコマンドが走るディレクトリ。次のどれかなら False (照合する側):
+    - `emulators:start` でない (`emulators:exec` / `deploy --project demo-x` / `emulators:export`)
     - `--project` / `-P` が無いか、値を静的に読めない (`--project $P`)、短い option の結合形 (`-jP x`) がある
     - `--project` の値を、project root の `.firebaserc` の alias として解決した project が `demo-` で始まらない
       (firebase-tools は `--project` を先に alias として解決する。`"demo-x": "real"` の alias なら real で走る)。
       `.firebaserc` を firebase-tools と同じ内容に読めると確かめられない (`_read_firebaserc` が None)
     - `--config` のファイルが見つからない (project root を決められない。firebase-tools はコマンドを始めずに失敗する)
-    - `emulators:exec` の後ろの語に、照合する CLI 名か、中のシェルが読む語を決められない文字がある (`_exec_args_plain`)
     """
     context = context or {}
     if cli_options.COMBINED_SHORT_KEY in context:
@@ -776,10 +753,7 @@ def is_demo_emulator(candidate: str, context, directory: str) -> bool:
     project = context.get("project")
     if not isinstance(project, str) or not project:
         return False
-    m = _EMULATORS_RE.match(candidate)
-    if m is None:
-        return False
-    if m.group(1) == "exec" and not _exec_args_plain(candidate[m.end():]):
+    if not _EMULATORS_START_RE.match(candidate):
         return False
     config = context.get("config")
     if config is None:

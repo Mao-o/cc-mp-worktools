@@ -436,7 +436,9 @@ v0.19.0 から、その CLI に**ディレクトリ単位でアカウントを�
   `unset $V` は `$V` を名前と読んでいた)。option の無い `env` の引数に名前=値と読めない語 (`$` か backtick を含む語。
   `env $(cat .env | xargs) aws ...` / `` env `cat .env` aws ... `` / `env $V aws ...` / `env "AWS_PROFILE=$P" aws ...`)
   がある CLI も、どの環境変数を変えたか決められないので、どの service も固定とみなさない (v0.36.10。0.36.9 までは
-  その CLI を候補にせず、照合も固定の判定もせずに通していた。実際の CLI は展開した値で走る)
+  その CLI を候補にせず、照合も固定の判定もせずに通していた。実際の CLI は展開した値で走る)。語全体を引用符で包んだ
+  代入 (`env "PATH=$PATH" aws ...`) も、この判定では名前=値と読めない語に数える (固定とみなさない)。env を消す sudo の
+  後ろの照合 ([透過 wrapper を跨ぐときの env 伝播](#透過-wrapper-を跨ぐときの-env-伝播)。v0.36.14) では、名前を読める語と扱う
 - コマンドの [context option](#コンテキスト指定-flag-の反映-v090) が固定と違う値を指すときも固定とみなさない
   (v0.36.6。0.36.5 までは option を見ず、`aws --profile prod s3 rm ...` を `AWS_PROFILE=dev` の固定で通していた。
   CLI は option の値で動く)。固定と同じ値を指す option は固定のまま。違うとみなす条件:
@@ -953,21 +955,20 @@ firebase-tools は symlink を解かないパスで切替先を探すため。[�
   (`firebase use --help` / `kubectl apply --help` など) は従来どおり検証する。
   どの CLI でも `<cli> help <サブコマンド>` の形 (`gh help auth switch` /
   `firebase help use`) は上の情報系として検証しない
-- **emulator 専用の project を指す emulator の起動** (v0.36.13): `firebase emulators:start --project demo-x` /
-  `firebase -P demo-x emulators:start` / `firebase emulators:exec --project demo-x 'npm test'`。`demo-` で始まる
-  project は emulator 専用で、firebase-tools は実在の project の資源に触れない。期待値の照合も、ディレクトリ単位の
-  固定の判定もしない (0.36.12 までは、期待値を登録した世界では期待値と違う project として deny、固定のある世界でも
-  0.36.6 から deny だった)。次の形は従来どおり検証する:
+- **emulator 専用の project を指す emulator の起動** (v0.36.14): `firebase emulators:start --project demo-x` /
+  `firebase -P demo-x emulators:start`。`demo-` で始まる project は emulator 専用で、firebase-tools は実在の project の
+  資源に触れない。期待値の照合も、ディレクトリ単位の固定の判定もしない (0.36.13 までは、期待値を登録した世界では
+  期待値と違う project として deny、固定のある世界でも 0.36.6 から deny だった)。次の形は従来どおり検証する:
   - `--project` / `-P` が無い・値を静的に読めない (`--project $P`)・短い option の結合形 (`-jP x`) がある
   - `--project` の値を、コマンドが走るディレクトリの project root (`--config` があればそのファイルのあるディレクトリ) の
     `.firebaserc` の alias として解決した project が `demo-` で始まらない (`"demo-x": "my-real-project"` の alias なら
     実在の project で走る)。`.firebaserc` を firebase-tools と同じ内容に読めると確かめられない、`--config` のファイルが
     無い、作業ディレクトリを変える wrapper (`sudo -D <dir>`) の中で走る
-  - `emulators:exec` の後ろの語に、検証する CLI 名 (`gh` / `firebase` / `aws` / `gcloud` / `kubectl` と、対象外の
-    `wrangler` / `cf`。`npx firebase-tools` / `./bin/aws-sync` のような語の一部も) か、中のシェルが読む語を決められない
-    文字 (`$` / backtick / 引用符 / `\` / glob / brace) がある。hook は exec のスクリプトの中身を候補にしないので、
-    スクリプトが起動する CLI を検証できない
-  - `emulators:start` / `emulators:exec` 以外 (`firebase deploy --project demo-x` / `emulators:export` など)
+  - `emulators:start` 以外 (`firebase deploy --project demo-x` / `emulators:export` など)。`emulators:exec` は
+    `--project demo-x` でも検証する: firebase-tools は exec のスクリプトをシェルで起動するが、hook はスクリプトの中身を
+    候補にしない。スクリプトの語はその行に書かれるとは限らず、xargs が後ろに足す語
+    (`... | xargs firebase emulators:exec --project demo-x`) や置き換える語 (`xargs -I X ... X`) にもなるので、
+    どのスクリプトが走るかを hook から決められない
 
   起動したリポジトリの外で走る形は、demo- でも従来どおり止める
 - **存在確認** (v0.9.0): `command -v gh` / `command -V aws` / 連結形 `command -pv aws`。
@@ -1228,7 +1229,7 @@ AWS_PROFILE=prod aws s3 ls
   sudo の引数の値を読めない代入 (`sudo AWS_PROFILE=$(cat .p) aws ...` / `sudo AWS_PROFILE=$P aws ...`) と、名前=値と
   読めない `env` の引数 (`sudo env $(cat .env) aws ...`) は、sudo の無い形と同じく hook の環境変数の値のまま照合し
   (語全体を引用符で包んだ代入 `sudo env "PATH=$PATH" aws ...` / `'A=$x'` / `$'A=1'` は名前を読めるので、その名前だけを
-  値を読めない代入と同じく扱い、ほかの identity の変数は sudo が消した後の値で照合する (v0.36.13)。二重引用符の中でも
+  値を読めない代入と同じく扱い、ほかの identity の変数は sudo が消した後の値で照合する (v0.36.14)。二重引用符の中でも
   語を分ける展開 (`"A=${arr[@]}"` / `"A=$@"` / zsh の `"A=${=x}"`) は名前を読めない語のまま)、
   `--preserve-env=` の名前に展開がある形 (`sudo --preserve-env=$KEYS aws ...`) は残す名前を決められないので照合を
   足さない。sudo の前の値を読めない代入 (`AWS_PROFILE=$P sudo aws ...`) は sudo が消すので、値の無い環境変数で照合する。
@@ -1755,7 +1756,8 @@ hook は `hooks/hooks.json` の `timeout` (20 秒) を超えると Claude Code �
   値の無い環境変数で照合する
 - option の無い `env` の引数に名前=値と読めない語を置いた形のうち、次のもの。gh (`env $(cat .env) gh pr create`。
   展開した値が token / host の env を決めうるので、値を読めない `GH_TOKEN=$(cmd) gh ...` と同じく照合も自動切替も
-  しない)、シェル経由の wrapper の中身の段に CLI でないコマンドが並ぶ形 (`env $(cat .env) watch 'aws ... && echo done'`)、
+  しない。語全体を引用符で包んだ代入 (`env "PATH=$PATH" gh pr create` / `sudo env "PATH=$PATH" gh pr create`) も、
+  名前を読めるが gh は照合しない)、シェル経由の wrapper の中身の段に CLI でないコマンドが並ぶ形 (`env $(cat .env) watch 'aws ... && echo done'`)、
   heredoc の宣言行に、読めない語を置いた env が CLI でないコマンドを起動する段が並ぶ形
   (`cat <<EOF > c.json && env $(cat .env) aws s3 cp c.json s3://b/k && env $(cat .env) node notify.js` + 改行 + 本文 +
   `EOF`。同じ行の aws も照合しない。heredoc の無い行は段ごとに読むので照合する)、heredoc の宣言行とシェル経由の

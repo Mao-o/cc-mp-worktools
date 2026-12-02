@@ -250,12 +250,14 @@ builder の `show` は `[match]` / `[mismatch]` を出すのに bool が要る�
   形 / 短縮連結 (`-at` は `-a -t`) / 値 token の消費を 1 箇所で扱う。値の真偽は
   見ない (`--show-token=false` も「書かれている」と数える) — 真偽で緩めると
   `--skip-ssh-key=false` ですり抜けた穴を逆向きに作り直すことになる
-- **demo project の emulator の起動 (v0.36.13) は tier ではなく dispatcher で照合の外に出す。**
+- **demo project の emulator の起動 (v0.36.14) は tier ではなく dispatcher で照合の外に出す。**
   `firebase emulators:start --project demo-x` が emulator 専用かは、`--project` の値を project root の
   `.firebaserc` の alias として解決するまで決まらない (`"demo-x": "real"` なら実在の project)。tier の分類は
   ディレクトリを知らないので、dispatcher が起動リポジトリの外の判定の後に、target が走りうる全部のディレクトリで
   `services/firebase.py` の `is_demo_emulator` を確かめる (`_demo_emulators`。ディレクトリを決められなければ照合する側)。
-  `emulators:exec` のスクリプトの中身は候補にならないので、後ろの語に CLI 名か読めない文字があれば照合の外に出さない
+  `emulators:exec` は demo- でも照合の外に出さない。スクリプトの中身は候補にならず、スクリプトの語は xargs が後ろに
+  足す語・置き換える語にもなる (`... | xargs firebase emulators:exec --project demo-x`) ので、候補の文字列から
+  スクリプトを決められない
 
 ### 切替 + 書込の連結 (`_unexpected_switch_before_write`) — v0.15.0
 
@@ -406,7 +408,7 @@ QUERY が緩めるのは「アカウントが期待値と違う」「期待値�
   通ったときに、記録ごとに identity の変数 (`HOME` を除く) を置き換えた env でも照合する。identity が同じ env は
   1 つにまとめ、hook の env と同じなら足さない。この env がある target は成功 cache を読まず書かず、自動切替は hook の
   env の不一致の経路だけ。`UNKNOWN_ENV` の印の記録と、残す名前に `$` / backtick がある記録は env を作らない。env の引数の
-  語全体を引用符で包んだ代入 (`env "PATH=$PATH"`) は v0.36.13 から `UNKNOWN_ENV` ではなくその名前の印) の 2 つ。候補・読み・ほかの印は変えない。`sudo` の綴りの無いコマンドは分解しない
+  語全体を引用符で包んだ代入 (`env "PATH=$PATH"`) は v0.36.14 から `UNKNOWN_ENV` ではなくその名前の印) の 2 つ。候補・読み・ほかの印は変えない。`sudo` の綴りの無いコマンドは分解しない
 - **分割し直した段への前置きの代入の継ぎ方** (v0.30.3): 正規化した結果をもう一度分割する段
   (`_segment_candidates`) は、外側の前置きの代入 (env と印) を由来ごとに継ぐ。heredoc の本文を落とした行
   (`AWS_PROFILE=prod cat <<EOF | aws ...`) は先頭の段だけ (前置きの代入はそのコマンドにだけ効く)。
