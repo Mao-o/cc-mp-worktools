@@ -258,7 +258,7 @@ class LastResortTest(unittest.TestCase):
             "import runpy, sys, time\n"
             f"sys.path.insert(0, {str(_PKG)!r})\n"
             "import reading, runner\n"
-            "runner.LAST_RESORT = 1\n"
+            "runner.LAST_RESORT = 0.3\n"  # 最後の手段の timer は main() が armed してから数える。短くしても通る経路は同じ deny
             "reading.read_command = lambda c, b: time.sleep(60)\n"  # 子プロセスの待ちで固まった状態
             f"runpy.run_path({str(_PKG / '__main__.py')!r}, run_name='__main__')\n"
         )
