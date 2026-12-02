@@ -218,6 +218,141 @@ class TestGrepPath(BaseGrep):
         self.assertEqual(_decision(r), "deny")
 
 
+# Claude Code が Grep の path から落とす前後の文字 (JavaScript の ``trim`` と同じ
+# 集合の全 25 文字: WhiteSpace + LineTerminator)。Python の ``str.strip()`` が
+# 落とさない U+FEFF を含む。製品側の定数を import せず、仕様から書き起こす
+_CLI_TRIMMED = tuple("\t\n\v\f\r ") + tuple(
+    chr(c)
+    for c in (0x00A0, 0x1680, *range(0x2000, 0x200B), 0x2028, 0x2029, 0x202F, 0x205F, 0x3000, 0xFEFF)
+)
+_MODES = ("default", "acceptEdits", "auto", "dontAsk", "bypassPermissions")
+
+
+class TestGrepPathAsCliExpands(BaseGrep):
+    """``path`` は Grep が実際に検索するパスに展開してから判定する (0.36.8)。
+
+    CLI 2.1.334 の実測 (nested の claude を ``--tools Grep`` で起動): Grep の
+    ``path`` は、hook にはモデルが書いたままの文字列 (``~/<dir>/keep.pem`` /
+    ``" <abs>/notes.txt"`` / ``"<abs>/keep.pem "``) が届き、Grep は ``~`` を
+    ホームに展開し前後の空白を落としたパスを検索して一致行を返した。0.36.7 の
+    hook は cwd に結合した存在しないパスとして allow していた。Read / Edit /
+    Write の ``file_path`` は展開済みの絶対パスで届くので、この食い違いは
+    Grep だけ。
+    """
+
+    def setUp(self):
+        super().setUp()
+        proj = Path(self.home) / "proj"
+        proj.mkdir()
+        (proj / ".env").write_text("JWT_SECRET=dummy\n")
+        (proj / "README.md").write_text("# hi\n")
+        self.proj = proj
+
+    def _forms(self, rel: str) -> list[str]:
+        """``<HOME>/proj/<rel>`` を Grep に検索させる path の書き方 (絶対パス以外)。"""
+        absolute = str(self.proj / rel)
+        tilde = "~/proj/" + rel
+        forms = [tilde, "~//proj/" + rel, " " + tilde, tilde + " ", " " + absolute, absolute + " "]
+        forms += [ch + tilde + ch for ch in _CLI_TRIMMED]
+        forms += [ch + absolute + ch for ch in _CLI_TRIMMED]
+        return forms
+
+    def test_sensitive_file_under_home_denies_in_every_form(self):
+        self.assertEqual(len(set(_CLI_TRIMMED)), 25)
+        forms = self._forms(".env")
+        self.assertEqual(len(forms), 6 + 2 * len(_CLI_TRIMMED))
+        for form in forms:
+            for mode in _MODES:
+                with self.subTest(path=form, mode=mode):
+                    r = self._grep({"pattern": "SECRET", "path": form}, mode=mode)
+                    self.assertEqual(_decision(r), "deny")
+
+    def test_relative_path_with_surrounding_whitespace_denies(self):
+        for ch in _CLI_TRIMMED:
+            for form in (ch + ".env", ".env" + ch, ch + "sub/.env" + ch):
+                with self.subTest(path=form):
+                    r = self._grep({"pattern": "SECRET", "path": form}, mode="auto")
+                    self.assertEqual(_decision(r), "deny")
+
+    def test_every_form_gets_the_same_response_as_the_absolute_path(self):
+        """展開後に同じパスになる書き方は、絶対パスと同じ応答 (判定と文面) を返す。
+
+        配置の形 (symlink / hard link / ディレクトリ / 無い / 大文字小文字違い) を
+        並べ、どれでも書き方で応答が変わらないことを見る。文面まで比べるので、
+        deny の ``matched_target`` と除外の案内も展開後の形になる (空白付きの
+        まま出すと、案内の basename に空白が残る)。
+        """
+        os.symlink(self.proj / "README.md", self.proj / "link.env")
+        os.link(self.proj / "README.md", self.proj / "hard.env")
+        os.link(self.proj / ".env", self.proj / "hardcopy.txt")
+        (self.proj / "dir.env").mkdir()
+        names = (".env", "README.md", "link.env", "hard.env", "hardcopy.txt",
+                 "dir.env", "missing.env", ".ENV")
+        seen: set[str | None] = set()
+        for name in names:
+            absolute = str(self.proj / name)
+            for mode in ("default", "auto", "bypassPermissions"):
+                expected = self._grep({"pattern": "x", "path": absolute}, mode=mode)
+                seen.add(_decision(expected))
+                for form in self._forms(name):
+                    with self.subTest(name=name, mode=mode, path=form):
+                        self.assertEqual(
+                            self._grep({"pattern": "x", "path": form}, mode=mode),
+                            expected,
+                        )
+        # 比較が空にならないこと: 絶対パスの側で deny / ask / allow が全部出ている
+        self.assertTrue({"deny", "ask"} <= seen, seen)
+        self.assertTrue(
+            output.is_allow(self._grep({"pattern": "x", "path": str(self.proj / "README.md")}))
+        )
+
+    def test_home_reached_through_a_symlink(self):
+        """HOME が symlink (親ディレクトリの symlink) でも、展開後のパスで判定する。"""
+        link_home = os.path.join(self.tmp, "home-link")
+        os.symlink(self.home, link_home, target_is_directory=True)
+        with mock.patch.dict(os.environ, {"HOME": link_home, "USERPROFILE": link_home}):
+            for form in ("~/proj/.env", " ~/proj/.env\t"):
+                with self.subTest(path=form):
+                    r = self._grep({"pattern": "SECRET", "path": form}, mode="auto")
+                    self.assertEqual(_decision(r), "deny")
+
+    def test_tilde_user_is_not_expanded(self):
+        """``~<user>/`` は CLI と同じく展開しない (cwd 相対の ``~<user>`` ディレクトリ)。
+
+        ``os.path.expanduser`` を丸ごと通すと、ここは実在するユーザーのホームに
+        展開され、cwd の下の ``~<user>/proj/.env`` を検索する Grep と食い違う。
+        """
+        import getpass
+
+        user = getpass.getuser()
+        literal = Path(self.tmp) / ("~" + user) / "proj"
+        literal.mkdir(parents=True)
+        (literal / ".env").write_text("JWT_SECRET=dummy\n")
+        r = self._grep({"pattern": "SECRET", "path": "~" + user + "/proj/.env"}, mode="auto")
+        self.assertEqual(_decision(r), "deny")
+
+    def test_whitespace_only_path_is_the_cwd(self):
+        # CLI は空になった path を cwd として検索する (ディレクトリ走査 = allow)。
+        # glob は従来どおり判定する
+        for form in ("   ", "\t\n", "\ufeff"):
+            with self.subTest(path=form):
+                self.assertTrue(output.is_allow(self._grep({"pattern": "x", "path": form})))
+                r = self._grep({"pattern": "x", "path": form, "glob": ".env"})
+                self.assertEqual(_decision(r), "deny")
+
+    def test_tilde_alone_is_the_home_directory(self):
+        for form in ("~", " ~ ", "~/"):
+            with self.subTest(path=form):
+                self.assertTrue(output.is_allow(self._grep({"pattern": "x", "path": form})))
+
+    def test_deny_reason_shows_the_expanded_path(self):
+        reason = _reason(self._grep({"pattern": "SECRET", "path": " .env "}))
+        lines = reason.split("\n")
+        self.assertIn("matched_target: .env", lines)
+        reason = _reason(self._grep({"pattern": "SECRET", "path": "~/proj/.env"}))
+        self.assertIn("matched_target: " + str(self.proj / ".env"), reason.split("\n"))
+
+
 class TestGrepGlob(BaseGrep):
     def test_literal_sensitive_glob_denies(self):
         for glob in (".env", ".npmrc", "id_rsa"):

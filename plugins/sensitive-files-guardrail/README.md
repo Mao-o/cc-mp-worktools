@@ -385,6 +385,9 @@ path 形を既定に、basename 形を併記して案内する。
 - `path` が**ディレクトリ** / 存在しない / 非機密、`path` も `glob` も未指定、
   `glob` が非機密の literal → **allow**
 - `path` が機密名の symlink / 特殊ファイル → `ask` (bypass 下は `deny`、Read と同じ)
+- `path` は Grep が実際に検索するパスで判定する (0.36.8): `~` / `~/` 始まりはホームに
+  展開し、前後の空白は落とす (Claude Code は Grep の `path` を書かれたまま hook に渡し、
+  実行時にこの展開をしてから検索する)
 
 ブレース展開 (`{a,b}`) は**分岐ごとに**判定して最も強い結論を採る
 (`{.env,*.py}` → deny)。Bash 側に同等の機構は無い (`{` は hard-stop として

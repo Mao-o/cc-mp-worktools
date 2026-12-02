@@ -33,6 +33,36 @@ commit 52113a1 で完了)。
 - 上記完了後に `.claude-plugin/plugin.json` を 1.0.0 に bump し、本セクションを
   `## 1.0.0` として cut する
 
+## 0.36.8
+
+**Grep の `path` を、Grep が実際に検索するパスに展開してから判定する。`~` 始まりや前後に空白の付いた path で、機密ファイルの一致行が返っていた (patch bump)。**
+
+- Claude Code は Grep の `path` を、モデルが書いたままの文字列で hook に渡し、実行時に `~` / `~/` をホームに
+  展開し、前後の空白を落としてから検索する。0.36.7 までの hook はその文字列をそのまま cwd に結合し、存在しない
+  パスとして allow していた。`~/keys/server.pem`・`" /abs/dir/.env"`・`"/abs/dir/.env "` などで、機密ファイルの
+  一致行がそのまま返っていた
+- 実測 (CLI 2.1.334、nested の claude を `--tools Grep` で起動し、hook に届く入力を記録する hook と並べた):
+  - Grep: hook に届いた `path` はモデルが書いたまま (`~/<dir>/keep.pem`・`" <abs>/notes.txt"`・
+    `"<abs>/keep.pem "`)。Grep はホームと空白を除いたパスを検索し、一致行を返した。cwd に `~` という名前の
+    ディレクトリを置いても、検索されたのはホームの側だった
+  - Read / Edit / Write: `file_path` は `~` を展開し空白を除いた絶対パスで hook に届く。この食い違いは Grep だけ
+- hook は `core/safepath.py` の `expand_like_cli` で CLI と同じ範囲の展開をしてから判定する:
+  - 前後の空白を落とす。集合は JavaScript の `trim` と同じ 25 文字 (Python の `str.strip()` が落とさない
+    U+FEFF を含み、`str.strip()` だけが落とす U+001C〜U+001F / U+0085 は落とさない)
+  - `~` 単独と `~/` 始まりだけをホームに展開する。`~user` は CLI と同じく展開しない (cwd 相対)
+  - CLI が最後にかける Unicode の NFC 正規化は写さない (project root との比較が文字列なので、NFD の
+    ディレクトリ名の下で path 形 rule の照合が外れる。ASCII の名前には影響しない)
+- deny の文面の `matched_target` と除外の案内も、展開後のパスで出す (空白付きのままだと、案内の basename に
+  空白が残っていた)
+- 0.36.7 と判定が変わる入力 (旧版と新版に同じ 33 の Grep の入力を流した): 旧 allow → 新 deny が 15 件、
+  旧 allow → 新 ask が 1 件、旧 ask → 新 deny が 1 件 (どれも `~` 始まり・空白付きの path が機密ファイルを指す形)。
+  旧 deny → 新 allow が 1 件で、cwd に `~` という名前のディレクトリがあり、ホームには同じファイルが無い形
+  (`~/x/.env`)。Grep はホームの側を検索するので、旧版はその検索で読まれないファイルを見て止めていた
+- テスト: `tests/test_grep_handler.py::TestGrepPathAsCliExpands` (8 件) と
+  `tests/test_safepath.py::TestExpandLikeCli` (2 件) を足した。`~` 始まり・空白付きの書き方を、配置の形
+  (通常のファイル・symlink・hard link・ディレクトリ・無い・大文字小文字違い・symlink のホーム) ごとに絶対パスと
+  同じ応答になることで見る。0.36.7 の判定に戻すと落ちる。redact 1,269 → **1,279**
+
 ## 0.36.7
 
 **ログ・ローテーションの lock・Stop の報告済み集合 (stop-ack) とその一時ファイルも、通常のファイルだけを使う。どれかが FIFO でも hook が止まらずに判定を返す (patch bump)。**

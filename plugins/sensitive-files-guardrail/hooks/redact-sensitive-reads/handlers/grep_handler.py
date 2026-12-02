@@ -66,6 +66,13 @@ Claude Code の ``glob`` は ``"*.{ts,tsx}"`` のようなブレース alternati
 絶対でも来る**し、ファイルでもディレクトリでも来る。``path`` / ``glob`` /
 ``output_mode`` は省略時 **key ごと存在しない**。この handler が見るのは
 ``path`` と ``glob`` だけで、他のキーは無視する。
+
+``path`` は**モデルが書いたまま**届く (CLI 2.1.334 実測、0.36.8)。Read /
+Edit / Write の ``file_path`` は Claude Code が ``~`` の展開と前後の空白の
+除去を済ませた絶対パスで hook に届くが、Grep の ``path`` にはその処理が無く、
+実行時に同じ展開をしてから検索する (``~/x/keep.pem`` も ``" /abs/keep.pem"``
+もホーム・絶対パスの ``keep.pem`` を検索した)。hook も
+``core.safepath.expand_like_cli`` で同じ展開をしてから判定する。
 """
 from __future__ import annotations
 
@@ -77,7 +84,7 @@ from core import output
 from _shared.matcher import is_sensitive, root_relative
 from _shared.patterns import resolve_path_rule_root, resolve_project_root
 from core.patterns import load_patterns
-from core.safepath import classify, normalize
+from core.safepath import classify, expand_like_cli, normalize
 
 
 # ブレース展開の上限。``{a,b}{c,d}…`` は直積なので、上限を置かないと 2 秒の
@@ -243,8 +250,14 @@ def handle(envelope: dict) -> dict:
         return output.make_allow()
 
     if has_path:
+        # Claude Code は Grep の path を展開しないまま hook に渡し、実行時に
+        # ``~`` / ``~/`` の展開と前後の空白の除去をしてから検索する (CLI 2.1.334
+        # 実測。モジュール docstring の「tool_input の実形」)。同じ展開を通して
+        # から判定し、deny の文面にも展開後の形を出す (空白付きのまま出すと、
+        # 除外の案内の basename に空白が残る)
         try:
-            path = normalize(raw_path, cwd)
+            expanded = expand_like_cli(raw_path)
+            path = normalize(expanded, cwd)
         except (ValueError, OSError) as e:
             L.log_error("normalize_failed", type(e).__name__)
             return output.ask_or_deny(M.read_ask("normalize_failed"), envelope)
@@ -276,7 +289,7 @@ def handle(envelope: dict) -> dict:
                 L.log_info("grep_classify", "path_match")
                 return output.make_deny(
                     M.grep_deny(
-                        "path", raw_path, relpath=root_relative(path, root) or ""
+                        "path", expanded, relpath=root_relative(path, root) or ""
                     )
                 )
             # directory / missing: ファイルの内容を直接返す指定ではないので

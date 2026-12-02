@@ -8,7 +8,13 @@ from pathlib import Path
 
 from _testutil import FIXTURES  # noqa: F401
 
-from core.safepath import classify, is_regular_directory, normalize, open_regular
+from core.safepath import (
+    classify,
+    expand_like_cli,
+    is_regular_directory,
+    normalize,
+    open_regular,
+)
 
 
 class TestNormalize(unittest.TestCase):
@@ -24,6 +30,51 @@ class TestNormalize(unittest.TestCase):
         for case, path, cwd, expected in self.NORMALIZE_CASES:
             with self.subTest(case=case, path=path, cwd=cwd):
                 self.assertEqual(normalize(path, cwd), expected)
+
+
+class TestExpandLikeCli(unittest.TestCase):
+    """``expand_like_cli`` は Claude Code が Grep の path にかける展開を写す (0.36.8)。
+
+    CLI 2.1.334 の実測: 前後の空白を落とし、``~`` 単独と ``~/`` 始まりだけを
+    ホームに展開する。``~user`` は展開しない。
+    """
+
+    HOME = os.path.join(os.sep, "fake-home", "u")
+
+    # (入力, 期待する文字列。None はホームそのもの)
+    CASES = (
+        ("~", None),
+        (" ~ ", None),
+        ("~/", None),
+        ("~/.ssh/id_rsa", os.path.join(HOME, ".ssh", "id_rsa")),
+        ("~//etc/x", os.path.join(HOME, "etc", "x")),
+        ("~/a/../b", os.path.join(HOME, "b")),
+        (" ~/a b/c.pem\t", os.path.join(HOME, "a b", "c.pem")),
+        ("\ufeff.env\u3000", ".env"),
+        ("\u00a0/abs/.env\u2028", "/abs/.env"),
+        ("~user/x", "~user/x"),
+        ("~user", "~user"),
+        ("x/~/y", "x/~/y"),
+        ("a b", "a b"),
+        ("   ", ""),
+    )
+
+    def test_expand_like_cli(self):
+        from unittest import mock
+
+        self.assertTrue(self.CASES)
+        with mock.patch.dict(os.environ, {"HOME": self.HOME, "USERPROFILE": self.HOME}):
+            for raw, expected in self.CASES:
+                with self.subTest(raw=raw):
+                    want = self.HOME if expected is None else expected
+                    self.assertEqual(expand_like_cli(raw), want)
+
+    def test_keeps_characters_that_javascript_trim_keeps(self):
+        # Python の str.strip() は落とすが JavaScript の trim は落とさない文字。
+        # CLI はこれらを残したまま検索する (存在しない名前になる)
+        for ch in ("\x1c", "\x1f", "\x85"):
+            with self.subTest(ch=hex(ord(ch))):
+                self.assertEqual(expand_like_cli(ch + ".env" + ch), ch + ".env" + ch)
 
 
 class _BaseTmp(unittest.TestCase):
