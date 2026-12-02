@@ -1768,6 +1768,15 @@ _ENV_OPERANDS_USED = False
 # 語の頭のリダイレクト (`2>$LOG` / `>"$OUT"` / `<<<"$x"` / `&>$L`。`core/workdir.py` の `_REDIRECT_WORD` が当たる語の頭と
 # 同じ)。env の引数ではなく、次のラウンドの `_strip_leading_syntax` が剥がす (v0.36.10)。
 _REDIRECT_WORD_HEAD = re.compile(r"[0-9]*[<>]|&>")
+# 上の語のうち、語全体を 1 組の引用符で包んだ代入の形 (`"PATH=$PATH"` / `'A=$x'` / `$'A=1'`。v0.36.14)。名前は文字どおりで、
+# 値は引用符の中で閉じる (語の分割で別の代入を生まない) ので、env が変える名前はこの名前だけと決まる。二重引用符の中でも語を
+# 分ける展開 (`"A=${arr[@]}"` / `"A=$@"` / zsh の `"A=${=x}"` / `"A=${(s: :)x}"`。bash 3.2 と zsh -f で実測) を除くため、
+# 二重引用符の値は `@` を含まず、`$` の直後が名前の頭・`(`・`{` + 名前の頭の形だけにする (それ以外は名前を読めない語のまま)
+_QUOTED_ENV_ASSIGNMENT = re.compile(
+    r"""^(?:"([A-Za-z_][A-Za-z0-9_]*)=(?:[^"\\$@]|\\.|\$(?=[A-Za-z_(]|\{[A-Za-z_]))*\""""
+    r"""|'([A-Za-z_][A-Za-z0-9_]*)=[^']*'"""
+    r"""|\$'([A-Za-z_][A-Za-z0-9_]*)=(?:[^'\\]|\\.)*')$"""
+)
 
 
 def _unreadable_env_operand_rest(cmd: str) -> str | None:
@@ -1797,8 +1806,9 @@ def _unreadable_env_operand_rest(cmd: str) -> str | None:
 
 
 def _skip_unreadable_env_operands(
-    cmd: str, env: dict[str, str], home: str | None, unread: set[str], launch_env
-) -> tuple[str, dict[str, str]]:
+    cmd: str, env: dict[str, str], home: str | None, unread: set[str], launch_env,
+    launch_kept: dict[str, str] | None = None,
+) -> tuple[str, dict[str, str], frozenset[str] | None]:
     """option の無い `env` の引数 (`cmd`。前の代入は `_parse_leading_env` が剥がした後) の、名前=値と読めない語を
     飛ばした (残りコマンド, 収集 env) を返す (v0.36.10)。
 
@@ -1813,21 +1823,35 @@ def _skip_unreadable_env_operands(
     を見て飛ばさずに読み直す (`_note_skipped_env_operands`。外部プログラムとして走る `cd` を移動と読む候補などを
     増やさない。gh は展開の結果が token / host の env を決めうるので照合しない)。
     飛ばした読みは、0.36.9 の読み (飛ばさない読み) と並べて使う (`_ENV_OPERANDS_USED`。`extract_candidate_readings`)。
+
+    3 つ目は、飛ばした語がどれも語全体を引用符で包んだ代入の形 (`_QUOTED_ENV_ASSIGNMENT`。`env "PATH=$PATH" aws ...`)
+    のとき、その名前の集合 (v0.36.14)。それ以外 (飛ばしていない・名前を読めない語がある) は None。sudo の env の記録
+    (`_normalize_segment_chdir`) は、None でなければ `UNKNOWN_ENV` の代わりにこの名前に印を付ける (同じ名前の静的な代入の
+    値は記録で印の後ろに重なるので、値を読めない代入と同じく静的な値が残る)。`unread` には 0.36.11 と同じく
+    `UNKNOWN_ENV` だけを足す (固定の判定は変えない)。`launch_kept` は
+    `_parse_leading_env` と同じ (飛ばした語の後ろの自己参照の代入 `env "PATH=$PATH" AWS_PROFILE=$AWS_PROFILE aws ...` の値)。
     """
     global _ENV_OPERANDS_SKIPPED, _ENV_OPERANDS_USED
     if not _ENV_OPERAND_SKIP:
-        return cmd, env
+        return cmd, env, None
     rest = _unreadable_env_operand_rest(cmd)
     if rest is None:
-        return cmd, env
+        return cmd, env, None
     merged = dict(env)
+    named: set[str] | None = set()
     while rest is not None:
-        cmd, more = _parse_leading_env(rest, home, unread, launch_env)
+        m = _QUOTED_ENV_ASSIGNMENT.match(cmd[:_shell_word_end(cmd)])
+        if m is None:
+            named = None
+        elif named is not None:
+            named.add(m.group(1) or m.group(2) or m.group(3))
+        # 後ろの同じ名前の静的な代入 (`more`) は、記録で印の後ろに重なるので勝つ (`_normalize_segment_chdir`)
+        cmd, more = _parse_leading_env(rest, home, unread, launch_env, launch_kept)
         merged.update(more)
         rest = _unreadable_env_operand_rest(cmd)
     unread.add(UNKNOWN_ENV)
     _ENV_OPERANDS_SKIPPED = _ENV_OPERANDS_USED = True
-    return cmd, merged
+    return cmd, merged, (None if named is None else frozenset(named))
 
 
 def _tokens(cmd: str) -> list[str]:
@@ -2751,10 +2775,15 @@ def _normalize_segment_chdir(
         launch_env = None if scrubbed_shell else _SELF_REFERENCE_ENV
         launch_kept: dict[str, str] = {}
         cmd, env = _parse_leading_env(cmd, home, round_unread, launch_env, launch_kept)
+        # sudo の env の記録に印を付ける名前 (下)。名前を読める語だけを飛ばしたなら `UNKNOWN_ENV` の代わりにその名前 (v0.36.14)
+        record_unread = round_unread
         if env_operands:
-            # env の引数の名前=値と読めない語 (`env $(cat .env | xargs) aws ...`) を飛ばす。飛ばした後ろの自己参照の代入の値は
-            # sudo の env の記録に入れない (飛ばした候補には `UNKNOWN_ENV` の印が付き、固定とみなされない)
-            cmd, env = _skip_unreadable_env_operands(cmd, env, home, round_unread, launch_env)
+            # env の引数の名前=値と読めない語 (`env $(cat .env | xargs) aws ...`) を飛ばす (飛ばした候補には `UNKNOWN_ENV` の印が
+            # 付き、固定とみなされない)。飛ばした後ろの自己参照の代入の値も sudo の env の記録に入れる (v0.36.14。名前を読めない
+            # 語があれば記録に `UNKNOWN_ENV` の印が付き、`core/dispatcher.py` の `_sudo_verify_envs` は照合を足さない)
+            cmd, env, named = _skip_unreadable_env_operands(cmd, env, home, round_unread, launch_env, launch_kept)
+            if named is not None:
+                record_unread = (round_unread - {UNKNOWN_ENV}) | named
         if cmd != assigned:
             reserved_position = False  # `X=1 time ...` の time は外部の time
         collected.update(env)  # 内側 (後段) が外側を上書きする
@@ -2764,7 +2793,7 @@ def _normalize_segment_chdir(
         # 同じ段の前の静的な値が収集 env に残る代入 (`AWS_PROFILE=dev AWS_PROFILE=$(z)`) は、照合の env と同じく静的な値
         sudo_env = (
             sudo_env[0],
-            {**sudo_env[1], **dict.fromkeys(round_unread, SUDO_UNREAD_VALUE), **launch_kept, **env},
+            {**sudo_env[1], **dict.fromkeys(record_unread, SUDO_UNREAD_VALUE), **launch_kept, **env},
         )
         pathed = cmd
         # 代入だけの行 (コマンドの呼び出しではない) は basename に揃えない (`_ASSIGNMENT_ONLY_RETURNED`。v0.36.8)
@@ -3323,7 +3352,9 @@ def sudo_env_candidates(
     展開する) は起動時の値を記録する (`_self_reference_env`。`unread_env_candidates` と同じ)。値を静的に読めなかった
     代入 (`sudo AWS_PROFILE=$(cat .p) aws ...` / `sudo AWS_PROFILE=$P aws ...` / 名前も読めない `sudo env $(cat .env) aws ...`
     の `UNKNOWN_ENV`) は、値の代わりに `SUDO_UNREAD_VALUE` を記録する (v0.36.12。`unread_env_candidates` のキーと同じく、
-    後ろの sudo が消せば記録から消える)。同じ文字列の候補が
+    後ろの sudo が消せば記録から消える)。`env` の引数の、語全体を引用符で包んだ代入 (`sudo env "PATH=$PATH" aws ...`) は
+    名前を読めるので、`UNKNOWN_ENV` ではなくその名前に印を付ける (v0.36.14。`_skip_unreadable_env_operands`。
+    `unread_env_candidates` のキーは `UNKNOWN_ENV` のまま)。同じ文字列の候補が
     別の経路で現れるときは記録の和を返す (呼び出し側は全部の env で確かめる)。読みは `extract_candidate_readings`
     と同じ。コマンドに `sudo` の綴りが無ければ分解せずに空を返す (候補の頭が sudo になる語は `sudo` の綴りを含む)。
     """

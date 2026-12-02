@@ -399,7 +399,8 @@ QUERY が緩めるのは「アカウントが期待値と違う」「期待値�
   増えない) と、`dispatcher._sudo_verify_envs` (v0.36.12。期待値を登録した service の照合で、hook の env の照合が
   通ったときに、記録ごとに identity の変数 (`HOME` を除く) を置き換えた env でも照合する。identity が同じ env は
   1 つにまとめ、hook の env と同じなら足さない。この env がある target は成功 cache を読まず書かず、自動切替は hook の
-  env の不一致の経路だけ。`UNKNOWN_ENV` の印の記録と、残す名前に `$` / backtick がある記録は env を作らない) の 2 つ。候補・読み・ほかの印は変えない。`sudo` の綴りの無いコマンドは分解しない
+  env の不一致の経路だけ。`UNKNOWN_ENV` の印の記録と、残す名前に `$` / backtick がある記録は env を作らない。env の引数の
+  語全体を引用符で包んだ代入 (`env "PATH=$PATH"`) は v0.36.14 から `UNKNOWN_ENV` ではなくその名前の印) の 2 つ。候補・読み・ほかの印は変えない。`sudo` の綴りの無いコマンドは分解しない
 - **分割し直した段への前置きの代入の継ぎ方** (v0.30.3): 正規化した結果をもう一度分割する段
   (`_segment_candidates`) は、外側の前置きの代入 (env と印) を由来ごとに継ぐ。heredoc の本文を落とした行
   (`AWS_PROFILE=prod cat <<EOF | aws ...`) は先頭の段だけ (前置きの代入はそのコマンドにだけ効く)。

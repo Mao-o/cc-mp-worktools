@@ -1,5 +1,56 @@
 # Changelog
 
+## 0.36.14
+
+### Fixed: `sudo env "PATH=$PATH" aws ...` (語全体を引用符で包んだ代入を `env` の引数に置いた形) で、sudo が消した後の環境変数の照合を外していた
+
+- 0.36.12 は、名前=値と読めない `env` の引数 (`sudo env $(cat .env) aws ...`) の後ろの CLI には、sudo が消した後の環境変数
+  での照合を足さない (どの環境変数を変えたか決められない)。この「名前も読めない」の印が、語全体を引用符で包んだ代入
+  (`"PATH=$PATH"` / `'A=$x'` / `$'A=1'` / `"FOO=$(cat .p)"`) にも付いていたので、名前を読める形まで照合を外していた。
+  期待値を登録した世界で、`sudo env "PATH=$PATH" aws s3 rm s3://b/k` (sudo の secure_path で CLI が見つからないときの定番の
+  書き方) を hook の環境変数だけで照合して通していた。実シェルの aws は `AWS_*` の無い環境変数で走る (値は決まっていて hook と
+  違う)。引用符で包まない `sudo env PATH=$PATH aws ...` は 0.36.12 も deny。kubectl / gcloud / firebase、`sudo -u root` でも同じ
+- 0.36.14 は、飛ばした語がどれも語全体を 1 組の引用符で包んだ代入のときは、名前も読めない印の代わりにその名前に印を付ける。
+  その名前は sudo の引数の値を読めない代入と同じく hook の環境変数の値のまま照合し、ほかの identity の変数は sudo が消した後の
+  値で照合する。後ろの自己参照の代入 (`sudo env "PATH=$PATH" AWS_PROFILE=$AWS_PROFILE aws ...`) は、Bash のシェルが展開した
+  起動時の値で照合する
+- 次の形は 0.36.12 と同じく照合を足さない: 名前を読めない語が 1 つでもある (`sudo env "PATH=$PATH" $V aws ...` /
+  `sudo env "$V" aws ...`)、二重引用符の中でも語を分ける展開 (`"A=${arr[@]}"` / `"A=$@"` / zsh の `"A=$arr[@]"` /
+  `"A=${=x}"` / `"A=${(s: :)x}"`。bash 3.2 と zsh -f で 2 語になることを実測。後ろの語が別の代入になりうる)。二重引用符の値は
+  `@` を含まず、`$` の直後が名前の頭・`(`・`{` + 名前の頭の形だけを名前を読める語と読む。identity の名前の値を読めない形
+  (`sudo env "AWS_PROFILE=$P" aws ...`) は、その名前が hook の値のままなので、ほかの identity の変数が無い世界では照合が
+  1 回のまま
+- ディレクトリ単位の固定の判定に使う印 (`unread_env_candidates`) は変えていない (名前も読めない印のまま。固定とみなす候補は
+  変わらない)
+
+### Changed: README / docs
+
+- README の「透過 wrapper を跨ぐときの env 伝播」の sudo の項に引用符で包んだ代入の扱いを足した。docs/wrapper-env-audit.md と
+  docs/DEVELOPMENT.md も揃えた
+- README の既知の制限に、demo の project (`demo-` で始まる emulator 専用の project) を指す `firebase emulators:start` /
+  `emulators:exec` もほかの project と同じく期待値と照合することと、firebase の期待値 (object 形式) に demo の project を
+  足すとその project を指すコマンドが通ることを書いた (判定は変えていない)
+- README のディレクトリ単位の固定の項に、語全体を引用符で包んだ代入 (`env "PATH=$PATH" aws ...`) は固定の判定では名前=値と
+  読めない語のまま (固定とみなさない) であることを、守らない範囲の gh の項に、その代入の後ろの gh
+  (`sudo env "PATH=$PATH" gh pr create`) も照合しないことを書いた
+
+### 比較
+
+- 世界の比較 (0.36.12 と同じ 8 つの世界で dispatch する。CLI は起動しない。0.36.13 の hooks は 0.36.12 と同じ):
+  - 0.36.12 の比較の入力 25,219 形は、どの世界でも判定・自動切替の回数が 0.36.12 と同じ (この入力には、引用符で包んだ代入を
+    `env` の引数に置いた形が無い)
+  - 名前=値と読めない `env` の引数 (`$(cat .env)` / `$V` / backtick) を含む 764 形について、その語を引用符で包んだ代入の双子
+    (`"PATH=$PATH"` / `'A=$x'` / `$'A=1'` / `"FOO=$(cat .p)"` / `"AWS_PROFILE=$P"` / `"A=${arr[@]}"` / `"PATH=$PATH" $V` /
+    `"PATH=$PATH" AWS_PROFILE=$AWS_PROFILE`) に置き換えた 6,112 形: deny → 非deny は 0。非deny → deny (418 形) と allow → 警告
+    (48 形。リモート read) は、hook の環境変数と同じときだけ照合が一致する 2 つの世界の、名前を読める引用符の代入を env を消す
+    sudo の後ろに置いた形だけ。自動切替の回数の違いは 0
+- 実測 (偽の sudo (0.36.12 と同じ env_reset の模型) と偽の CLI。bash 3.2 と zsh -f):
+  - 非deny → deny と allow → 警告の 466 形は、どれも sudo の後ろの CLI が見る identity の値が、変数・読むファイルを変えた 2 回で
+    同じで、hook の値と違った (両シェル)
+  - 引用符で包んだ代入を `sudo env` の引数に置いた 32 形 (名前を読める 19 形と、その読めない双子 13 形): 0.36.14 の照合は、
+    sudo の後ろの CLI の値が決まって hook と違う形を全部止め、決まらない形と hook の値で走る形は 0.36.12 と同じく照合を
+    足さない。`'PATH=$PATH'` / `"PATH=$((1+2))"` など PATH が壊れて CLI が走らない 3 形も止める (締めすぎ。止めても害は無い)
+
 ## 0.36.13
 
 ### Docs: README の守らない範囲に、珍しいシェルの形を 7 件足した (判定は変えない)

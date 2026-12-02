@@ -436,7 +436,9 @@ v0.19.0 から、その CLI に**ディレクトリ単位でアカウントを�
   `unset $V` は `$V` を名前と読んでいた)。option の無い `env` の引数に名前=値と読めない語 (`$` か backtick を含む語。
   `env $(cat .env | xargs) aws ...` / `` env `cat .env` aws ... `` / `env $V aws ...` / `env "AWS_PROFILE=$P" aws ...`)
   がある CLI も、どの環境変数を変えたか決められないので、どの service も固定とみなさない (v0.36.10。0.36.9 までは
-  その CLI を候補にせず、照合も固定の判定もせずに通していた。実際の CLI は展開した値で走る)
+  その CLI を候補にせず、照合も固定の判定もせずに通していた。実際の CLI は展開した値で走る)。語全体を引用符で包んだ
+  代入 (`env "PATH=$PATH" aws ...`) も、この判定では名前=値と読めない語に数える (固定とみなさない)。env を消す sudo の
+  後ろの照合 ([透過 wrapper を跨ぐときの env 伝播](#透過-wrapper-を跨ぐときの-env-伝播)。v0.36.14) では、名前を読める語と扱う
 - コマンドの [context option](#コンテキスト指定-flag-の反映-v090) が固定と違う値を指すときも固定とみなさない
   (v0.36.6。0.36.5 までは option を見ず、`aws --profile prod s3 rm ...` を `AWS_PROFILE=dev` の固定で通していた。
   CLI は option の値で動く)。固定と同じ値を指す option は固定のまま。違うとみなす条件:
@@ -1209,7 +1211,10 @@ AWS_PROFILE=prod aws s3 ls
   消さず、`sudo aws s3 rm ...` を hook の `AWS_PROFILE` で照合していた)。`HOME` は消さない
   ([守らない範囲](#守る範囲と守らない範囲))。CLI が見る値を hook から決められない形は、照合を足さない側に倒す:
   sudo の引数の値を読めない代入 (`sudo AWS_PROFILE=$(cat .p) aws ...` / `sudo AWS_PROFILE=$P aws ...`) と、名前=値と
-  読めない `env` の引数 (`sudo env $(cat .env) aws ...`) は、sudo の無い形と同じく hook の環境変数の値のまま照合し、
+  読めない `env` の引数 (`sudo env $(cat .env) aws ...`) は、sudo の無い形と同じく hook の環境変数の値のまま照合し
+  (語全体を引用符で包んだ代入 `sudo env "PATH=$PATH" aws ...` / `'A=$x'` / `$'A=1'` は名前を読めるので、その名前だけを
+  値を読めない代入と同じく扱い、ほかの identity の変数は sudo が消した後の値で照合する (v0.36.14)。二重引用符の中でも
+  語を分ける展開 (`"A=${arr[@]}"` / `"A=$@"` / zsh の `"A=${=x}"`) は名前を読めない語のまま)、
   `--preserve-env=` の名前に展開がある形 (`sudo --preserve-env=$KEYS aws ...`) は残す名前を決められないので照合を
   足さない。sudo の前の値を読めない代入 (`AWS_PROFILE=$P sudo aws ...`) は sudo が消すので、値の無い環境変数で照合する。
   sudo が消した後の環境変数の照合が通らないときの deny の文面には、`sudo -E` / `sudo --preserve-env=<名前>` / sudo の
@@ -1735,7 +1740,8 @@ hook は `hooks/hooks.json` の `timeout` (20 秒) を超えると Claude Code �
   値の無い環境変数で照合する
 - option の無い `env` の引数に名前=値と読めない語を置いた形のうち、次のもの。gh (`env $(cat .env) gh pr create`。
   展開した値が token / host の env を決めうるので、値を読めない `GH_TOKEN=$(cmd) gh ...` と同じく照合も自動切替も
-  しない)、シェル経由の wrapper の中身の段に CLI でないコマンドが並ぶ形 (`env $(cat .env) watch 'aws ... && echo done'`)、
+  しない。語全体を引用符で包んだ代入 (`env "PATH=$PATH" gh pr create` / `sudo env "PATH=$PATH" gh pr create`) も、
+  名前を読めるが gh は照合しない)、シェル経由の wrapper の中身の段に CLI でないコマンドが並ぶ形 (`env $(cat .env) watch 'aws ... && echo done'`)、
   heredoc の宣言行に、読めない語を置いた env が CLI でないコマンドを起動する段が並ぶ形
   (`cat <<EOF > c.json && env $(cat .env) aws s3 cp c.json s3://b/k && env $(cat .env) node notify.js` + 改行 + 本文 +
   `EOF`。同じ行の aws も照合しない。heredoc の無い行は段ごとに読むので照合する)、heredoc の宣言行とシェル経由の
@@ -1946,6 +1952,11 @@ CLI ごとに 1 回。deny はせず、deny したコマンドには足さない
   yarn は依存の bin (node_modules/.bin) だけを起動し、PATH の CLI は起動しない (yarn 1.22 で実測)。依存に無い
   CLI の `yarn gh ...` / `yarn aws ...` は yarn が `Command not found` で止めるが、hook は CLI として照合する
   (gh の自動切替も走る)
+- **`firebase emulators:start --project demo-x` のような demo の project (`demo-` で始まる emulator 専用の project) を
+  指すコマンドも、ほかの project と同じく期待値と照合する**。`emulators:start` / `emulators:exec` も書き込みと同じ扱いで、
+  期待値やディレクトリ単位の固定と違う project なら止まる。firebase の期待値を [object 形式](#firebase-の複数-alias) にして
+  demo の project を足すと (`{"default": "my-project", "emulator": "demo-x"}`)、その project を指すコマンドは通る
+  (照合は project だけを見るので、`firebase deploy --project demo-x` も通る)
 - **QUERY tier の「読むだけ」はコマンド形で判定している** (v0.14.0)。`aws \S+
   (describe|list|get)-*` をまとめて QUERY にしているため、表に無い「リモートの
   機密を返す read」があれば期待外アカウントでも警告のみになる。既知の形は

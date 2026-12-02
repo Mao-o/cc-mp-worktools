@@ -1004,7 +1004,9 @@ def _sudo_verify_envs(svc, cands, inline_env: dict, sudo_env: dict | None) -> li
       aws ...` / `sudo AWS_PROFILE=$P aws ...`) は、その名前を上の env の値のまま照合する (sudo の無い
       `AWS_PROFILE=$(cat .p) aws ...` と同じ)。上の env に無い名前は無いまま。sudo の前の代入は sudo が消すので印が残らず、
       値の無い env で照合する (`AWS_PROFILE=$P sudo aws ...`)
-    - 名前も読めない env の引数 (`sudo env $(cat .env) aws ...`。印の名前が `command_parser.UNKNOWN_ENV`) と、
+    - 名前も読めない env の引数 (`sudo env $(cat .env) aws ...`。印の名前が `command_parser.UNKNOWN_ENV`。語全体を引用符で
+      包んだ代入 `sudo env "PATH=$PATH" aws ...` は名前を読めるので、上の値を読めない代入と同じくその名前の印になる。
+      v0.36.14) と、
       残す名前に展開がある `--preserve-env=LIST` (`sudo --preserve-env=$KEYS aws ...`。どの名前を残すか読めない) の記録は、
       env を作らない
     """
