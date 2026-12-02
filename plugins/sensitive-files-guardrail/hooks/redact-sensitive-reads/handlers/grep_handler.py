@@ -241,8 +241,8 @@ def _unescape_like_rg(piece: str, *, windows: bool = os.name == "nt") -> str:
     - 解くのは ``_RG_ESCAPE_KEEP`` に無い文字の前のバックスラッシュだけ。ワイルドカード・
       波括弧・文字クラスの記号の前は残す (解くと ripgrep より広く読む)
     - ``[...]`` の文字クラスの中は触らない (ripgrep もクラスの中ではエスケープと読まない)
-    - Windows はバックスラッシュがパスの区切りなので解かない (ripgrep も Windows では
-      エスケープと読まない)
+    - Windows は解かない (バックスラッシュはパスの区切り。Windows の ripgrep の読みは
+      未確認なので、0.36.9 と同じ読みのまま)
     """
     if windows or "\\" not in piece:
         return piece
@@ -281,7 +281,8 @@ def _glob_verdict(
     片は ripgrep がエスケープを解いた形 (``_unescape_like_rg``) でも判定する
     (0.36.10。``\\.npmrc`` は ``.npmrc`` と同じ deny)。解く前の形の判定 (0.36.9) も
     和に入れるので、0.36.9 の deny と ask は外れない。deny の文面には、先に当たった
-    解いた形を出す (除外の案内がそのまま効く名前になる)。
+    解いた形を出す (``\\.npmrc`` は ``.npmrc`` 単独と同じ文面。``\\.env`` のように解く前の
+    形でも当たる片は、解いた形の除外を足しても、解く前の形を名指す deny が続く)。
     """
     verdict = "allow"
     for piece in _split_like_cli(glob):

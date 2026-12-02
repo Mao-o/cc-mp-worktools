@@ -881,6 +881,7 @@ class TestGrepGlobEscapes(BaseGrep):
             self._grep({"pattern": "x", "path": "link.env", "glob": "\\.npmrc"}), alone
         )
 
+    @unittest.skipIf(os.name == "nt", "Windows ではバックスラッシュをエスケープと読まない")
     def test_escaped_wildcards_keep_the_unsolved_reading(self):
         """解かない記号の前のエスケープは 0.36.9 と同じ読み (ask の三態)。
 
@@ -900,6 +901,7 @@ class TestGrepGlobEscapes(BaseGrep):
                 self.assertTrue(output.is_allow(r))
                 self.assertEqual(bool(output.additional_context_of(r)), auto_note)
 
+    @unittest.skipIf(os.name == "nt", "Windows ではバックスラッシュをエスケープと読まない")
     def test_unsolved_reading_deny_is_kept(self):
         """解く前の形 (0.36.9) の deny も和に入れる (旧 deny → 新 allow を 0 件)。
 
