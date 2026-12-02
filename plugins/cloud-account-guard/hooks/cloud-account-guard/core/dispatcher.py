@@ -861,43 +861,6 @@ def _touches_identity(svc, names) -> bool:
     return any(n in exact or n.startswith(tuple(prefixes)) for n in names)
 
 
-# 語としての xargs (v0.36.14。`_mentions_xargs`)。前後が英数字・`_`・`.`・`-` でない `xargs` (`/usr/bin/xargs` /
-# `sudo xargs` / `|xargs` / `sh -c '... | xargs ...'` も当たり、`demo-xargs` / `gxargs` は当たらない)。
-_XARGS_WORD_RE = re.compile(r"(?<![A-Za-z0-9_.-])xargs(?![A-Za-z0-9_.-])")
-
-
-def _mentions_xargs(command: str) -> bool:
-    """コマンドの文字列に、語として xargs が現れるか (v0.36.14。`_demo_emulators`)。
-
-    引用符と `\\` を外してから探す (シェルが `xa''rgs` / `x\\args` / `'xargs'` を xargs にする形も当てる)。どの候補の
-    前置きかは見ない (分解は xargs を剥がした記録を持たない)。別のセグメントの xargs でも当たる (止めすぎは許す)。
-    """
-    return _XARGS_WORD_RE.search(re.sub(r"[\\'\"]", "", command)) is not None
-
-
-def _demo_emulators(svc, cands, ctx, directories, command: str) -> bool:
-    """target の全セグメントが、emulator 専用の project (`demo-` で始まる) を指す emulator の起動か (v0.36.14)。
-
-    firebase の `emulators:start` (`services/firebase.py` の `is_demo_emulator`。`emulators:exec` は照合する)。True なら照合の外に
-    出す (期待値を登録した service の照合も、ディレクトリ単位の固定の判定もしない。起動したリポジトリの外の判定は
-    この前に済んでいる)。`--project` の値は project root の `.firebaserc` の alias として解決してから見るので、target が
-    走りうる全部のディレクトリで確かめる。ディレクトリを決められない (None を含む・空・作業ディレクトリを変える wrapper
-    の中で None) か、判定の例外は照合する側に倒す。ctx は解決前の context option (`_pinned` と同じ)。
-    command (コマンド全体) に語として xargs が現れる行も照合する側に倒す (`_mentions_xargs`)。xargs -I / -J は引数の語
-    (の一部) を標準入力の値に置き換える (`echo real | xargs -I demo-x firebase emulators:start --project demo-x` は real で
-    走る) が、候補の文字列 (xargs を剥がした後) からは見えない。
-    """
-    fn = getattr(svc, "is_demo_emulator", None)
-    if fn is None or not directories or None in directories:
-        return False
-    if _mentions_xargs(command):
-        return False
-    try:
-        return all(fn(norm, ctx, d) for _orig, norm in cands for d in sorted(directories))
-    except Exception:  # noqa: BLE001
-        return False
-
-
 def _wrapper_moves(cands, wrapper_chdir) -> bool:
     """target のどれかのセグメントが、作業ディレクトリを変える wrapper (`sudo -D <dir>` 等) の中で走るか。"""
     return any(orig in wrapper_chdir for orig, _norm in cands)
@@ -1240,9 +1203,6 @@ def _dispatch_impl(
             if not all(workdir.is_inside(d, launch_root) for d in dirs):
                 outside_problems.append(_outside_error(launch_root, stops=stops_t))
                 continue
-            # emulator 専用の project を指す emulator の起動は照合の外 (v0.36.14。`_demo_emulators`)
-            if _demo_emulators(svc, cands, ctx, pin_dirs(cands), command):
-                continue
             if _pinned(
                 svc, inline_env, cands, env_changes, pin_dirs(cands), trace, context=ctx,
                 unread_env=unread_env(), sudo_env=sudo_env(),
@@ -1398,9 +1358,6 @@ def _dispatch_impl(
         dirs = _target_dirs(cands, seg_dirs)
         if not all(workdir.is_inside(d, launch_root) for d in dirs):
             problems.append(_outside_error(launch_root, stops=stops))
-            continue
-        # emulator 専用の project を指す emulator の起動は照合の外 (v0.36.14。`_demo_emulators`)。期待値の有無と形によらない
-        if _demo_emulators(svc, cands, ctx, pin_dirs(cands), command):
             continue
         entry = accounts.get(svc.ACCOUNT_KEY)
         if entry is None or entry == "":

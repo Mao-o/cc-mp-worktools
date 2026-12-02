@@ -23,33 +23,13 @@
 - ディレクトリ単位の固定の判定に使う印 (`unread_env_candidates`) は変えていない (名前も読めない印のまま。固定とみなす候補は
   変わらない)
 
-### Fixed: `firebase emulators:start` に `--project demo-*` を付けた形を deny していた
-
-- `demo-` で始まる project は emulator 専用で、firebase-tools は実在の project の資源に触れない。emulators:* は tier の表に
-  無く書き込み扱いで、期待値を登録した世界では期待値と違う project として deny、ディレクトリ単位の固定のある世界でも 0.36.6
-  から deny だった (固定と違う `--project` を固定とみなさない。0.36.5 までは allow)
-- 0.36.14 は、target の全部のセグメントが `emulators:start` で、`--project` / `-P` の値 (静的に読めて、最後に効くもの) を
-  project root の `.firebaserc` の alias として解決した project が `demo-` で始まるとき、照合の外に出す (期待値の照合も、固定の
-  判定もしない。期待値のファイルが無い世界も同じ)。alias はコマンドが走りうる全部のディレクトリで解決し (`cd sub &&` の先の
-  project root、`--config` があればそのファイルのあるディレクトリ)、`"demo-x": "my-real-project"` のように実在の project を
-  指す alias なら照合する。起動したリポジトリの外の判定は先に行う (外で走る形は従来どおり止める)
-- 従来どおり照合する形: `--project` が無い・値を静的に読めない・短い option の結合形 (`-jP x`) がある、`.firebaserc` を
-  firebase-tools と同じ内容に読めると確かめられない、`--config` のファイルが無い、作業ディレクトリを変える wrapper
-  (`sudo -D <dir>`) の中、`emulators:start` 以外 (`deploy --project demo-x` / `emulators:export`)
-- `--project` の値と alias の解決先の両方が project ID の形 (英小文字・数字・`-`) のときだけ外に出す。`watch` は引数を空白で
-  つないでシェルに渡すので、`watch firebase emulators:start --project 'demo-x;aws s3 rm s3://b/k'` は aws も走る (0.36.13 と同じく照合する)
-- 行に語として `xargs` があれば照合する。`echo real | xargs -I demo-x firebase emulators:start --project demo-x` は xargs -I が
-  語の一部も置き換えるので real で走るが、hook の候補 (xargs を剥がした後) からは見えない (どの段の xargs かは見ない)
-- `emulators:exec` は `--project demo-x` でも照合する (0.36.13 と同じ)。firebase-tools は exec のスクリプトをシェルで起動するが、
-  hook はスクリプトの中身を候補にしない (`firebase emulators:exec --project demo-x 'aws s3 rm ...'` の aws は firebase の照合で
-  しか止まらない)。スクリプトの語はその行に書かれるとは限らず、xargs が後ろに足す語
-  (`printf 'aws s3 rm s3://b/k' | xargs -0 firebase emulators:exec --project demo-x`) や置き換える語
-  (`xargs -I X firebase emulators:exec --project demo-x X`) にもなるので、どのスクリプトが走るかを hook から決められない
-
 ### Changed: README / docs
 
-- README の「透過 wrapper を跨ぐときの env 伝播」の sudo の項に引用符で包んだ代入の扱いを、「検証をスキップする readonly
-  コマンド」に demo project の emulator の起動を足した。docs/wrapper-env-audit.md と docs/DEVELOPMENT.md も揃えた
+- README の「透過 wrapper を跨ぐときの env 伝播」の sudo の項に引用符で包んだ代入の扱いを足した。docs/wrapper-env-audit.md と
+  docs/DEVELOPMENT.md も揃えた
+- README の既知の制限に、demo の project (`demo-` で始まる emulator 専用の project) を指す `firebase emulators:start` /
+  `emulators:exec` もほかの project と同じく期待値と照合することと、firebase の期待値 (object 形式) に demo の project を
+  足すとその project を指すコマンドが通ることを書いた (判定は変えていない)
 - README のディレクトリ単位の固定の項に、語全体を引用符で包んだ代入 (`env "PATH=$PATH" aws ...`) は固定の判定では名前=値と
   読めない語のまま (固定とみなさない) であることを、守らない範囲の gh の項に、その代入の後ろの gh
   (`sudo env "PATH=$PATH" gh pr create`) も照合しないことを書いた
@@ -58,29 +38,15 @@
 
 - 世界の比較 (0.36.12 と同じ 8 つの世界で dispatch する。CLI は起動しない。0.36.13 の hooks は 0.36.12 と同じ):
   - 0.36.12 の比較の入力 25,219 形は、どの世界でも判定・自動切替の回数が 0.36.12 と同じ (この入力には、引用符で包んだ代入を
-    `env` の引数に置いた形と emulator の形が無い)
+    `env` の引数に置いた形が無い)
   - 名前=値と読めない `env` の引数 (`$(cat .env)` / `$V` / backtick) を含む 764 形について、その語を引用符で包んだ代入の双子
     (`"PATH=$PATH"` / `'A=$x'` / `$'A=1'` / `"FOO=$(cat .p)"` / `"AWS_PROFILE=$P"` / `"A=${arr[@]}"` / `"PATH=$PATH" $V` /
-    `"PATH=$PATH" AWS_PROFILE=$AWS_PROFILE`) に置き換えた 6,112 形と、emulator の形 29 種に前置き 23 種と後置き 8 種を
-    組み合わせ、シェル経由の wrapper の中身に置いた形を足した 4,412 形 (計 10,524 形): deny → 非deny は全部 demo project の
-    `emulators:start` の形 (世界ごとに 140〜704 形)。非deny → deny (418 形) と allow → 警告 (48 形。リモート read) は、hook の
-    環境変数と同じときだけ照合が一致する 2 つの世界の、名前を読める引用符の代入を env を消す sudo の後ろに置いた形だけ。
-    自動切替の回数の違いは 0
-  - emulator の形 37 種 (上の 29 種に、`--` 付きの形・スクリプトの無い `emulators:exec`・次の語を値に取る option の後ろに
-    `--project` を置いた形などを足した) に、上の前置きと、引数の語を後ろに足す・置き換える前置き 7 種 (`xargs` /
-    `xargs -0` / `xargs -a f` / `printf ... | xargs -0` / `xargs -n 1` / `xargs -I X` / `xargs -J X`) を組み合わせた
-    7,684 形に、`--project` の値に区切り・空白・引用符・展開の記号・大文字・`/..` を混ぜた形 (`emulators:start` の 9 種 ×
-    上の前置き・watch・`sh -c`) と、`xargs -I` / `-J` / `--replace` で値を置き換える前置き 13 種を足した 17,158 形:
-    deny → 非deny は、xargs を含まない行で、値が project ID の形の demo project を指す `emulators:start` (世界ごとに
-    256〜1,469 形) と、watch の中で `--project` の値以外の語に区切りを置いた 4 形 (6 つの世界)。非deny → deny と
-    自動切替の回数の違いは 0。`emulators:exec` の形は、どの世界でも 0.36.13 と同じ判定
+    `"PATH=$PATH" AWS_PROFILE=$AWS_PROFILE`) に置き換えた 6,112 形: deny → 非deny は 0。非deny → deny (418 形) と allow → 警告
+    (48 形。リモート read) は、hook の環境変数と同じときだけ照合が一致する 2 つの世界の、名前を読める引用符の代入を env を消す
+    sudo の後ろに置いた形だけ。自動切替の回数の違いは 0
 - 実測 (偽の sudo (0.36.12 と同じ env_reset の模型) と偽の CLI。bash 3.2 と zsh -f):
   - 非deny → deny と allow → 警告の 466 形は、どれも sudo の後ろの CLI が見る identity の値が、変数・読むファイルを変えた 2 回で
     同じで、hook の値と違った (両シェル)
-  - 10,524 形の deny → 非deny の 739 形で走った firebase の emulator は、どれも `emulators:start` で最後の `--project` が
-    `demo-` (両シェル。81 形はどの CLI も走らない)。ほかに走る firebase (`; firebase deploy` / `firebase use other && ...`
-    の 84 形) は、emulator のコマンドを `true` に置き換えた形が 0.36.13 でも同じ世界で非deny だった (7,684 形の側の
-    216 件 (形, 世界) も同じ)
   - 引用符で包んだ代入を `sudo env` の引数に置いた 32 形 (名前を読める 19 形と、その読めない双子 13 形): 0.36.14 の照合は、
     sudo の後ろの CLI の値が決まって hook と違う形を全部止め、決まらない形と hook の値で走る形は 0.36.12 と同じく照合を
     足さない。`'PATH=$PATH'` / `"PATH=$((1+2))"` など PATH が壊れて CLI が走らない 3 形も止める (締めすぎ。止めても害は無い)

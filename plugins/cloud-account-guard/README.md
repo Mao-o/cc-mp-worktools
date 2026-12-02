@@ -955,26 +955,6 @@ firebase-tools は symlink を解かないパスで切替先を探すため。[�
   (`firebase use --help` / `kubectl apply --help` など) は従来どおり検証する。
   どの CLI でも `<cli> help <サブコマンド>` の形 (`gh help auth switch` /
   `firebase help use`) は上の情報系として検証しない
-- **emulator 専用の project を指す emulator の起動** (v0.36.14): `firebase emulators:start --project demo-x` /
-  `firebase -P demo-x emulators:start`。`demo-` で始まる project は emulator 専用で、firebase-tools は実在の project の
-  資源に触れない。期待値の照合も、ディレクトリ単位の固定の判定もしない (0.36.13 までは、期待値を登録した世界では
-  期待値と違う project として deny、固定のある世界でも 0.36.6 から deny だった)。次の形は従来どおり検証する:
-  - `--project` / `-P` が無い・値を静的に読めない (`--project $P`)・短い option の結合形 (`-jP x`) がある
-  - `--project` の値を、コマンドが走るディレクトリの project root (`--config` があればそのファイルのあるディレクトリ) の
-    `.firebaserc` の alias として解決した project が `demo-` で始まらない (`"demo-x": "my-real-project"` の alias なら
-    実在の project で走る)。`.firebaserc` を firebase-tools と同じ内容に読めると確かめられない、`--config` のファイルが
-    無い、作業ディレクトリを変える wrapper (`sudo -D <dir>`) の中で走る
-  - `--project` の値か alias の解決先が project ID の形 (英小文字・数字・`-`) でない (`'demo-x;aws s3 rm ...'` / `demo-X` /
-    `demo-x/..`)。`watch` は引数を空白でつないでシェルに渡すので、値の区切りの後ろが別のコマンドとして走る
-  - 行に語として `xargs` がある (`echo real | xargs -I demo-x firebase emulators:start --project demo-x`)。`xargs -I` / `-J` は
-    語の一部も標準入力の値に置き換えるので、hook が読む `--project` の値は走る値と限らない (別の段の xargs でも検証する)
-  - `emulators:start` 以外 (`firebase deploy --project demo-x` / `emulators:export` など)。`emulators:exec` は
-    `--project demo-x` でも検証する: firebase-tools は exec のスクリプトをシェルで起動するが、hook はスクリプトの中身を
-    候補にしない。スクリプトの語はその行に書かれるとは限らず、xargs が後ろに足す語
-    (`... | xargs firebase emulators:exec --project demo-x`) や置き換える語 (`xargs -I X ... X`) にもなるので、
-    どのスクリプトが走るかを hook から決められない
-
-  起動したリポジトリの外で走る形は、demo- でも従来どおり止める
 - **存在確認** (v0.9.0): `command -v gh` / `command -V aws` / 連結形 `command -pv aws`。
   `command` は `-v` / `-V` 付きだと**後続 CLI を実行せずパスを表示するだけ**
   (`man 1 bash`) なので、透過 wrapper として剥がさず素通しする。剥がしていた頃は
@@ -1972,6 +1952,11 @@ CLI ごとに 1 回。deny はせず、deny したコマンドには足さない
   yarn は依存の bin (node_modules/.bin) だけを起動し、PATH の CLI は起動しない (yarn 1.22 で実測)。依存に無い
   CLI の `yarn gh ...` / `yarn aws ...` は yarn が `Command not found` で止めるが、hook は CLI として照合する
   (gh の自動切替も走る)
+- **`firebase emulators:start --project demo-x` のような demo の project (`demo-` で始まる emulator 専用の project) を
+  指すコマンドも、ほかの project と同じく期待値と照合する**。`emulators:start` / `emulators:exec` も書き込みと同じ扱いで、
+  期待値やディレクトリ単位の固定と違う project なら止まる。firebase の期待値を [object 形式](#firebase-の複数-alias) にして
+  demo の project を足すと (`{"default": "my-project", "emulator": "demo-x"}`)、その project を指すコマンドは通る
+  (照合は project だけを見るので、`firebase deploy --project demo-x` も通る)
 - **QUERY tier の「読むだけ」はコマンド形で判定している** (v0.14.0)。`aws \S+
   (describe|list|get)-*` をまとめて QUERY にしているため、表に無い「リモートの
   機密を返す read」があれば期待外アカウントでも警告のみになる。既知の形は

@@ -250,16 +250,6 @@ builder の `show` は `[match]` / `[mismatch]` を出すのに bool が要る�
   形 / 短縮連結 (`-at` は `-a -t`) / 値 token の消費を 1 箇所で扱う。値の真偽は
   見ない (`--show-token=false` も「書かれている」と数える) — 真偽で緩めると
   `--skip-ssh-key=false` ですり抜けた穴を逆向きに作り直すことになる
-- **demo project の emulator の起動 (v0.36.14) は tier ではなく dispatcher で照合の外に出す。**
-  `firebase emulators:start --project demo-x` が emulator 専用かは、`--project` の値を project root の
-  `.firebaserc` の alias として解決するまで決まらない (`"demo-x": "real"` なら実在の project)。tier の分類は
-  ディレクトリを知らないので、dispatcher が起動リポジトリの外の判定の後に、target が走りうる全部のディレクトリで
-  `services/firebase.py` の `is_demo_emulator` を確かめる (`_demo_emulators`。ディレクトリを決められなければ照合する側)。
-  `emulators:exec` は demo- でも照合の外に出さない。スクリプトの中身は候補にならず、スクリプトの語は xargs が後ろに
-  足す語・置き換える語にもなる (`... | xargs firebase emulators:exec --project demo-x`) ので、候補の文字列から
-  スクリプトを決められない。`emulators:start` も、`--project` の値と alias の解決先が project ID の形
-  (`[a-z0-9-]`) でない形 (`watch` が値をシェルに読み直させる) と、行に語として xargs がある形 (`xargs -I` は語の一部も
-  置き換えるが、分解は xargs を剥がした記録を持たない) は照合の外に出さない
 
 ### 切替 + 書込の連結 (`_unexpected_switch_before_write`) — v0.15.0
 
