@@ -33,6 +33,51 @@ commit 52113a1 で完了)。
 - 上記完了後に `.claude-plugin/plugin.json` を 1.0.0 に bump し、本セクションを
   `## 1.0.0` として cut する
 
+## 0.36.9
+
+**Grep の `glob` を、Claude Code が ripgrep に渡すのと同じ片に分けてから判定する。`*.txt,.env`・`*.py .env`・`.env `・`.npmrc,` で、機密ファイルの一致行が返っていた (patch bump)。**
+
+- Claude Code (2.1.334) の Grep は `glob` を空白で分け、`{` と `}` を含む片は波括弧の外のカンマで、それ以外の
+  片はカンマで分けて、片ごとに `--glob` を ripgrep に渡す。0.36.8 までの hook は文字列全体を 1 つの glob として
+  判定していた:
+  - `*.txt,.env`・`*.py .env`・`*.{txt,py},.env` は ask (auto / bypass では allow)
+  - `.env `・` .npmrc`・`.npmrc,`・`a.txt,.npmrc`・`server.pem ` はどの rule にも当たらず、全 mode で allow
+- 実測 (CLI 2.1.334。nested の claude を `--tools Grep` と auto で起動し、`.env` / `.npmrc` を gitignore した
+  git repo の中で検索した):
+  - 0.36.8: 上の形はどれも hook を通り、`.env` / `.npmrc` の一致行が返った。明示した `--glob` は `.gitignore`
+    を上書きする。リポジトリの root を走査する Grep (`path` 無し / `.`) は gitignore 済みの `.env` を返さなかった
+    ので、この形はディレクトリ走査より露出が大きい
+  - 0.36.9: 同じ形は `.env` / `.npmrc` 単独と同じ deny になった
+- hook は `handlers/grep_handler.py` の `_split_like_cli` で CLI と同じ分け方をし、片ごとに 0.36.8 までの判定を
+  当てて、最も強い結論 (deny > ask > allow) を採る:
+  - 空白は JavaScript の `\s` の集合 (`trim` と同じ 25 文字)。Python の `\s` だけにある U+001C〜U+001F / U+0085
+    では分けない
+  - 波括弧を含む片では、エスケープ (POSIX はバックスラッシュと次の 1 文字、Windows は `\,` だけ) と `[...]` の
+    中のカンマを区切りに数えない。CLI と同じくプラットフォームで切り替える
+  - CLI の分割処理を JavaScript のまま走らせた出力と、51,183 個の glob (POSIX と Windows の両方) で一致した
+  - 文字列全体を 1 つの glob としたときの deny も和に入れる。片では当たらないのに全体では当たる形
+    (`credentials,a.json` が `credentials*.json` に当たる) は、CLI の片では検索されないが deny のまま残す
+    (0.36.8 の deny を外さない)
+- deny の文面の `matched_target` と除外の案内は、当たった片を名指す (`*.txt,.env` は `.env` 単独と同じ文面。
+  文字列全体だと `!*.txt,.env` という効かない除外を案内する)
+- lenient allow の開示 note の絞り (空白でしか分けない) に、CLI の片も並べて渡す (`*.pem,*.py` にも `*.pem` と
+  同じく載る)。判定は変わらない
+- 0.36.8 と判定が変わる入力 (旧版と新版に同じ入力を流した。手書きの 64 形 × 2 つの rules (既定 / repo の
+  patterns に `!.env` と空白・カンマを含む rule を足したもの) × 3 mode × 5 つの `path` で 1,920 件、加えて
+  機械生成した 51,183 個の glob × 2 つの rules で 102,366 件):
+  - 旧 allow → 新 deny が 298 件 / 3,718 件、旧 ask → 新 deny が 117 件 / 22,884 件。どれも、CLI が渡す片の
+    どれかが 0.36.8 でも単独で deny になる形 (`.env `・`*.txt,.env`・`*.txt,*.env`・`*.py,{.e,x}nv` など)
+  - 旧 deny → 新 allow / ask は 0 件 (全体の読みの deny を和に入れているので、構造として起きない)
+  - CLI が渡す片ごとに 0.36.8 の判定を当てた結果と比べると、新版のほうが弱い入力は 0 件。強い入力 (新版は
+    deny、片ごとでは deny にならない) は 2,341 件で、どれも 0.36.8 で deny だった形 (`credentials,a.json`、
+    バックスラッシュのエスケープ `\{.env,x\}`、前後の空白で既定の除外 `!*.example` が外れていた
+    `.env.example\t` など)
+  - 締める側に入る形: 除外の glob (`!.env`) の片も名前として判定するので、`*.py,!.env` は deny になる
+    (ripgrep では `.env` を除く指定)。`!.env` 単独は 0.36.8 でも deny で、同じ読みが片にも及ぶ
+- 時間は片の数に比例する: 15 万字 (1.6 万片) の glob で 0.2 秒前後 (0.36.8 は 0.1 秒前後)
+- テスト: `tests/test_grep_handler.py::TestGrepGlobSplitLikeCli` (9 件) を足した。分け方の表 (33 行、POSIX と
+  Windows) は CLI の分割処理の出力から取った。0.36.8 の判定に戻すと落ちる。redact 1,285 → **1,294**
+
 ## 0.36.8
 
 **Grep の `path` を、Grep が実際に検索するパスに展開してから判定する。`~` 始まりや前後に空白の付いた path で、機密ファイルの一致行が返っていた (patch bump)。**

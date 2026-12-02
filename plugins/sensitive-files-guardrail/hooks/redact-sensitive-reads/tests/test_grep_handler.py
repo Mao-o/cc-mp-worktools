@@ -562,6 +562,194 @@ class TestGrepGlobBraces(BaseGrep):
                 )
 
 
+class TestGrepGlobSplitLikeCli(BaseGrep):
+    """``glob`` を Claude Code と同じく片に分けてから判定する (0.36.9)。
+
+    Claude Code (2.1.334) の Grep は ``glob`` を空白で分け、``{`` と ``}`` を含む片は
+    波括弧の外のカンマで、それ以外の片はカンマで分けて、片ごとに ``--glob`` を
+    ripgrep に渡す。``"*.txt,.env"`` / ``".env "`` は ``--glob .env`` を含むので、
+    gitignore 済みの ``.env`` も検索される (明示した ``--glob`` は ``.gitignore`` を
+    上書きする。nested の claude で実測)。0.36.8 までは文字列全体を 1 つの glob と
+    読み、``.env`` の一致行を auto で返していた。
+    """
+
+    # (glob, POSIX の片, Windows の片 (None は POSIX と同じ))。期待値は CLI 2.1.334 の
+    # 本体の分割処理をそのまま JavaScript で走らせた出力 (全 code point の
+    # 空白の集合と 5 万件の glob で、この実装と一致することも確かめた)
+    SPLIT_CASES = (
+        ("*.txt,.env", ["*.txt", ".env"], None),
+        ("*.py .env", ["*.py", ".env"], None),
+        ("*.py, .env", ["*.py", ".env"], None),
+        (".env ", [".env"], None),
+        (" .env", [".env"], None),
+        (".env\t", [".env"], None),
+        (".env　", [".env"], None),
+        ("﻿.env", [".env"], None),
+        (".env x", [".env", "x"], None),
+        # JavaScript の ``\s`` に入らない (Python の ``\s`` には入る) ので分けない
+        (".env\x85", [".env\x85"], None),
+        ("\x1c.env", ["\x1c.env"], None),
+        (".env,", [".env"], None),
+        (",.env", [".env"], None),
+        ("a,,b", ["a", "b"], None),
+        (" , ", [], None),
+        # 波括弧の中のカンマでは分けない
+        ("*.{py,env},.env", ["*.{py,env}", ".env"], None),
+        ("{a,b},{c,d}", ["{a,b}", "{c,d}"], None),
+        ("*.py,{.e,x}nv", ["*.py", "{.e,x}nv"], None),
+        ("a{b{c,d}", ["a{b{c,d}"], None),
+        ("{{a}b,c},d", ["{{a}b,c}", "d"], None),
+        # ``{`` と ``}`` の片方だけの片は、波括弧もエスケープも数えずにカンマで分ける
+        ("{.env,x", ["{.env", "x"], None),
+        ("a\\,b}", ["a\\", "b}"], None),
+        # 深さは 0 より下がらない
+        ("}{,.env", ["}{,.env"], None),
+        ("{a,b}},c", ["{a,b}}", "c"], None),
+        # エスケープ: POSIX はバックスラッシュと次の 1 文字、Windows は ``\,`` だけ
+        ("\\{.env,x\\}", ["\\{.env", "x\\}"], ["\\{.env,x\\}"]),
+        ("{a,b}\\,c", ["{a,b}\\,c"], None),
+        # ``[...]`` の中のカンマは数えない (波括弧を含む片だけ)
+        ("[,],.env", ["[", "]", ".env"], None),
+        ("{[,],x},.env", ["{[,],x}", ".env"], None),
+        ("[,]{a,b},c", ["[,]{a,b}", "c"], None),
+        ("[],]{a,b},c", ["[],]{a,b}", "c"], None),
+        ("[!],]{a,b},c", ["[!],]{a,b}", "c"], None),
+        ("[^],]{a,b},c", ["[^],]{a,b}", "c"], None),
+        ("[{]a,b", ["[{]a", "b"], None),
+    )
+
+    def test_split_matches_the_cli(self):
+        self.assertTrue(self.SPLIT_CASES)
+        for glob, posix, windows in self.SPLIT_CASES:
+            with self.subTest(glob=glob):
+                self.assertEqual(grep_handler._split_like_cli(glob, windows=False), posix)
+                self.assertEqual(
+                    grep_handler._split_like_cli(glob, windows=True),
+                    posix if windows is None else windows,
+                )
+
+    def test_space_set_is_the_javascript_one(self):
+        """区切りの空白は JavaScript の ``\\s`` (= ``trim`` の 25 文字) だけ。
+
+        集合そのものは ``core.safepath._JS_TRIM_CHARS`` (``test_safepath`` が固定)。
+        Python の ``\\s`` だけにある文字 (U+001C〜U+001F・U+0085) と、どちらにも無い
+        U+200B / U+180E では分けない。
+        """
+        from core.safepath import _JS_TRIM_CHARS
+
+        self.assertEqual(len(_JS_TRIM_CHARS), 25)
+        for ch in _JS_TRIM_CHARS:
+            with self.subTest(ch=hex(ord(ch))):
+                self.assertEqual(grep_handler._split_like_cli("a" + ch + "b"), ["a", "b"])
+        for ch in "\x1c\x1d\x1e\x1f\x85​᠎":
+            with self.subTest(ch=hex(ord(ch))):
+                self.assertEqual(grep_handler._split_like_cli("a" + ch + "b"), ["a" + ch + "b"])
+
+    def test_platform_default(self):
+        glob = "\\{.env,x\\}"
+        self.assertEqual(
+            grep_handler._split_like_cli(glob),
+            grep_handler._split_like_cli(glob, windows=os.name == "nt"),
+        )
+
+    # (glob, 同じ応答になるはずの 1 片の glob)
+    SAME_AS_ONE_PIECE = (
+        ("*.txt,.env", ".env"),
+        ("*.py .env", ".env"),
+        ("*.py\t.env", ".env"),
+        ("*.py, .env", ".env"),
+        (".env ", ".env"),
+        (" .env", ".env"),
+        (".env\t", ".env"),
+        (".env　", ".env"),
+        ("﻿.env", ".env"),
+        (".env,", ".env"),
+        (",.env", ".env"),
+        ("*.{txt,py},.env", ".env"),
+        (".env,{a,b}", ".env"),
+        (".npmrc,", ".npmrc"),
+        (" .npmrc", ".npmrc"),
+        ("a.txt,.npmrc", ".npmrc"),
+        ("server.pem ", "server.pem"),
+        ("id_rsa ", "id_rsa"),
+        ("*.txt,*.env", "*.env"),
+        ("*.py,{.e,x}nv", "{.e,x}nv"),
+        ("{.env,x},*.py", "{.env,x}"),
+    )
+
+    def test_pieces_get_the_response_of_the_piece_alone(self):
+        """DoD: ``*.txt,.env`` / ``*.py .env`` が ``.env`` 単独と同じ判定・同じ文面になる。
+
+        0.36.8 では ``*.txt,.env`` / ``*.py .env`` が ask (auto で allow)、``.env `` /
+        ``.npmrc,`` などが全 mode で allow だった。deny の文面と除外の案内は、当たった
+        片を名指す (文字列全体だと ``!*.txt,.env`` という効かない除外を案内する)。
+        """
+        self.assertTrue(self.SAME_AS_ONE_PIECE)
+        for glob, piece in self.SAME_AS_ONE_PIECE:
+            for mode in ("default", "auto", "bypassPermissions"):
+                with self.subTest(glob=glob, mode=mode):
+                    alone = self._grep({"pattern": "x", "glob": piece}, mode=mode)
+                    self.assertEqual(_decision(alone), "deny")
+                    self.assertEqual(
+                        self._grep({"pattern": "x", "glob": glob}, mode=mode), alone
+                    )
+
+    def test_pieces_that_are_not_separators_stay_whole(self):
+        """CLI が分けない文字 (U+0085) では分けない。``.env\\x85`` は ``.env`` ではない。"""
+        self.assertTrue(output.is_allow(self._grep({"pattern": "x", "glob": ".env\x85"})))
+
+    def test_harmless_pieces_keep_the_three_states(self):
+        for glob, expected in (
+            ("*.py,*.ts", "ask"),
+            ("*.py .ts", "ask"),
+            ("README.md,a.txt", None),
+            ("README.md a.txt", None),
+            (" , ", None),
+        ):
+            with self.subTest(glob=glob):
+                self.assertEqual(_decision(self._grep({"pattern": "x", "glob": glob})), expected)
+
+    def test_whole_string_deny_is_kept(self):
+        """0.36.8 までの読み (文字列全体を 1 つの glob) の deny は外さない。
+
+        ``credentials,a.json`` は CLI の片 (``credentials`` / ``a.json``) では
+        ``credentials*.json`` に当たらないが、全体では当たる。旧版の deny を
+        allow に変えないために、全体の読みも和に入れる (旧 deny → 新 allow を 0 件)。
+        """
+        r = self._grep({"pattern": "x", "glob": "credentials,a.json"}, mode="auto")
+        self.assertEqual(_decision(r), "deny")
+        self.assertIn("matched_target: credentials,a.json", _reason(r))
+
+    def test_uncertain_path_with_a_split_glob(self):
+        """path が symlink (ask) でも、glob の片が当たれば ``.env`` 単独と同じ deny。"""
+        os.symlink(".env", os.path.join(self.tmp, "link.env"))
+        alone = self._grep({"pattern": "x", "path": "link.env", "glob": ".env"})
+        self.assertEqual(_decision(alone), "deny")
+        self.assertEqual(
+            self._grep({"pattern": "x", "path": "link.env", "glob": "*.txt,.env"}), alone
+        )
+        self.assertEqual(
+            _decision(self._grep({"pattern": "x", "path": "link.env", "glob": "*.py,*.ts"})),
+            "ask",
+        )
+
+    def test_lenient_note_sees_the_pieces(self):
+        """開示 note の絞りは空白でしか分けないので、片も並べて渡す。
+
+        ``*.pem,*.py`` には ``*.pem`` と同じく載る (0.36.8 は文字列全体が ``*.pem`` に
+        当たらないので載せなかった)。文字列全体でだけ当たる形 (``credentials*,x.json``
+        が ``credentials*.json`` に当たる) も 0.36.8 と同じく載る。
+        """
+        for glob in ("*.pem,*.py", "*.pem", "credentials*,x.json"):
+            with self.subTest(glob=glob):
+                r = self._grep({"pattern": "x", "glob": glob}, mode="auto")
+                self.assertTrue(output.is_allow(r))
+                self.assertTrue(output.additional_context_of(r))
+        r = self._grep({"pattern": "x", "glob": "*.py,*.ts"}, mode="auto")
+        self.assertTrue(output.is_allow(r))
+        self.assertFalse(output.additional_context_of(r))
+
+
 class TestGrepDenyReason(BaseGrep):
     def test_path_reason_names_the_target_and_suggests_read(self):
         reason = _reason(self._grep({"pattern": "SECRET", "path": ".env"}))
