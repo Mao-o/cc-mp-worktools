@@ -668,7 +668,7 @@ handler と、`glob` は **Bash の operand glob と同じ三態** (deny /
 | `path` 未指定・`glob` 未指定 | allow | allow | allow | allow | allow |
 | `path` が機密名の**通常ファイル** (`.env` / `/abs/dir/.env` / `production.env`) | **deny** | **deny** | **deny** | **deny** | **deny** |
 | `path` が `~` 始まり・前後に空白付きで、展開すると上の行に当たる (`~/keys/server.pem` / `" .env"` / `"/abs/dir/.env "`。0.36.8) | **deny** | **deny** | **deny** | **deny** | **deny** |
-| Windows で `path` が Git Bash の表記 (`/c/...`) で、`C:\...` に読み替えると上の行に当たる (`/c/Users/u/proj/.env`。0.36.11) | **deny** | **deny** | **deny** | **deny** | **deny** |
+| Windows で `path` が Git Bash の表記 (`/c/...`) で、`C:\...` に読み替えると「機密名の**通常ファイル**」の行に当たる (`/c/Users/u/proj/.env`。0.36.11) | **deny** | **deny** | **deny** | **deny** | **deny** |
 | `path` が非機密ファイル / 機密名の**ディレクトリ** (`python -m venv .env` 構成) / 存在しない path | allow | allow | allow | allow | allow |
 | `path` が機密名の symlink | ask | ask | ask | ask | **deny** |
 | `path` が機密名の特殊ファイル (FIFO/socket/device) | ask | ask | ask | ask | **deny** |

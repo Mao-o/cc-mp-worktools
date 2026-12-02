@@ -52,7 +52,9 @@ commit 52113a1 で完了)。
     空白付き・ASCII でない英字・相対・絶対・`~` の 45 の path × 5 つの glob × 3 mode と、0.36.8 の比較の 33 入力) を
     流した: 出力の差は 0 件 (判定・文面・開示 note の有無とも。開示 note は旧新とも 56 件、handler の例外は旧新とも 0 件)
   - Windows では `/c/...` の形が `C:\...` と同じ判定になる。0.36.10 は `/c/...` を今のドライブの `\c\...` として
-    判定していたので、そこに同じ名前のファイルがあると旧 deny → 新 allow になりうる。Grep が検索するのは `C:\...`
+    判定していたので、そこに機密名の通常ファイルがあると旧 deny → 新 allow になりうる (symlink・特殊ファイル・lstat が
+    失敗する entry なら旧 ask、bypass では旧 deny → 新 allow)。旧版が deny / ask を返すのは今のドライブの `\c\...` に
+    何かがあるときだけで、それ以外の入力は旧 allow → 新 deny / ask の向きにしか動かない。Grep が検索するのは `C:\...`
     の側なので、新版の判定は Grep が検索するパスを `C:\...` で書いたときと同じ
 - テスト: `tests/test_safepath.py::TestExpandLikeCliGitBashDrive` (3 件。文字列の変換は `windows` を明示して
   どの OS でも見る) と、Windows でだけ走る `tests/test_grep_handler.py::TestGrepPathGitBashDriveOnWindows`
