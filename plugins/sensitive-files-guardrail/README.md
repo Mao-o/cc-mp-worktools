@@ -385,6 +385,9 @@ path 形を既定に、basename 形を併記して案内する。
 - `path` が**ディレクトリ** / 存在しない / 非機密、`path` も `glob` も未指定、
   `glob` が非機密の literal → **allow**
 - `path` が機密名の symlink / 特殊ファイル → `ask` (bypass 下は `deny`、Read と同じ)
+- `path` は Grep が実際に検索するパスで判定する (0.36.8): `~` / `~/` 始まりはホームに
+  展開し、前後の空白は落とす (Claude Code は Grep の `path` を書かれたまま hook に渡し、
+  実行時にこの展開をしてから検索する)
 
 ブレース展開 (`{a,b}`) は**分岐ごとに**判定して最も強い結論を採る
 (`{.env,*.py}` → deny)。Bash 側に同等の機構は無い (`{` は hard-stop として
@@ -636,7 +639,10 @@ repo に commit できる (0.32.0):
    ヘッダーの区切り / 大文字小文字・ドライブ付き絶対 path の Bash operand・
    `O_BINARY`)。**Claude Code on Windows の実機での対話検証は未実施**。Windows
    固有の既知の限界: Git Bash 形式の `/c/Users/...` はドライブ path として解釈
-   しない (path 形の除外が効かず過剰 deny 側)、FIFO / `chmod 000` 由来の分岐は
+   しない (path 形の除外が効かず過剰 deny 側)、Grep の `path` に書いた Git Bash 形式の
+   `/c/...` は、Claude Code が `C:\...` に読み替えて検索するが hook は読み替えないので、
+   存在しないパスとして allow する (未対応。Windows では Grep が既定のツール。0.36.7
+   以前も同じ)、FIFO / `chmod 000` 由来の分岐は
    Windows に存在しない、stop-ack の state dir がファイルに潰された場合の読込失敗は
    「状態なし」と区別できず警告が出ない (毎回 block する安全側)
 5. **`!` プレフィックス (Claude Code bash mode) は対象外** — ユーザー明示操作で

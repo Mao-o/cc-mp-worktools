@@ -33,6 +33,49 @@ commit 52113a1 で完了)。
 - 上記完了後に `.claude-plugin/plugin.json` を 1.0.0 に bump し、本セクションを
   `## 1.0.0` として cut する
 
+## 0.36.8
+
+**Grep の `path` を、Grep が実際に検索するパスに展開してから判定する。`~` 始まりや前後に空白の付いた path で、機密ファイルの一致行が返っていた (patch bump)。**
+
+- Claude Code は Grep の `path` を、モデルが書いたままの文字列で hook に渡し、実行時に `~` / `~/` をホームに
+  展開し、前後の空白を落としてから検索する。0.36.7 までの hook はその文字列をそのまま cwd に結合し、存在しない
+  パスとして allow していた。`~/keys/server.pem`・`" /abs/dir/.env"`・`"/abs/dir/.env "` などで、機密ファイルの
+  一致行がそのまま返っていた
+- 実測 (CLI 2.1.334、nested の claude を `--tools Grep` で起動し、hook に届く入力を記録する hook と並べた):
+  - Grep: hook に届いた `path` はモデルが書いたまま (`~/<dir>/keep.pem`・`" <abs>/notes.txt"`・
+    `"<abs>/keep.pem "`)。Grep はホームと空白を除いたパスを検索し、一致行を返した。cwd に `~` という名前の
+    ディレクトリを置いても、検索されたのはホームの側だった
+  - Read / Edit / Write: `file_path` は `~` を展開し空白を除いた絶対パスで hook に届く。この食い違いは Grep だけ
+- hook は `core/safepath.py` の `expand_like_cli` で CLI と同じ範囲の展開をしてから判定する:
+  - 前後の空白を落とす。集合は JavaScript の `trim` と同じ 25 文字 (Python の `str.strip()` が落とさない
+    U+FEFF を含み、`str.strip()` だけが落とす U+001C〜U+001F / U+0085 は落とさない)
+  - `~` 単独と `~/` 始まりだけをホームに展開する。`~user` は CLI と同じく展開しない (cwd 相対)
+  - ホームは CLI と同じ場所を使う。CLI (Bun の `os.homedir()`) は `HOME` が空でも未設定でも passwd のホームを
+    返すが、Python の `expanduser` は空の `HOME` で `/` を返すので、空のときは passwd を直接引く。passwd も
+    引けないときは展開せず、0.36.7 と同じく cwd 相対の `~` として読む (`/` に倒すと、空の `HOME` だけを理由に
+    旧 deny が allow に変わる)
+  - CLI が最後にかける Unicode の NFC 正規化は写さない (project root との比較が文字列なので、NFD の
+    ディレクトリ名の下で path 形 rule の照合が外れる。ASCII の名前には影響しない)
+  - Windows で CLI が `/c/...` を `C:\...` に読み替えて検索する処理は写さない (未対応。README の既知制限 4。
+    0.36.7 と同じく、存在しないパスとして allow する)
+- deny の文面の `matched_target` と除外の案内も、展開後のパスで出す (空白付きのままだと、案内の basename に
+  空白が残っていた)
+- 0.36.7 と判定が変わる入力 (旧版と新版に同じ 33 の Grep の入力を流した): 旧 allow → 新 deny が 15 件、
+  旧 allow → 新 ask が 1 件、旧 ask → 新 deny が 1 件 (どれも `~` 始まり・空白付きの path が機密ファイルを指す形)。
+  旧 deny → 新 allow は、この 33 入力では 1 件 (cwd に `~` という名前のディレクトリがあり、ホームには同じ
+  ファイルが無い形 `~/x/.env`) で、入力の外にも同じ向きの形があと 2 つある (マージ前レビューの指摘で確かめた):
+  前後に空白を持つ名前のファイルやディレクトリが cwd に実在し、空白を除いた名前は無い形 (`"x/id_rsa "`・
+  `" x/.env"`・`" x.env"`) と、cwd の文字どおりの `~` の下はファイルで、ホームの側は同じ名前のディレクトリの形
+  (ディレクトリの走査として allow。そのディレクトリを絶対パスで書いたときと同じ)。どれも Grep は `~` の展開と
+  空白の除去をした後のパスを検索するので、旧版は Grep が読まないファイルを見て止めていた。新版の判定は、Grep が
+  検索するパスを絶対パスで書いたときと同じ
+- テスト: `tests/test_grep_handler.py::TestGrepPathAsCliExpands` (11 件) と
+  `tests/test_safepath.py::TestExpandLikeCli` (2 件)・`TestExpandLikeCliWithoutHome` (3 件) を足した。
+  `~` 始まり・空白付きの書き方を、配置の形 (通常のファイル・symlink・hard link・ディレクトリ・無い・
+  大文字小文字違い・symlink のホーム) ごとに絶対パスと同じ応答になることで見る。`HOME` が空・未設定のときの
+  展開 (passwd は偽の値に差し替える) と、NFC を写さない判断 (NFD の名前の project root の下で path 形 rule が
+  効くこと) も固定する。0.36.7 の判定に戻すと落ち、展開後のパスを NFC にしても落ちる。redact 1,269 → **1,285**
+
 ## 0.36.7
 
 **ログ・ローテーションの lock・Stop の報告済み集合 (stop-ack) とその一時ファイルも、通常のファイルだけを使う。どれかが FIFO でも hook が止まらずに判定を返す (patch bump)。**

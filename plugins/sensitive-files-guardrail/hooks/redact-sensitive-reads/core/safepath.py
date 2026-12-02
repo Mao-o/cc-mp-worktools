@@ -36,6 +36,84 @@ def normalize(raw: str, cwd: str) -> Path:
     return Path(os.path.normpath(os.path.join(cwd, raw)))
 
 
+# ECMAScript の ``String.prototype.trim`` が落とす文字 (WhiteSpace + LineTerminator)。
+# Python の ``str.strip()`` とは集合が違う: U+FEFF を落とさず、U+001C〜U+001F /
+# U+0085 を落とす。U+FEFF を落とし損ねると、CLI が除いた後のパスを検索するのに
+# hook は存在しない名前として allow する向きに食い違うので、集合を明示する。
+_JS_TRIM_CHARS = (
+    "\t\n\v\f\r \u00a0\u1680"
+    "\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"
+    "\u2028\u2029\u202f\u205f\u3000\ufeff"
+)
+
+
+def expand_like_cli(raw: str) -> str:
+    """Claude Code がツールの path を解決する前の展開を写す (0.36.8)。
+
+    Grep の ``tool_input.path`` は、Claude Code が展開しないまま hook に渡し、
+    実行時に展開してから検索する (CLI 2.1.334 実測。Read / Edit / Write の
+    ``file_path`` は展開済みの絶対パスで hook に届く)。hook がそのまま cwd に
+    結合すると、``~/.ssh/id_rsa`` や前後に空白の付いたパスを存在しない名前と
+    読み、実際に検索されるファイルを判定し損ねる。
+
+    CLI の展開と同じ範囲だけを行う:
+
+    - 前後の空白を落とす (ECMAScript の ``trim`` と同じ集合)
+    - ``~`` 単独と ``~/`` 始まりだけをホームに展開する。``~user`` と ``~\\``
+      は展開しない (CLI も展開せず cwd 相対に読む)。``os.path.expanduser`` を
+      丸ごと通すと ``~user`` まで展開して、CLI と逆向きに食い違う
+    - ``~/`` の後ろの先頭の区切りは落としてから結合し、正規化する (CLI の
+      ``path.join`` と同じく ``~//x`` はホーム配下の ``x``。``os.path.join`` は
+      絶対パスの片で先頭からやり直すので、そのままでは ``/x`` になる)
+    - ホームは CLI と同じ場所を使う (``_cli_home``。``HOME`` が空なら passwd の
+      ホーム)。決められないときは展開しない
+
+    写さないもの:
+
+    - CLI は最後に Unicode の NFC 正規化もかける。cwd 由来の project root との
+      比較が文字列で行われるので、パスだけ NFC にすると NFD のディレクトリ名
+      (macOS の Finder で作った濁点入りの名前など) の下で path 形 rule の照合が
+      外れる。ASCII の名前には影響しない
+    - Windows で ``/c/...`` を ``C:\\...`` に読み替える処理 (未対応。既知の限界)。
+      CLI は ``/c/...`` を ``C:\\...`` に読み替えて検索するが、hook は読み替えない
+      ので、存在しないパスとして判定する (README の既知制限 4)
+    """
+    s = raw.strip(_JS_TRIM_CHARS)
+    if s != "~" and not s.startswith("~/"):
+        return s
+    home = _cli_home()
+    if home is None:
+        return s
+    if s == "~":
+        return home
+    rest = s[2:].lstrip(os.sep + (os.altsep or ""))
+    return os.path.normpath(os.path.join(home, rest))
+
+
+def _cli_home() -> str | None:
+    """Claude Code が ``~`` に使うホーム。決められなければ ``None`` (0.36.8)。
+
+    CLI は Bun の ``os.homedir()`` を使う。POSIX では ``HOME`` が空でなければ
+    それを、**空か未設定なら passwd のホーム**を返す (Bun 1.3.13 実測)。
+    Python の ``os.path.expanduser`` は未設定なら passwd を引くが、空の ``HOME``
+    では ``/`` を返すので、そのまま使うと CLI と別の場所 (``/x/.env``) を判定する。
+    空と未設定を同じに扱い、passwd を直接引く。
+
+    passwd も引けない (またはホームが空) ときは ``None`` を返し、呼び出し側は
+    展開しない。0.36.7 と同じく cwd 相対の ``~`` として読むので、空の ``HOME``
+    だけを理由に旧 deny が allow に変わる入力を作らない (``/`` に倒すと、cwd の
+    ``~`` ディレクトリの下で止めていたファイルを allow に変える)。
+    """
+    if os.name != "nt" and not os.environ.get("HOME"):
+        try:
+            import pwd
+
+            return pwd.getpwuid(os.getuid()).pw_dir or None
+        except (ImportError, KeyError):
+            return None
+    return os.path.expanduser("~")
+
+
 def classify(path: Path) -> Classification:
     """`lstat` で分類。一切 follow しない。
 

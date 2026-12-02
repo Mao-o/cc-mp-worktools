@@ -1,4 +1,4 @@
-"""safepath.classify / open_regular / is_regular_directory のテスト。"""
+"""safepath.classify / open_regular / is_regular_directory / expand_like_cli のテスト。"""
 from __future__ import annotations
 
 import os
@@ -8,7 +8,13 @@ from pathlib import Path
 
 from _testutil import FIXTURES  # noqa: F401
 
-from core.safepath import classify, is_regular_directory, normalize, open_regular
+from core.safepath import (
+    classify,
+    expand_like_cli,
+    is_regular_directory,
+    normalize,
+    open_regular,
+)
 
 
 class TestNormalize(unittest.TestCase):
@@ -24,6 +30,126 @@ class TestNormalize(unittest.TestCase):
         for case, path, cwd, expected in self.NORMALIZE_CASES:
             with self.subTest(case=case, path=path, cwd=cwd):
                 self.assertEqual(normalize(path, cwd), expected)
+
+
+class TestExpandLikeCli(unittest.TestCase):
+    """``expand_like_cli`` は Claude Code が Grep の path にかける展開を写す (0.36.8)。
+
+    CLI 2.1.334 の実測: 前後の空白を落とし、``~`` 単独と ``~/`` 始まりだけを
+    ホームに展開する。``~user`` は展開しない。
+    """
+
+    HOME = os.path.join(os.sep, "fake-home", "u")
+
+    # (入力, 期待する文字列。None はホームそのもの)
+    CASES = (
+        ("~", None),
+        (" ~ ", None),
+        ("~/", None),
+        ("~/.ssh/id_rsa", os.path.join(HOME, ".ssh", "id_rsa")),
+        ("~//etc/x", os.path.join(HOME, "etc", "x")),
+        ("~/a/../b", os.path.join(HOME, "b")),
+        (" ~/a b/c.pem\t", os.path.join(HOME, "a b", "c.pem")),
+        ("\ufeff.env\u3000", ".env"),
+        ("\u00a0/abs/.env\u2028", "/abs/.env"),
+        ("~user/x", "~user/x"),
+        ("~user", "~user"),
+        ("x/~/y", "x/~/y"),
+        ("a b", "a b"),
+        ("   ", ""),
+    )
+
+    def test_expand_like_cli(self):
+        from unittest import mock
+
+        self.assertTrue(self.CASES)
+        with mock.patch.dict(os.environ, {"HOME": self.HOME, "USERPROFILE": self.HOME}):
+            for raw, expected in self.CASES:
+                with self.subTest(raw=raw):
+                    want = self.HOME if expected is None else expected
+                    self.assertEqual(expand_like_cli(raw), want)
+
+    def test_keeps_characters_that_javascript_trim_keeps(self):
+        # Python の str.strip() は落とすが JavaScript の trim は落とさない文字。
+        # CLI はこれらを残したまま検索する (存在しない名前になる)
+        for ch in ("\x1c", "\x1f", "\x85"):
+            with self.subTest(ch=hex(ord(ch))):
+                self.assertEqual(expand_like_cli(ch + ".env" + ch), ch + ".env" + ch)
+
+
+def _home_env(state: str) -> dict[str, str]:
+    """``HOME`` を空 (``"empty"``) か未設定 (``"unset"``) にした env。"""
+    env = {k: v for k, v in os.environ.items() if k != "HOME"}
+    if state == "empty":
+        env["HOME"] = ""
+    return env
+
+
+@unittest.skipIf(os.name == "nt", "passwd のホームは POSIX だけ")
+class TestExpandLikeCliWithoutHome(unittest.TestCase):
+    """``HOME`` が空・未設定のときも、CLI と同じホームに展開する (0.36.8)。
+
+    CLI (Bun の ``os.homedir()``) は ``HOME`` が空でも未設定でも passwd の
+    ホームを返す (Bun 1.3.13 実測)。Python の ``expanduser`` は空の ``HOME``
+    で ``/`` を返すので、``~/x/.env`` を ``/x/.env`` と読んでいた。passwd も
+    引けないときは展開しない (0.36.7 と同じ cwd 相対)。
+    """
+
+    PASSWD_HOME = os.path.join(os.sep, "fake-passwd", "u")
+
+    def _expand(self, raw: str) -> str:
+        # 変異で例外が漏れたら ERROR ではなく FAIL に数える
+        try:
+            return expand_like_cli(raw)
+        except Exception as e:  # noqa: BLE001
+            self.fail(f"expand_like_cli raised {type(e).__name__}: {e}")
+
+    def test_empty_or_unset_home_uses_the_password_entry(self):
+        from types import SimpleNamespace
+        from unittest import mock
+
+        entry = SimpleNamespace(pw_dir=self.PASSWD_HOME)
+        for state in ("empty", "unset"):
+            with self.subTest(home=state), mock.patch.dict(
+                os.environ, _home_env(state), clear=True
+            ), mock.patch("pwd.getpwuid", return_value=entry):
+                self.assertEqual(
+                    self._expand("~/x/.env"), os.path.join(self.PASSWD_HOME, "x", ".env")
+                )
+                self.assertEqual(self._expand(" ~ "), self.PASSWD_HOME)
+
+    def test_empty_home_matches_the_real_password_entry(self):
+        import pwd
+        from unittest import mock
+
+        real = pwd.getpwuid(os.getuid()).pw_dir
+        with mock.patch.dict(os.environ, {"HOME": ""}):
+            self.assertEqual(self._expand("~/x/.env"), os.path.normpath(os.path.join(real, "x", ".env")))
+
+    def test_undeterminable_home_is_not_expanded(self):
+        """passwd も引けない・ホームが空なら ``~`` を cwd 相対のまま残す。
+
+        ``/`` に倒すと、cwd の ``~`` ディレクトリの下で 0.36.7 が止めていた
+        ファイルを、空の ``HOME`` だけを理由に allow に変える。
+        """
+        import sys
+        from types import SimpleNamespace
+        from unittest import mock
+
+        failures = {
+            "KeyError": lambda: mock.patch("pwd.getpwuid", side_effect=KeyError("uid")),
+            "ImportError": lambda: mock.patch.dict(sys.modules, {"pwd": None}),
+            "empty pw_dir": lambda: mock.patch(
+                "pwd.getpwuid", return_value=SimpleNamespace(pw_dir="")
+            ),
+        }
+        for state in ("empty", "unset"):
+            for name, patcher in failures.items():
+                with self.subTest(home=state, failure=name), mock.patch.dict(
+                    os.environ, _home_env(state), clear=True
+                ), patcher():
+                    self.assertEqual(self._expand("~/x/.env"), "~/x/.env")
+                    self.assertEqual(self._expand(" ~ "), "~")
 
 
 class _BaseTmp(unittest.TestCase):

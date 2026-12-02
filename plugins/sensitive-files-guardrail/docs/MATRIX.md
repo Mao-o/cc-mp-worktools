@@ -667,6 +667,7 @@ handler と、`glob` は **Bash の operand glob と同じ三態** (deny /
 |---|---|---|---|---|---|
 | `path` 未指定・`glob` 未指定 | allow | allow | allow | allow | allow |
 | `path` が機密名の**通常ファイル** (`.env` / `/abs/dir/.env` / `production.env`) | **deny** | **deny** | **deny** | **deny** | **deny** |
+| `path` が `~` 始まり・前後に空白付きで、展開すると上の行に当たる (`~/keys/server.pem` / `" .env"` / `"/abs/dir/.env "`。0.36.8) | **deny** | **deny** | **deny** | **deny** | **deny** |
 | `path` が非機密ファイル / 機密名の**ディレクトリ** (`python -m venv .env` 構成) / 存在しない path | allow | allow | allow | allow | allow |
 | `path` が機密名の symlink | ask | ask | ask | ask | **deny** |
 | `path` が機密名の特殊ファイル (FIFO/socket/device) | ask | ask | ask | ask | **deny** |
@@ -715,6 +716,14 @@ handler と、`glob` は **Bash の operand glob と同じ三態** (deny /
 > (`bash_handler._gate_lenient_note` を再利用。`*.pem` には載り `*.py` には
 > 載らない)。判定は不変。
 >
+> **`path` は Grep が実際に検索するパスに展開してから判定する** (0.36.8):
+> Claude Code は Grep の `path` をモデルが書いたまま hook に渡し、実行時に
+> `~` / `~/` の展開と前後の空白の除去 (JavaScript の `trim` と同じ集合) を
+> してから検索する (CLI 2.1.334 実測。Read / Edit / Write の `file_path` は
+> 展開済みの絶対パスで hook に届く)。0.36.7 までは cwd に結合した存在しない
+> パスとして allow し、ホームの下の機密ファイルの行が返っていた。`~user` は
+> CLI と同じく展開しない (cwd 相対)。各行の「`path` が〜」は展開後のパスで読む。
+>
 > **`path` と `glob` は OR で評価する** (片方でも当たれば強い方を採る)。
 > `path=ok.py, glob=.env` は deny、`path=sub, glob=*.py` は ask。
 >
@@ -730,6 +739,7 @@ handler と、`glob` は **Bash の operand glob と同じ三態** (deny /
 > (`patterns.local.txt`) は Bash / Edit と同じものが付く。
 >
 > テスト: `tests/test_grep_handler.py` (判定。`TestGrepPath` /
+> `TestGrepPathAsCliExpands` /
 > `TestGrepGlob::test_wildcard_glob_is_ask_or_allow` /
 > `TestGrepGlobBraces`) / `tests/test_e2e.py::TestE2EGrepHandler`
 > (`__main__` dispatch と `hooks.json` の matcher 登録)。
