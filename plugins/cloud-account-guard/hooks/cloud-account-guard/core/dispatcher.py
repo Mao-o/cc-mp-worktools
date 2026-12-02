@@ -1221,10 +1221,11 @@ def _dispatch_impl(
             remaining.append(t)
         if not remaining:
             if outside_stops:
-                # 警告だけで通すのは、行の全 target が QUERY のときだけ (固定や固定の操作で照合の外に
-                # 出た target も数える)。外で走るのが QUERY と読めても、同じ行にそれ以外があれば止める:
-                # hook は外で走るコマンドをシェルと同じには読み切れない (`watch aws s3 ls \; aws s3 rm ...`
-                # の 2 つ目、コマンド置換の中) ので、QUERY の緩和は行全体が QUERY のときに限る。
+                # 照合に残った target が無い行は、行の全 target (固定や固定の操作で照合の外に出た target
+                # も数える) が QUERY なら警告だけで通し、そうでなければ止める。照合に残った target が
+                # ある行 (下) と、期待値のファイルがある世界は、照合の外に出た target を数えない。その
+                # ため、ここで止める行 (固定した WRITE と外の QUERY) は、ファイルがある世界では
+                # (`"$readonly": "deny"` が無ければ) 警告で通る。
                 # 止めるときの文面は、外の target が QUERY でも止める側の文にする (v0.36.15。0.36.14 までは
                 # 「リモート read のみのコマンドなので実行は止めません」だけで deny していた)。
                 query_warn = all(tier == tiers.QUERY for *_r, tier in targets)
@@ -1233,11 +1234,17 @@ def _dispatch_impl(
                     body += "\n" + _OUTSIDE_QUERY_BESIDE_OTHERS
                 return _decide(pre_file_mode, body, mode_notes, query_warn=query_warn)
             return _notes_only(mode_notes)
-        outside_problems = [_outside_error(launch_root, stops=s) for s in outside_stops]
         targets = remaining
         query_only = (
             all(tier == tiers.QUERY for _svc, *_r, tier in targets) and not any(outside_stops)
         )
+        # deny の本文には止める側の外の文だけを入れ、通すときは止めない側の文だけを入れる
+        # (期待値のファイルがある世界の errors / query_errors と同じ。v0.36.15。0.36.14 までは外の target
+        # ごとに文を作り、deny の本文に外の QUERY の「止めません」を混ぜていた)。
+        if query_only:
+            outside_problems = [_outside_error(launch_root, stops=False)] if outside_stops else []
+        else:
+            outside_problems = [_outside_error(launch_root, stops=True)] if any(outside_stops) else []
         hints = [getattr(svc, "SETUP_HINT", "") for svc, *_rest in targets]
         hint_block = "\n".join(h for h in hints if h)
         # 文面は tier で分ける。QUERY だけのときは allow するので、そこに
