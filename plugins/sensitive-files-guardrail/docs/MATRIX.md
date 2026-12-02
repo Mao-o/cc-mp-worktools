@@ -675,7 +675,7 @@ handler と、`glob` は **Bash の operand glob と同じ三態** (deny /
 | `glob` が literal で機密名 (`.env` / `.npmrc` / `id_rsa`) | **deny** | **deny** | **deny** | **deny** | **deny** |
 | `glob` が dotenv stem に一致しうる (`.env*` / `**/.env` / `.en?` / **`*.env`** / `[.]env` / `?env` / `*env` / `*.envrc` / `sub/*.env`) — **ripgrep (gitignore 流) の意味論で先頭ドットは特別扱いされない** | **deny** | **deny** | **deny** | **deny** | **deny** |
 | `glob` のブレース分岐が上の 2 つに当たる (`{.env,*.py}` / `.en{v,x}` / `{id_rsa,notes.txt}`) | **deny** | **deny** | **deny** | **deny** | **deny** |
-| `glob` を空白・波括弧の外のカンマで分けた片のどれかが上の 3 つに当たる (`*.txt,.env` / `*.py .env` / `.env ` / `.npmrc,` / `*.{txt,py},.env`。0.36.9) | **deny** | **deny** | **deny** | **deny** | **deny** |
+| `glob` を空白・波括弧の外のカンマで分けた片のどれかが上の 3 つに当たる (`*.txt,.env` / `*.py .env` / `.env ` / `.npmrc,` / `*.{txt,py},.env`。`!` で始まる片 (除外) は除く。0.36.9) | **deny** | **deny** | **deny** | **deny** | **deny** |
 | `glob` がそれ以外の**ワイルドカード**を含む (`*.py` / `*.pem` / `id_rsa*` / `*.{ts,tsx}` / `{a,b}`)、および basename 側が `*` / `**` だけの走査 glob (`*` / `src/**` — 絞り込みではなく走査そのものなので、ディレクトリ走査と同じ露出。deny にするとディレクトリ走査より厳しくなり整合しない) | ask | ask | **allow** | ask | **allow** |
 | `glob` が非機密の **literal** (`README.md` / `src/main.py`) | allow | allow | allow | allow | allow |
 | `glob` のブレースが閉じていない / 分岐が上限超 (`{.env,x` / `{a,b}`×9) | ask | ask | **allow** | ask | **allow** |
@@ -711,14 +711,15 @@ handler と、`glob` は **Bash の operand glob と同じ三態** (deny /
 > 片は波括弧の外のカンマで (エスケープと `[...]` の中のカンマは数えない)、それ以外の
 > 片はカンマで分けて、片ごとに `--glob` を ripgrep に渡す。各行の「`glob` が〜」は
 > 片ごとに読み、最も強い結論を採る (`*.py,*.ts` は ask、`README.md,a.txt` は allow)。
-> deny の文面と除外の案内は、当たった片を名指す。0.36.8 までは文字列全体を 1 つの
-> glob と読んでいたので、`*.txt,.env` / `*.py .env` は ask (auto で allow)、`.env ` /
+> `!` で始まる片は ripgrep の除外で検索対象を足さないので、片としては判定しない
+> (`*.py,!.env` は ask)。deny の文面と除外の案内は、当たった片を名指す。0.36.8 までは
+> 文字列全体を 1 つの glob と読んでいたので、`*.txt,.env` / `*.py .env` は ask (auto で allow)、`.env ` /
 > `.npmrc,` は全 mode で allow になり、`.env` の一致行が返っていた。明示した `--glob`
 > は `.gitignore` を上書きするので、gitignore 済みの `.env` も返る (nested の claude で
 > 実測。リポジトリの root を走査する Grep は gitignore 済みの `.env` を返さなかった
 > ので、この形はディレクトリ走査より露出が大きい)。文字列全体を 1 つの glob とした
-> ときの deny も和に入れる (`credentials,a.json` は片では当たらないが deny のまま)
-> ので、0.36.8 の deny は外れない。
+> ときの deny と ask も和に入れる (`credentials,a.json` は片では当たらないが deny の
+> まま、`!.env` 単独も deny のまま) ので、0.36.8 の deny と ask は外れない。
 >
 > **ディレクトリ走査は allow**: `path` がディレクトリのとき、その配下の機密
 > ファイルの行が検索結果に混ざりうるが deny しない。Bash の `grep -r X .` と

@@ -391,8 +391,8 @@ path 形を既定に、basename 形を併記して案内する。
 - `glob` は Claude Code と同じ片に分けてから判定する (0.36.9): 空白で分け、波括弧を
   含む片は波括弧の外のカンマで、それ以外の片はカンマで分けて、片ごとに上の規則を当て、
   最も強い結論を採る (`*.txt,.env` / `*.py .env` / `.env ` は `.env` と同じ deny)。
-  Claude Code は片ごとに `--glob` を ripgrep に渡し、明示した `--glob` は `.gitignore`
-  を上書きする。gitignore 済みの `.env` は、リポジトリの root の走査では返らないが、
+  `!` で始まる片は ripgrep の除外なので、片としては判定しない。Claude Code は片ごとに
+  `--glob` を ripgrep に渡し、明示した `--glob` は `.gitignore` を上書きする。gitignore 済みの `.env` は、リポジトリの root の走査では返らないが、
   この形では返っていた
 
 ブレース展開 (`{a,b}`) は**分岐ごとに**判定して最も強い結論を採る

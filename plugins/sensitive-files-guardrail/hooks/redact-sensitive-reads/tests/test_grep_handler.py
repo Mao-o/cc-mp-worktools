@@ -583,9 +583,9 @@ class TestGrepGlobSplitLikeCli(BaseGrep):
         (".env ", [".env"], None),
         (" .env", [".env"], None),
         (".env\t", [".env"], None),
-        (".env　", [".env"], None),
-        ("﻿.env", [".env"], None),
-        (".env x", [".env", "x"], None),
+        (".env\u3000", [".env"], None),
+        ("\ufeff.env", [".env"], None),
+        (".env\u2028x", [".env", "x"], None),
         # JavaScript の ``\s`` に入らない (Python の ``\s`` には入る) ので分けない
         (".env\x85", [".env\x85"], None),
         ("\x1c.env", ["\x1c.env"], None),
@@ -641,7 +641,7 @@ class TestGrepGlobSplitLikeCli(BaseGrep):
         for ch in _JS_TRIM_CHARS:
             with self.subTest(ch=hex(ord(ch))):
                 self.assertEqual(grep_handler._split_like_cli("a" + ch + "b"), ["a", "b"])
-        for ch in "\x1c\x1d\x1e\x1f\x85​᠎":
+        for ch in "\x1c\x1d\x1e\x1f\x85\u200b\u180e":
             with self.subTest(ch=hex(ord(ch))):
                 self.assertEqual(grep_handler._split_like_cli("a" + ch + "b"), ["a" + ch + "b"])
 
@@ -661,8 +661,8 @@ class TestGrepGlobSplitLikeCli(BaseGrep):
         (".env ", ".env"),
         (" .env", ".env"),
         (".env\t", ".env"),
-        (".env　", ".env"),
-        ("﻿.env", ".env"),
+        (".env\u3000", ".env"),
+        ("\ufeff.env", ".env"),
         (".env,", ".env"),
         (",.env", ".env"),
         ("*.{txt,py},.env", ".env"),
@@ -720,6 +720,27 @@ class TestGrepGlobSplitLikeCli(BaseGrep):
         self.assertEqual(_decision(r), "deny")
         self.assertIn("matched_target: credentials,a.json", _reason(r))
 
+    def test_exclusion_pieces_do_not_deny(self):
+        """``!`` で始まる片は ripgrep の除外で、検索対象を足さない (片としては判定しない)。
+
+        文字列全体の読み (0.36.8) は残すので、``!.env`` 単独と ``a.txt,!.env`` は 0.36.8 と同じ deny。
+        """
+        for glob, expected in (
+            ("*.py,!.env", "ask"),
+            ("*.py !.env", "ask"),
+            ("*,!.env", "ask"),
+            ("a.txt,!*.py", "ask"),
+            ("README.md,!.env ", None),
+            ("!.env", "deny"),
+            ("a.txt,!.env", "deny"),
+            ("!.env,.env", "deny"),
+            (".env,!.env", "deny"),
+            # 先頭でない ``!`` (文字クラスの否定) は除外ではないので、片として判定する
+            ("*.py,.e[!x]v", "deny"),
+        ):
+            with self.subTest(glob=glob):
+                self.assertEqual(_decision(self._grep({"pattern": "x", "glob": glob})), expected)
+
     def test_uncertain_path_with_a_split_glob(self):
         """path が symlink (ask) でも、glob の片が当たれば ``.env`` 単独と同じ deny。"""
         os.symlink(".env", os.path.join(self.tmp, "link.env"))
@@ -734,7 +755,7 @@ class TestGrepGlobSplitLikeCli(BaseGrep):
         )
 
     def test_lenient_note_sees_the_pieces(self):
-        """開示 note の絞りは空白でしか分けないので、片も並べて渡す。
+        """開示 note の絞りは空白でしか分けないので、全体で載らなければ片を並べて絞り直す。
 
         ``*.pem,*.py`` には ``*.pem`` と同じく載る (0.36.8 は文字列全体が ``*.pem`` に
         当たらないので載せなかった)。文字列全体でだけ当たる形 (``credentials*,x.json``
@@ -748,6 +769,18 @@ class TestGrepGlobSplitLikeCli(BaseGrep):
         r = self._grep({"pattern": "x", "glob": "*.py,*.ts"}, mode="auto")
         self.assertTrue(output.is_allow(r))
         self.assertFalse(output.additional_context_of(r))
+
+    def test_lenient_note_of_the_whole_string_is_kept(self):
+        """0.36.8 で note が載った glob は、片を並べても載ったまま。
+
+        全体と片を 1 本に並べると、64 KiB を超えて絞りが長さで落ちる形と、最後の片が
+        ``\\`` で終わり shlex が落ちる形がある。
+        """
+        for glob in ("*.pem " + "a" * 33000, "*.pem\\ "):
+            with self.subTest(glob=glob[:12]):
+                r = self._grep({"pattern": "x", "glob": glob}, mode="auto")
+                self.assertTrue(output.is_allow(r))
+                self.assertTrue(output.additional_context_of(r))
 
 
 class TestGrepDenyReason(BaseGrep):

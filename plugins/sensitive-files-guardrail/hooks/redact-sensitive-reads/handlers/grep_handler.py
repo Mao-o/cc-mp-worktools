@@ -228,22 +228,31 @@ def _glob_verdict(
     deny の文面には当たった片を出す (``"*.txt,.env"`` は ``.env`` 単独と同じ
     文面と除外の案内になる)。
 
-    0.36.8 までの読み (文字列全体を 1 つの glob として判定) の deny も和に入れる。
-    分けた片がどれも当たらないのに全体では当たる形 (``"credentials,a.json"`` が
-    ``credentials*.json`` に当たる) は、CLI の片では検索されないが、旧版の deny を
-    外さないために deny のまま残す。全体の読みの pause は和に入れなくても同じ:
-    ワイルドカードの文字 (``*?[{``) は区切りではないので、どれかの片に残り、その片が
-    pause 以上になる。
+    0.36.8 までの読み (文字列全体を 1 つの glob として判定) の deny と pause も
+    和に入れる。分けた片がどれも当たらないのに全体では当たる形
+    (``"credentials,a.json"`` が ``credentials*.json`` に当たる) は、CLI の片では
+    検索されないが、旧版の deny を外さないために deny のまま残す。
+
+    ``!`` で始まる片は ripgrep の除外 (``--glob '!x'``) で検索対象を足さないので、
+    片としては判定せず、全体の読みだけが見る (``"*.py,!.env"`` は 0.36.8 と同じ
+    ask、``"!.env"`` 単独は 0.36.8 と同じ deny)。
     """
     verdict = "allow"
     for piece in _split_like_cli(glob):
+        if piece.startswith("!"):
+            # ripgrep の除外 (``--glob '!x'``)。検索対象を足さないので片としては
+            # 判定しない (0.36.8 までの読みは下の全体の判定が残す)
+            continue
         v = _one_glob_verdict(piece, rules)
         if v == "deny":
             return "deny", piece
         if v == "pause":
             verdict = "pause"
-    if _one_glob_verdict(glob, rules) == "deny":
+    whole = _one_glob_verdict(glob, rules)
+    if whole == "deny":
         return "deny", glob
+    if whole == "pause":
+        verdict = "pause"
     return verdict, glob
 
 
@@ -400,14 +409,17 @@ def handle(envelope: dict) -> dict:
             # lenient allow の開示 note は Bash と**同じ絞り**を通す
             # (``core/output.py`` の「載せる対象は全件ではない」契約)。
             # glob だけを渡すので、``*.pem`` には載り ``*.py`` には載らない。
-            # 絞りは空白でしか分けないので、CLI が分けた片も並べて渡す
-            # (``*.pem,*.py`` にも ``*.pem`` と同じく載る。0.36.9)
+            # 絞りは空白でしか分けないので、全体で載らなかったときだけ、CLI が
+            # 分けた片を並べて絞り直す (``*.pem,*.py`` にも ``*.pem`` と同じく
+            # 載る。0.36.9)
             from handlers.bash_handler import _gate_lenient_note
 
+            paused = output.ask_or_allow(M.grep_pause(raw_glob), envelope)
+            gated = _gate_lenient_note(paused, raw_glob, rules)
+            if output.additional_context_of(gated):
+                return gated
             return _gate_lenient_note(
-                output.ask_or_allow(M.grep_pause(raw_glob), envelope),
-                " ".join([raw_glob, *_split_like_cli(raw_glob)]),
-                rules,
+                paused, " ".join(_split_like_cli(raw_glob)), rules
             )
 
     return output.make_allow()
