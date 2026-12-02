@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.4.2
+
+### テスト整理 (挙動の変更なし): suite を速くする (約 42 秒 → 約 29 秒、同じ負荷で測定)
+
+製品のコードは変えていない。ケース数と assert は変えず、テストの組み立てだけを変えた。
+
+- `MainTest` の経路のテスト 10 本 (cd の読みと検査先の選び方) を、新しい `RoutingTest` に移し、hook の起動をやめて `evaluate` を直接呼ぶ形にした。同じ repo の状態のゲートはテストの中で 1 回だけ走らせて結果を写す (鍵は HEAD・未 commit の変更・refs・repo の設定・設定・base。`VPR_MEMO_VERIFY=1` なら毎回本物も走らせて結果を比べる)。hook の入出力の契約 (stdin の JSON・deny の出力・tool の判定・cwd の受け渡し・mode の env) は、subprocess のまま残した `MainTest` の E2E が確かめる
+- `RealShellTest` の実シェル起動を、1 ケース 1 プロセスから、シェル × 起点ごとの 1 プロセスに束ねた (ケースごとに subshell を開いて `eval`)。元の形と束ねた形で全組み合わせの `$PWD` の記録が一致することを確かめた
+- `LastResortTest` の最後の手段の時間を 1 秒から 0.3 秒にした (通る経路は同じ deny)
+- `test_unrelated_command_is_silent` に、Bash 以外の tool が `command` と不備のある repo の `cwd` を持つ入力を足した (`main()` が `tool_name` を見なくなる変更を、この suite のどのテストも検出できなかった)
+- `CommentHandlingTest` の、リテラルだけが違う 3 本を 1 本の表駆動にまとめた (元のテスト名をケースのラベルに残した)
+
 ## 0.4.1
 
 ### テスト整理 (挙動の変更なし): 時間を測るテストは `RUN_TIMING_TESTS=1` のときだけ走らせる

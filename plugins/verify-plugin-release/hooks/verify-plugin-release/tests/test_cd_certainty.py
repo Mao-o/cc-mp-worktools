@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import shlex
 import shutil
 import subprocess
 import tempfile
@@ -816,15 +817,28 @@ class RealShellTest(unittest.TestCase):
     def tearDown(self):
         self._tmp.cleanup()
 
-    def ran(self, shell: list[str], cmd: str, start: Path | None = None, rc: int = 0) -> list[str]:
-        log = self.top / "gh.log"
-        log.unlink(missing_ok=True)
-        env = {"PATH": f"{self.fake}:/usr/bin:/bin", "GHLOG": str(log), "HOME": str(self.top), "RC": str(rc)}
+    def ran_batch(self, shell: list[str], cases: list[tuple[str, int]], start: Path | None = None) -> list[list[str]]:
+        """cases ([(cmd, rc)]) を、シェルを 1 回だけ起動して流す。ケースごとに、偽の gh が走った dir (`$PWD`) の記録を cases の順に返す。
+
+        1 ケース 1 プロセスだと、シェルの起動 (1 回約 10 ms) がケース数 (数百) の分だけかかる。ケースごとに subshell を開き、
+        その中で GHLOG と RC を足して `eval` する (変数・cd・背景ジョブはケースの外に漏れない。構文の誤りも eval の中で止まる)。
+        script の親シェルは cd せず、起点を cwd にして起動する (zsh は起動時に OLDPWD を持ち、bash 3.2 は持たない。親で cd すると
+        `cd -` や `~-` の読みが変わる)。script に変数は定義しない (表のコマンドは未定義の `$x` `$WT` などを前提にしている)。
+        """
+        logs = Path(tempfile.mkdtemp(dir=self.top, prefix="batch-"))
+        lines = []
+        for i, (cmd, rc) in enumerate(cases):
+            lines.append(f"( export GHLOG={shlex.quote(str(logs / f'{i}.log'))} RC={rc}; eval {shlex.quote(cmd)}; wait )")
+        env = {"PATH": f"{self.fake}:/usr/bin:/bin", "HOME": str(self.top)}
         subprocess.run(
-            [*shell, "-c", cmd], cwd=start or self.start, env=env, stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10,
+            [*shell, "-c", "\n".join(lines) + "\n"], cwd=start or self.start, env=env, stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120,
         )
-        return log.read_text().split("\n")[:-1] if log.exists() else []
+        out = []
+        for i in range(len(cases)):
+            log = logs / f"{i}.log"
+            out.append(log.read_text().split("\n")[:-1] if log.exists() else [])
+        return out
 
     def test_listed_dirs_hold_every_real_cwd(self):
         # 数え上げた候補 (__main__._possible_dirs) に、実際に gh が走った dir が必ず入る。候補がどれも plugin repo でなければ
@@ -833,6 +847,7 @@ class RealShellTest(unittest.TestCase):
         bare = self.top / "w" / "bare"  # a も b も無い
         bare.mkdir()
         checked = 0
+        listed_by_start: dict[Path, list[tuple[str, set[str]]]] = {self.start: [], bare: []}
         for cmd in (*MAYBE, *(c for c, _ in LISTED)):
             found, reason = _reading(cmd)
             if reason or len(found) != 1 or found[0].cd_unresolved is None or found[0].cd_history is None:
@@ -842,13 +857,18 @@ class RealShellTest(unittest.TestCase):
                     dirs = entry._possible_dirs(start, found[0].cd_history)
                 if dirs is None:
                     continue
-                listed = {os.path.realpath(d) for d in dirs}
+                listed_by_start[start].append((cmd, {os.path.realpath(d) for d in dirs}))
                 checked += 1
-                for shell in self.shells:
-                    for rc in (0, 1):
-                        with self.subTest(cmd=cmd, start=start.name, shell=shell[0], rc=rc):
-                            self.assertLessEqual({os.path.realpath(p) for p in self.ran(shell, cmd, start, rc)}, listed)
         self.assertGreater(checked, 30)
+        # 実シェルはシェル x 起点ごとに 1 回だけ起動する (ケースごとの起動は ran_batch が束ねる)
+        for shell in self.shells:
+            for start, entries in listed_by_start.items():
+                cases = [(cmd, rc) for cmd, _ in entries for rc in (0, 1)]
+                results = self.ran_batch(shell, cases, start)
+                self.assertEqual(len(results), len(cases))
+                for (cmd, rc), got, (_, listed) in zip(cases, results, (e for e in entries for _ in (0, 1))):
+                    with self.subTest(cmd=cmd, start=start.name, shell=shell[0], rc=rc):
+                        self.assertLessEqual({os.path.realpath(p) for p in got}, listed)
 
     def test_a_place_made_by_an_earlier_command_is_not_missed(self):
         # hook の時点で無い行き先も、同じコマンドの前のほう (mkdir / git clone / git worktree add) が作ると shell はそこに入る。
@@ -912,19 +932,23 @@ class RealShellTest(unittest.TestCase):
         clean()
 
     def test_no_effect_runs_in_the_original_cwd(self):
-        for cmd in NO_EFFECT:
-            for shell in self.shells:
+        for shell in self.shells:
+            results = self.ran_batch(shell, [(cmd, 0) for cmd in NO_EFFECT])
+            self.assertEqual(len(results), len(NO_EFFECT))
+            for cmd, got in zip(NO_EFFECT, results):
                 with self.subTest(cmd=cmd, shell=shell[0]):
-                    self.assertEqual(set(self.ran(shell, cmd)), {str(self.start)})
+                    self.assertEqual(set(got), {str(self.start)})
 
     def test_sure_runs_in_the_composed_dir(self):
-        for cmd, steps in SURE:
-            want = self.start
-            for step in steps:
-                want = want / step
-            for shell in self.shells:
+        for shell in self.shells:
+            results = self.ran_batch(shell, [(cmd, 0) for cmd, _ in SURE])
+            self.assertEqual(len(results), len(SURE))
+            for (cmd, steps), got in zip(SURE, results):
+                want = self.start
+                for step in steps:
+                    want = want / step
                 with self.subTest(cmd=cmd, shell=shell[0]):
-                    self.assertEqual(set(self.ran(shell, cmd)), {str(want)})
+                    self.assertEqual(set(got), {str(want)})
 
 
 if __name__ == "__main__":
