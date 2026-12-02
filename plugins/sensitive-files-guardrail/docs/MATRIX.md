@@ -675,6 +675,7 @@ handler と、`glob` は **Bash の operand glob と同じ三態** (deny /
 | `glob` が literal で機密名 (`.env` / `.npmrc` / `id_rsa`) | **deny** | **deny** | **deny** | **deny** | **deny** |
 | `glob` が dotenv stem に一致しうる (`.env*` / `**/.env` / `.en?` / **`*.env`** / `[.]env` / `?env` / `*env` / `*.envrc` / `sub/*.env`) — **ripgrep (gitignore 流) の意味論で先頭ドットは特別扱いされない** | **deny** | **deny** | **deny** | **deny** | **deny** |
 | `glob` のブレース分岐が上の 2 つに当たる (`{.env,*.py}` / `.en{v,x}` / `{id_rsa,notes.txt}`) | **deny** | **deny** | **deny** | **deny** | **deny** |
+| `glob` を空白・波括弧の外のカンマで分けた片のどれかが上の 3 つに当たる (`*.txt,.env` / `*.py .env` / `.env ` / `.npmrc,` / `*.{txt,py},.env`。`!` で始まる片 (除外) は除く。0.36.9) | **deny** | **deny** | **deny** | **deny** | **deny** |
 | `glob` がそれ以外の**ワイルドカード**を含む (`*.py` / `*.pem` / `id_rsa*` / `*.{ts,tsx}` / `{a,b}`)、および basename 側が `*` / `**` だけの走査 glob (`*` / `src/**` — 絞り込みではなく走査そのものなので、ディレクトリ走査と同じ露出。deny にするとディレクトリ走査より厳しくなり整合しない) | ask | ask | **allow** | ask | **allow** |
 | `glob` が非機密の **literal** (`README.md` / `src/main.py`) | allow | allow | allow | allow | allow |
 | `glob` のブレースが閉じていない / 分岐が上限超 (`{.env,x` / `{a,b}`×9) | ask | ask | **allow** | ask | **allow** |
@@ -705,10 +706,28 @@ handler と、`glob` は **Bash の operand glob と同じ三態** (deny /
 > 全部 literal 非機密 (`{a,b}`) でも ask 止まり (Bash の `cat {a,b}` = ask と
 > 同じ結論)。展開できない形 (閉じていない / `{` が 8 個超 / 分岐 64 超) も ask。
 >
+> **`glob` は Claude Code と同じ片に分けてから判定する** (0.36.9): Claude Code
+> (2.1.334) の Grep は `glob` を空白 (JavaScript の `\s`) で分け、`{` と `}` を含む
+> 片は波括弧の外のカンマで (エスケープと `[...]` の中のカンマは数えない)、それ以外の
+> 片はカンマで分けて、片ごとに `--glob` を ripgrep に渡す。各行の「`glob` が〜」は
+> 片ごとに読み、最も強い結論を採る (`*.py,*.ts` は ask、`README.md,a.txt` は allow)。
+> `!` で始まる片は ripgrep の除外で検索対象を足さないので、片としては判定しない
+> (`*.py,!.env` は ask)。deny の文面と除外の案内は、当たった片を名指す。0.36.8 までは
+> 文字列全体を 1 つの glob と読んでいたので、`*.txt,.env` / `*.py .env` は ask (auto で allow)、`.env ` /
+> `.npmrc,` は全 mode で allow になり、`.env` の一致行が返っていた。明示した `--glob`
+> は `.gitignore` を上書きするので、gitignore 済みの `.env` も返る (nested の claude で
+> 実測。リポジトリの root を走査する Grep は gitignore 済みの `.env` を返さなかった
+> ので、この形はディレクトリ走査より露出が大きい)。文字列全体を 1 つの glob とした
+> ときの deny と ask も和に入れる (`credentials,a.json` は片では当たらないが deny の
+> まま、`!.env` 単独も deny のまま) ので、0.36.8 の deny と ask は外れない。
+>
 > **ディレクトリ走査は allow**: `path` がディレクトリのとき、その配下の機密
 > ファイルの行が検索結果に混ざりうるが deny しない。Bash の `grep -r X .` と
 > 同じ既知の限界として扱う (ここで deny すると `.env` という名前のディレクトリ
 > (venv) がある repo で全検索が止まる)。**`ask` を作らないのはこの経路だけ**。
+> gitignore 済みのファイルは、リポジトリの root を走査する Grep (`path` 無し /
+> `.`) では返らないが、サブディレクトリを `path` に渡した Grep では返る (CLI
+> 2.1.334 で実測。root の `.gitignore` が効いていない)。
 >
 > **lenient allow の開示 note は Bash と同じ絞りを通す**: `glob` が
 > autonomous mode で allow に倒れたとき、`additionalContext` の 1 文
@@ -741,7 +760,7 @@ handler と、`glob` は **Bash の operand glob と同じ三態** (deny /
 > テスト: `tests/test_grep_handler.py` (判定。`TestGrepPath` /
 > `TestGrepPathAsCliExpands` /
 > `TestGrepGlob::test_wildcard_glob_is_ask_or_allow` /
-> `TestGrepGlobBraces`) / `tests/test_e2e.py::TestE2EGrepHandler`
+> `TestGrepGlobBraces` / `TestGrepGlobSplitLikeCli`) / `tests/test_e2e.py::TestE2EGrepHandler`
 > (`__main__` dispatch と `hooks.json` の matcher 登録)。
 
 ## Stop handler

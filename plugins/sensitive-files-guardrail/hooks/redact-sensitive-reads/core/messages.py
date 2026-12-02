@@ -2245,7 +2245,9 @@ def grep_deny(kind: GrepDenyKind, target: str, relpath: str = "") -> str:
     ファイルを開いていないため (path 判定は lstat のみ)、鍵名を出すには
     Read と同じ読込を丸ごと足すことになる。値も鍵名も載せず、Read へ
     誘導する方が reason としても短く済む。``target`` は、``glob`` なら
-    利用者が書いたまま、``path`` なら Grep が検索するパスに展開した後の形
+    Claude Code が ripgrep に渡す片のうち当たったもの (0.36.9、
+    ``handlers.grep_handler._split_like_cli``。片では当たらず文字列全体で当たった
+    ときは書いたまま)、``path`` なら Grep が検索するパスに展開した後の形
     (0.36.8、``core.safepath.expand_like_cli``。basename は既に露出している
     前提 — README「設計上のトレードオフ」)。
     """

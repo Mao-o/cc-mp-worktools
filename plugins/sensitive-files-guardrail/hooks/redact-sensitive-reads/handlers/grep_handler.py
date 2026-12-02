@@ -24,6 +24,9 @@ Grep が実際に呼ばれるのは Windows 既定 / ``--tools`` ``--allowedTool
   (``*.pem`` / ``id_rsa*`` / ``*.env`` / ``*.py``) → **``ask_or_allow``**
   (default=ask / autonomous=allow)。Bash の ``glob_uncertain`` と同じ三態
 - それ以外 (``path`` 未指定 / ディレクトリ / 非機密 literal) → **allow**
+- ``glob`` は Claude Code と同じく空白・波括弧の外のカンマで片に分け、片ごとに
+  上の 3 つを当てて最も強いものを採る (0.36.9。``"*.txt,.env"`` は ``.env`` と
+  同じ deny)
 - 内部例外は ``__main__`` の catch-all が ``ask_or_deny`` に倒す
 
 **``ask`` を作らないのはディレクトリ走査だけ** (0.34.0 のマージ前レビュー
@@ -73,9 +76,19 @@ Edit / Write の ``file_path`` は Claude Code が ``~`` の展開と前後の�
 実行時に同じ展開をしてから検索する (``~/x/keep.pem`` も ``" /abs/keep.pem"``
 もホーム・絶対パスの ``keep.pem`` を検索した)。hook も
 ``core.safepath.expand_like_cli`` で同じ展開をしてから判定する。
+
+``glob`` も**書いたまま**届き、Claude Code は実行時に空白とカンマで分けて、
+片ごとに ``--glob`` で ripgrep に渡す (CLI 2.1.334 の本体の読みと実測、
+0.36.9)。``"*.txt,.env"`` / ``"*.py .env"`` / ``".env "`` は ``--glob .env``
+を含む。hook は ``_split_like_cli`` で同じ分け方をしてから片ごとに判定する
+(``_glob_verdict``)。明示した ``--glob`` は ``.gitignore`` を上書きするので、
+gitignore 済みの ``.env`` は、リポジトリの root の走査では返らないが、この形では
+返る (nested の claude で実測)。
 """
 from __future__ import annotations
 
+import os
+import re
 from pathlib import PurePath
 
 from core import logging as L
@@ -84,7 +97,22 @@ from core import output
 from _shared.matcher import is_sensitive, root_relative
 from _shared.patterns import resolve_path_rule_root, resolve_project_root
 from core.patterns import load_patterns
-from core.safepath import classify, expand_like_cli, normalize
+from core.safepath import _JS_TRIM_CHARS, classify, expand_like_cli, normalize
+
+
+# Claude Code の Grep が glob を分ける空白。JavaScript の ``/\s+/`` の集合で、
+# ``String.prototype.trim`` が落とす 25 文字と同じ (Bun 1.3.13 / Node 24 で全
+# code point を総当たりして一致を確かめた)。Python の ``\s`` は集合が違う
+# (U+FEFF を含まず、U+001C〜U+001F / U+0085 を含む) ので使わない
+_CLI_GLOB_SPACE_RE = re.compile("[" + re.escape(_JS_TRIM_CHARS) + "]+")
+
+# 波括弧を含む片をカンマで分けるときの走査 (CLI 2.1.334 の Grep 本体の正規表現を
+# そのまま写した)。1 つの一致を 1 単位として読み、``{`` / ``}`` / ``,`` の単独の
+# 一致だけを数える。エスケープ (POSIX はバックスラッシュとその次の 1 文字、Windows は
+# ``\,`` だけ) と ``[...]`` の文字クラスは、中のカンマを区切りに数えないために
+# 1 単位として飛ばす。``.`` が改行に一致しない差は、先に空白で分けるので効かない
+_CLI_BRACE_SCAN_POSIX = re.compile(r"\\.|\[[!^]?\]?[^\]]*\]|[{},]")
+_CLI_BRACE_SCAN_WINDOWS = re.compile(r"\\,|\[[!^]?\]?[^\]]*\]|[{},]")
 
 
 # ブレース展開の上限。``{a,b}{c,d}…`` は直積なので、上限を置かないと 2 秒の
@@ -154,8 +182,82 @@ def _expand_braces(glob: str) -> list[str] | None:
     return out
 
 
-def _glob_verdict(glob: str, rules: list[tuple[str, bool]]) -> str:
-    """``tool_input.glob`` の判定を ``"deny"`` / ``"pause"`` / ``"allow"`` で返す。
+def _split_like_cli(glob: str, *, windows: bool = os.name == "nt") -> list[str]:
+    """Claude Code の Grep が ``glob`` を ``--glob`` の片に分ける処理を写す (0.36.9)。
+
+    CLI 2.1.334 の Grep 本体の読み (nested の claude の実測と合う):
+
+    1. 空白 (JavaScript の ``/\\s+/``) で分ける
+    2. ``{`` と ``}`` を両方含む片は、波括弧の外のカンマで分ける (エスケープと
+       ``[...]`` の中のカンマは数えない。``}`` が多くても深さは 0 より下がらない)
+    3. それ以外の片はカンマで分ける
+    4. 空の片を落とす
+
+    ``windows`` は CLI がプラットフォームで切り替えるエスケープの読み (Windows は
+    ``\\`` がパスの区切りなので ``\\,`` だけを 1 組と読む)。CLI はこの後、片の
+    先頭の ``./`` を検索先からの位置に書き換えるが、basename は変わらないので写さない。
+    """
+    scan = _CLI_BRACE_SCAN_WINDOWS if windows else _CLI_BRACE_SCAN_POSIX
+    pieces: list[str] = []
+    for word in _CLI_GLOB_SPACE_RE.split(glob):
+        if "{" in word and "}" in word:
+            depth = 0
+            start = 0
+            for m in scan.finditer(word):
+                token = m.group()
+                if token == "{":
+                    depth += 1
+                elif token == "}":
+                    depth = max(0, depth - 1)
+                elif token == "," and depth == 0:
+                    pieces.append(word[start : m.start()])
+                    start = m.end()
+            pieces.append(word[start:])
+        else:
+            pieces.extend(word.split(","))
+    return [p for p in pieces if p]
+
+
+def _glob_verdict(
+    glob: str, rules: list[tuple[str, bool]]
+) -> tuple[str, str]:
+    """``tool_input.glob`` の判定と、deny の文面に出す glob を返す (0.36.9)。
+
+    Claude Code が ripgrep に渡す片 (``_split_like_cli``) ごとに
+    ``_one_glob_verdict`` を当て、最も強い結論 (deny > pause > allow) を採る。
+    deny の文面には当たった片を出す (``"*.txt,.env"`` は ``.env`` 単独と同じ
+    文面と除外の案内になる)。
+
+    0.36.8 までの読み (文字列全体を 1 つの glob として判定) の deny と pause も
+    和に入れる。分けた片がどれも当たらないのに全体では当たる形
+    (``"credentials,a.json"`` が ``credentials*.json`` に当たる) は、CLI の片では
+    検索されないが、旧版の deny を外さないために deny のまま残す。
+
+    ``!`` で始まる片は ripgrep の除外 (``--glob '!x'``) で検索対象を足さないので、
+    片としては判定せず、全体の読みだけが見る (``"*.py,!.env"`` は 0.36.8 と同じ
+    ask、``"!.env"`` 単独は 0.36.8 と同じ deny)。
+    """
+    verdict = "allow"
+    for piece in _split_like_cli(glob):
+        if piece.startswith("!"):
+            # ripgrep の除外 (``--glob '!x'``)。検索対象を足さないので片としては
+            # 判定しない (0.36.8 までの読みは下の全体の判定が残す)
+            continue
+        v = _one_glob_verdict(piece, rules)
+        if v == "deny":
+            return "deny", piece
+        if v == "pause":
+            verdict = "pause"
+    whole = _one_glob_verdict(glob, rules)
+    if whole == "deny":
+        return "deny", glob
+    if whole == "pause":
+        verdict = "pause"
+    return verdict, glob
+
+
+def _one_glob_verdict(glob: str, rules: list[tuple[str, bool]]) -> str:
+    """1 つの glob の判定を ``"deny"`` / ``"pause"`` / ``"allow"`` で返す。
 
     分岐ごとに Bash operand と**同じ規則**を当て、最も強い結論を採る:
 
@@ -281,9 +383,11 @@ def handle(envelope: dict) -> dict:
             elif cls == "error":
                 uncertain = M.read_ask("io_error")
             if uncertain is not None:
-                if has_glob and _glob_verdict(raw_glob, rules) == "deny":
-                    L.log_info("grep_classify", "glob_match")
-                    return output.make_deny(M.grep_deny("glob", raw_glob))
+                if has_glob:
+                    verdict, target = _glob_verdict(raw_glob, rules)
+                    if verdict == "deny":
+                        L.log_info("grep_classify", "glob_match")
+                        return output.make_deny(M.grep_deny("glob", target))
                 return output.ask_or_deny(uncertain, envelope)
             if cls == "regular":
                 L.log_info("grep_classify", "path_match")
@@ -296,21 +400,26 @@ def handle(envelope: dict) -> dict:
             # allow (モジュール docstring の「ディレクトリ走査」節)。
 
     if has_glob:
-        verdict = _glob_verdict(raw_glob, rules)
+        verdict, target = _glob_verdict(raw_glob, rules)
         if verdict == "deny":
             L.log_info("grep_classify", "glob_match")
-            return output.make_deny(M.grep_deny("glob", raw_glob))
+            return output.make_deny(M.grep_deny("glob", target))
         if verdict == "pause":
             L.log_info("grep_classify", "glob_uncertain")
             # lenient allow の開示 note は Bash と**同じ絞り**を通す
             # (``core/output.py`` の「載せる対象は全件ではない」契約)。
             # glob だけを渡すので、``*.pem`` には載り ``*.py`` には載らない。
+            # 絞りは空白でしか分けないので、全体で載らなかったときだけ、CLI が
+            # 分けた片を並べて絞り直す (``*.pem,*.py`` にも ``*.pem`` と同じく
+            # 載る。0.36.9)
             from handlers.bash_handler import _gate_lenient_note
 
+            paused = output.ask_or_allow(M.grep_pause(raw_glob), envelope)
+            gated = _gate_lenient_note(paused, raw_glob, rules)
+            if output.additional_context_of(gated):
+                return gated
             return _gate_lenient_note(
-                output.ask_or_allow(M.grep_pause(raw_glob), envelope),
-                raw_glob,
-                rules,
+                paused, " ".join(_split_like_cli(raw_glob)), rules
             )
 
     return output.make_allow()
