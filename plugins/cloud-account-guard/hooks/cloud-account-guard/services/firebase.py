@@ -721,6 +721,12 @@ _EMULATORS_START_RE = re.compile(rf"^{_CLI}\s+emulators:start(?=\s|$)")
 # emulator 専用の project の接頭辞 (firebase-tools の demo project。この接頭辞の project では emulator が実在の
 # project の資源に触れない)。
 DEMO_PROJECT_PREFIX = "demo-"
+# 照合の外に出す project の形 (v0.36.14)。firebase-tools が受け付ける project ID の文字 (`lib/command.js` の
+# `validateProjectId`: 英小文字・数字・`-`) だけで書かれた値に限る。`watch` は引数を空白でつないでシェルに渡すので、
+# 値に区切り・空白・引用符・展開の記号があると別のコマンドが走る (`watch firebase emulators:start --project
+# 'demo-x;aws s3 rm ...'` の aws)。書いた値 (alias の名前) と、alias を解決した project の両方に当てる。
+_PROJECT_WORD_RE = re.compile(r"[a-z0-9-]+")
+_DEMO_PROJECT_RE = re.compile(re.escape(DEMO_PROJECT_PREFIX) + r"[a-z0-9-]*")
 
 
 def is_demo_emulator(candidate: str, context, directory: str) -> bool:
@@ -742,16 +748,22 @@ def is_demo_emulator(candidate: str, context, directory: str) -> bool:
     静的に読めたときだけ入り、最後の値が勝つ)。directory はコマンドが走るディレクトリ。次のどれかなら False (照合する側):
     - `emulators:start` でない (`emulators:exec` / `deploy --project demo-x` / `emulators:export`)
     - `--project` / `-P` が無いか、値を静的に読めない (`--project $P`)、短い option の結合形 (`-jP x`) がある
-    - `--project` の値を、project root の `.firebaserc` の alias として解決した project が `demo-` で始まらない
-      (firebase-tools は `--project` を先に alias として解決する。`"demo-x": "real"` の alias なら real で走る)。
+    - `--project` の値が project ID の文字 (英小文字・数字・`-`) 以外を含む (`'demo-x;aws s3 rm ...'` / `demo-X` /
+      `demo-x/..`。`_PROJECT_WORD_RE`)
+    - `--project` の値を、project root の `.firebaserc` の alias として解決した project が `demo-` で始まらないか、
+      `demo-` の後ろに project ID の文字以外を含む (firebase-tools は `--project` を先に alias として解決する。
+      `"demo-x": "real"` の alias なら real で走る。`_DEMO_PROJECT_RE`)。
       `.firebaserc` を firebase-tools と同じ内容に読めると確かめられない (`_read_firebaserc` が None)
     - `--config` のファイルが見つからない (project root を決められない。firebase-tools はコマンドを始めずに失敗する)
+
+    xargs を含む行は dispatcher が照合する側に倒す (`_demo_emulators`。xargs -I は語の一部も置き換えるので、
+    候補の `--project` の値は走る値と限らない)。
     """
     context = context or {}
     if cli_options.COMBINED_SHORT_KEY in context:
         return False
     project = context.get("project")
-    if not isinstance(project, str) or not project:
+    if not isinstance(project, str) or not _PROJECT_WORD_RE.fullmatch(project):
         return False
     if not _EMULATORS_START_RE.match(candidate):
         return False
@@ -767,7 +779,7 @@ def is_demo_emulator(candidate: str, context, directory: str) -> bool:
     projects = _read_firebaserc(root)
     if projects is None:
         return False
-    return _resolve_alias(projects, project).startswith(DEMO_PROJECT_PREFIX)
+    return _DEMO_PROJECT_RE.fullmatch(_resolve_alias(projects, project)) is not None
 
 
 def get_active_account(project_dir: str) -> str | None:

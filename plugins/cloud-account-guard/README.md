@@ -964,6 +964,10 @@ firebase-tools は symlink を解かないパスで切替先を探すため。[�
     `.firebaserc` の alias として解決した project が `demo-` で始まらない (`"demo-x": "my-real-project"` の alias なら
     実在の project で走る)。`.firebaserc` を firebase-tools と同じ内容に読めると確かめられない、`--config` のファイルが
     無い、作業ディレクトリを変える wrapper (`sudo -D <dir>`) の中で走る
+  - `--project` の値か alias の解決先が project ID の形 (英小文字・数字・`-`) でない (`'demo-x;aws s3 rm ...'` / `demo-X` /
+    `demo-x/..`)。`watch` は引数を空白でつないでシェルに渡すので、値の区切りの後ろが別のコマンドとして走る
+  - 行に語として `xargs` がある (`echo real | xargs -I demo-x firebase emulators:start --project demo-x`)。`xargs -I` / `-J` は
+    語の一部も標準入力の値に置き換えるので、hook が読む `--project` の値は走る値と限らない (別の段の xargs でも検証する)
   - `emulators:start` 以外 (`firebase deploy --project demo-x` / `emulators:export` など)。`emulators:exec` は
     `--project demo-x` でも検証する: firebase-tools は exec のスクリプトをシェルで起動するが、hook はスクリプトの中身を
     候補にしない。スクリプトの語はその行に書かれるとは限らず、xargs が後ろに足す語

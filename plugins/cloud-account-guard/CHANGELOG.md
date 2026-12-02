@@ -36,6 +36,10 @@
 - 従来どおり照合する形: `--project` が無い・値を静的に読めない・短い option の結合形 (`-jP x`) がある、`.firebaserc` を
   firebase-tools と同じ内容に読めると確かめられない、`--config` のファイルが無い、作業ディレクトリを変える wrapper
   (`sudo -D <dir>`) の中、`emulators:start` 以外 (`deploy --project demo-x` / `emulators:export`)
+- `--project` の値と alias の解決先の両方が project ID の形 (英小文字・数字・`-`) のときだけ外に出す。`watch` は引数を空白で
+  つないでシェルに渡すので、`watch firebase emulators:start --project 'demo-x;aws s3 rm s3://b/k'` は aws も走る (0.36.13 と同じく照合する)
+- 行に語として `xargs` があれば照合する。`echo real | xargs -I demo-x firebase emulators:start --project demo-x` は xargs -I が
+  語の一部も置き換えるので real で走るが、hook の候補 (xargs を剥がした後) からは見えない (どの段の xargs かは見ない)
 - `emulators:exec` は `--project demo-x` でも照合する (0.36.13 と同じ)。firebase-tools は exec のスクリプトをシェルで起動するが、
   hook はスクリプトの中身を候補にしない (`firebase emulators:exec --project demo-x 'aws s3 rm ...'` の aws は firebase の照合で
   しか止まらない)。スクリプトの語はその行に書かれるとは限らず、xargs が後ろに足す語
@@ -65,8 +69,11 @@
   - emulator の形 37 種 (上の 29 種に、`--` 付きの形・スクリプトの無い `emulators:exec`・次の語を値に取る option の後ろに
     `--project` を置いた形などを足した) に、上の前置きと、引数の語を後ろに足す・置き換える前置き 7 種 (`xargs` /
     `xargs -0` / `xargs -a f` / `printf ... | xargs -0` / `xargs -n 1` / `xargs -I X` / `xargs -J X`) を組み合わせた
-    7,684 形: deny → 非deny は全部 demo project の `emulators:start` の形 (世界ごとに 160〜1,139 形)。`emulators:exec` の形は、
-    どの世界でも 0.36.13 と同じ判定
+    7,684 形に、`--project` の値に区切り・空白・引用符・展開の記号・大文字・`/..` を混ぜた形 (`emulators:start` の 9 種 ×
+    上の前置き・watch・`sh -c`) と、`xargs -I` / `-J` / `--replace` で値を置き換える前置き 13 種を足した 17,158 形:
+    deny → 非deny は、xargs を含まない行で、値が project ID の形の demo project を指す `emulators:start` (世界ごとに
+    256〜1,469 形) と、watch の中で `--project` の値以外の語に区切りを置いた 4 形 (6 つの世界)。非deny → deny と
+    自動切替の回数の違いは 0。`emulators:exec` の形は、どの世界でも 0.36.13 と同じ判定
 - 実測 (偽の sudo (0.36.12 と同じ env_reset の模型) と偽の CLI。bash 3.2 と zsh -f):
   - 非deny → deny と allow → 警告の 466 形は、どれも sudo の後ろの CLI が見る identity の値が、変数・読むファイルを変えた 2 回で
     同じで、hook の値と違った (両シェル)

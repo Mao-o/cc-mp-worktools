@@ -8,6 +8,8 @@ demo project は emulator 専用で、firebase-tools は実在の project の資
 読めない形、`emulators:start` でない形 (`deploy --project demo-x` / `emulators:exec` など)、起動したリポジトリの外。
 `emulators:exec` は demo- でも照合する: hook の分解は exec のスクリプトの中身を候補にせず、スクリプトの語は xargs が後ろに
 足す語や置き換える語にもなる (候補の文字列から見分けられない)。
+`--project` の値 (と alias の解決先) が project ID の形 (英小文字・数字・`-`) でない形も照合する: watch は引数を空白でつないで
+シェルに渡すので、値の区切りの後ろが走る。xargs を含む行も照合する: xargs -I / -J は語の一部も標準入力の値に置き換える。
 """
 from __future__ import annotations
 
@@ -57,6 +59,9 @@ DEMO = [
     "firebase emulators:start --project real --project demo-x",
     "cd sub && firebase emulators:start --project demo-x",
     "firebase emulators:start --project demo-x > emu.log 2>&1",
+    "firebase emulators:start --project demo-1-2",
+    # 語の一部に xargs を含むだけ (語としての xargs ではない)
+    "firebase emulators:start --project demo-xargs",
 ]
 # 照合する側に残す形 (0.36.13 と同じく、どの世界でも deny)
 STAYS = [
@@ -87,6 +92,34 @@ STAYS = [
     "cat cmds.txt | xargs -I X firebase emulators:exec --project demo-x X",
     # 作業ディレクトリを変える wrapper の中 (どの project root か決められない)
     "sudo -D sub firebase emulators:start --project demo-x",
+] + [
+    # 値が project ID の形 (英小文字・数字・`-`) でない。watch は引数を空白でつないで `sh -c` に渡すので、区切りの後ろが走る
+    prefix + "firebase emulators:start --project " + value
+    for prefix in ("", "watch ")
+    for value in (
+        "'demo-x;aws s3 rm s3://b/k'", "'demo-x && aws s3 rm s3://b/k'", "'demo-x|aws s3 rm s3://b/k'",
+        "'demo-x\naws s3 rm s3://b/k'", "demo-x\\;aws\\ s3\\ rm\\ s3://b/k", "'demo-x '", "'demo-x*'", "'demo-x>log'",
+        "demo-x~", "demo-X", "demo-x/..",
+    )
+] + [
+    "watch firebase emulators:start -P 'demo-x;aws s3 rm s3://b/k'",
+    "watch firebase --project='demo-x;aws s3 rm s3://b/k' emulators:start",
+    # xargs を含む行。xargs -I / -J は語の一部も標準入力の値に置き換える (project は real になる)
+    "echo real | xargs -I demo-x firebase emulators:start --project demo-x",
+    "echo real | xargs -Idemo-x firebase emulators:start -Pdemo-x",
+    "echo real | xargs --replace=demo-x firebase --project demo-x emulators:start",
+    "echo real | xargs -J demo-x firebase emulators:start --project demo-x",
+    "echo real | xargs -0 -I demo-x firebase emulators:start --project demo-x",
+    "xargs -a ids.txt -I demo-x firebase emulators:start --project demo-x",
+    "echo real | xargs -I demo-x npx firebase-tools emulators:start --project demo-x",
+    "echo real | /usr/bin/xargs -I demo-x firebase emulators:start --project demo-x",
+    "echo real | \\xargs -I demo-x firebase emulators:start --project demo-x",
+    "echo real | sudo xargs -I demo-x firebase emulators:start --project demo-x",
+    "echo real | timeout 5 xargs -I demo-x firebase emulators:start --project demo-x",
+    "echo real | (xargs -I demo-x firebase emulators:start --project demo-x)",
+    "watch 'echo real | xargs -I demo-x firebase emulators:start --project demo-x'",
+    # 別のセグメントの xargs でも照合する (どの候補の前置きかは見ない。止めすぎは許す)
+    "echo a | xargs echo; firebase emulators:start --project demo-x",
 ]
 # 照合する側に残す形のうち、固定のある世界では 0.36.12 も固定で通していた形 (値を静的に読めない `--project` は固定のまま)
 STAYS_UNPINNED = [
@@ -193,6 +226,24 @@ class AliasResolutionTests(_Base):
                 self.assertEqual(self._dispatch("firebase emulators:start --project local"), "allow")
                 self.assertEqual(self._dispatch("firebase emulators:start --project real"), "deny")
 
+    def test_alias_name_and_target_must_be_project_ids(self):
+        """書いた値 (alias の名前) と解決先の両方が project ID の形のときだけ外す。"""
+        # `//` を含む `.firebaserc` は確かめられない側 (`_read_firebaserc` が None) に倒れるので、値に `//` を書かない
+        self._rc(self.project_dir, json.dumps({"projects": {
+            "local;aws s3 rm b": "demo-local", "upper": "demo-X", "semi": "demo-x;aws s3 rm b",
+            "local": "demo-local"}}))
+        for world in WORLDS:
+            self._world(world)
+            for command in (
+                "watch firebase emulators:start --project 'local;aws s3 rm b'",
+                "firebase emulators:start --project upper",
+                "watch firebase emulators:start --project semi",
+            ):
+                with self.subTest(world=world, command=command):
+                    self.assertEqual(self._dispatch(command), "deny")
+            with self.subTest(world=world):
+                self.assertEqual(self._dispatch("watch firebase emulators:start --project local"), "allow")
+
     def test_unconfirmed_firebaserc_is_verified(self):
         """固定のある世界は、確かめられない `.firebaserc` でも 0.36.12 と同じく固定のまま (`is_pinned`) なので外す。"""
         self._rc(self.project_dir, '{"projects": {"default": "p"}} // comment')
@@ -248,17 +299,49 @@ class UnitTests(unittest.TestCase):
                 with self.subTest(candidate=candidate):
                     self.assertFalse(firebase.is_demo_emulator(candidate, ctx, d))
 
+    def test_project_must_be_a_project_id(self):
+        """値も alias の解決先も、英小文字・数字・`-` だけで書かれた demo- の project のときだけ True。"""
+        with tempfile.TemporaryDirectory() as d:
+            start = "firebase emulators:start"
+            for project in ("demo-x", "demo-1-2", "demo-"):
+                with self.subTest(project=project):
+                    self.assertTrue(firebase.is_demo_emulator(start, {"project": project}, d))
+            for project in (
+                "demo-x;aws s3 rm s3://b/k", "demo-x $(aws s3 rm s3://b/k)", "demo-x\naws", "demo-X", "demo-x/..",
+                "demo-x ", " demo-x", "demo-x\t", "demo-x'", "demo_x", "", "xdemo-x", "demo",
+            ):
+                with self.subTest(project=project):
+                    self.assertFalse(firebase.is_demo_emulator(start, {"project": project}, d))
+
+    def test_mentions_xargs(self):
+        for command in (
+            "echo real | xargs -I demo-x firebase emulators:start --project demo-x", "/usr/bin/xargs firebase",
+            "\\xargs firebase", "sudo xargs firebase", "a|xargs firebase", "(xargs firebase)", "xargs",
+            # 引用符・`\` で区切った綴りもシェルは xargs にする
+            "xa''rgs firebase", "'xargs' firebase", '"xargs" firebase', "x\\args firebase",
+        ):
+            with self.subTest(command=command):
+                self.assertTrue(dispatcher._mentions_xargs(command))
+        for command in (
+            "firebase emulators:start --project demo-xargs", "gxargs firebase", "xargs2 firebase", "xargs_x",
+            "firebase emulators:start --project demo-x", "a.xargs", "xargs.sh",
+        ):
+            with self.subTest(command=command):
+                self.assertFalse(dispatcher._mentions_xargs(command))
+
     def test_undecidable_directories_and_errors_are_verified(self):
         svc = mock.Mock()
         svc.is_demo_emulator = mock.Mock(return_value=True)
         cands = [("c", "c")]
-        self.assertTrue(dispatcher._demo_emulators(svc, cands, {}, {"/d"}))
+        self.assertTrue(dispatcher._demo_emulators(svc, cands, {}, {"/d"}, "c"))
         for directories in (None, set(), {None}, {"/d", None}):
             with self.subTest(directories=directories):
-                self.assertFalse(dispatcher._demo_emulators(svc, cands, {}, directories))
+                self.assertFalse(dispatcher._demo_emulators(svc, cands, {}, directories, "c"))
+        # xargs を含む行 (どの候補の前置きかは見ない)
+        self.assertFalse(dispatcher._demo_emulators(svc, cands, {}, {"/d"}, "echo a | xargs -I c c"))
         svc.is_demo_emulator = mock.Mock(side_effect=OSError("x"))
-        self.assertFalse(dispatcher._demo_emulators(svc, cands, {}, {"/d"}))
-        self.assertFalse(dispatcher._demo_emulators(object(), cands, {}, {"/d"}))
+        self.assertFalse(dispatcher._demo_emulators(svc, cands, {}, {"/d"}, "c"))
+        self.assertFalse(dispatcher._demo_emulators(object(), cands, {}, {"/d"}, "c"))
 
 
 if __name__ == "__main__":

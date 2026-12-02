@@ -257,7 +257,9 @@ builder の `show` は `[match]` / `[mismatch]` を出すのに bool が要る�
   `services/firebase.py` の `is_demo_emulator` を確かめる (`_demo_emulators`。ディレクトリを決められなければ照合する側)。
   `emulators:exec` は demo- でも照合の外に出さない。スクリプトの中身は候補にならず、スクリプトの語は xargs が後ろに
   足す語・置き換える語にもなる (`... | xargs firebase emulators:exec --project demo-x`) ので、候補の文字列から
-  スクリプトを決められない
+  スクリプトを決められない。`emulators:start` も、`--project` の値と alias の解決先が project ID の形
+  (`[a-z0-9-]`) でない形 (`watch` が値をシェルに読み直させる) と、行に語として xargs がある形 (`xargs -I` は語の一部も
+  置き換えるが、分解は xargs を剥がした記録を持たない) は照合の外に出さない
 
 ### 切替 + 書込の連結 (`_unexpected_switch_before_write`) — v0.15.0
 
