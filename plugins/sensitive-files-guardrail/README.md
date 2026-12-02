@@ -394,6 +394,11 @@ path 形を既定に、basename 形を併記して案内する。
   `!` で始まる片は ripgrep の除外なので、片としては判定しない。Claude Code は片ごとに
   `--glob` を ripgrep に渡し、明示した `--glob` は `.gitignore` を上書きする。gitignore 済みの `.env` は、リポジトリの root の走査では返らないが、
   この形では返っていた
+- 片は ripgrep と同じくバックスラッシュのエスケープを解いた形でも判定する (0.36.10。
+  macOS / Linux のみ): ripgrep は `\.npmrc` / `.np\mrc` を `.npmrc` と、`*\.env` を
+  `*.env` と読むので、それぞれと同じ deny。ワイルドカード・波括弧・文字クラスの記号の
+  前のエスケープ (`\*.env`) と文字クラスの中は解かない (解くと ripgrep より広く読む)。
+  解く前の形の判定も和に入れるので、0.36.9 の deny と ask は外れない
 
 ブレース展開 (`{a,b}`) は**分岐ごとに**判定して最も強い結論を採る
 (`{.env,*.py}` → deny)。Bash 側に同等の機構は無い (`{` は hard-stop として
@@ -657,7 +662,10 @@ repo に commit できる (0.32.0):
    `path` / `glob` が機密名を指すときだけ deny し、判定できない `glob` は
    `ask_or_allow` に倒す (上の `PreToolUse(Grep)` 節)。ディレクトリ走査で
    配下の機密ファイルの行が返る経路は
-   Bash の `grep -r X .` と同じ既知の限界。`Glob` (パス列挙のみで内容を返さない)
+   Bash の `grep -r X .` と同じ既知の限界。gitignore 済みのファイルは、リポジトリの
+   root を走査する Grep (`path` 無し / `.`) では返らないが、サブディレクトリを `path` に
+   渡した Grep では返る (CLI 2.1.334 で実測。root の `.gitignore` が効いていない)。
+   `Glob` (パス列挙のみで内容を返さない)
    と `NotebookEdit` (`edits` の形状が違う) には発火しない。補うには Claude Code
    本体の `permissions.deny` に `Read(<path>)` ルールを追加する (公式仕様上
    best-effort で Grep / Glob にも適用される。`Glob(...)` という形の path rule は
