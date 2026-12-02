@@ -838,6 +838,14 @@ def _outside_error(root: Path | None, *, stops: bool) -> str:
     )
 
 
+# 期待値のファイルが無い世界で、外で走るのは QUERY だけだが、同じ行に QUERY 以外 (固定で照合を
+# 省いた write など) があって止めるときに、外の文に添える (v0.36.15)。
+_OUTSIDE_QUERY_BESIDE_OTHERS = (
+    "外で走るのはリモート read のみですが、同じ行にリモート read 以外のコマンドがあるため止めます。"
+    "リモート read 以外のコマンドと分けて実行すれば、外のリモート read は警告だけで通ります。"
+)
+
+
 def _unresolved_context_error(svc, cands, *, stops: bool) -> str:
     """`resolve_context` が context を決められなかったときの文 (v0.28.0)。"""
     tail = "" if stops else "\n(リモート read のみのコマンドなので実行は止めません)"
@@ -1194,14 +1202,16 @@ def _dispatch_impl(
         # 期待値のファイルがどこにも無くても、起動リポジトリの中でディレクトリ単位の
         # 固定が効いている service は止めない (v0.19.0)。外で走る target は固定の有無を
         # 判定できない (hook の env は起動ディレクトリのもの) ので止める。
-        outside_problems: list[str] = []
+        # 外で走る target ごとに、止める側 (tier が QUERY 以外) か。止めるかどうかは文面の部分文字列
+        # (「リモート read のみ」) ではなくこの値で数える (v0.36.15)。外の文面には起動したリポジトリの
+        # パスが入るので、その名前に同じ語があると、外で走る WRITE の文も QUERY に数えていた。
+        outside_stops: list[bool] = []
         remaining = []
         for t in targets:
             svc, cands, inline_env, ctx, tier = t
             dirs = _target_dirs(cands, seg_dirs)
-            stops_t = tier != tiers.QUERY
             if not all(workdir.is_inside(d, launch_root) for d in dirs):
-                outside_problems.append(_outside_error(launch_root, stops=stops_t))
+                outside_stops.append(tier != tiers.QUERY)
                 continue
             if _pinned(
                 svc, inline_env, cands, env_changes, pin_dirs(cands), trace, context=ctx,
@@ -1210,20 +1220,31 @@ def _dispatch_impl(
                 continue
             remaining.append(t)
         if not remaining:
-            if outside_problems:
-                return _decide(
-                    pre_file_mode,
-                    "\n\n".join(dict.fromkeys(outside_problems)),
-                    mode_notes,
-                    query_warn=all(
-                        tier == tiers.QUERY for *_r, tier in targets
-                    ),
-                )
+            if outside_stops:
+                # 照合に残った target が無い行は、行の全 target (固定や固定の操作で照合の外に出た target
+                # も数える) が QUERY なら警告だけで通し、そうでなければ止める。照合に残った target が
+                # ある行 (下) と、期待値のファイルがある世界は、照合の外に出た target を数えない。その
+                # ため、ここで止める行 (固定した WRITE と外の QUERY) は、ファイルがある世界では
+                # (`"$readonly": "deny"` が無ければ) 警告で通る。
+                # 止めるときの文面は、外の target が QUERY でも止める側の文にする (v0.36.15。0.36.14 までは
+                # 「リモート read のみのコマンドなので実行は止めません」だけで deny していた)。
+                query_warn = all(tier == tiers.QUERY for *_r, tier in targets)
+                body = _outside_error(launch_root, stops=not query_warn)
+                if not query_warn and not any(outside_stops):
+                    body += "\n" + _OUTSIDE_QUERY_BESIDE_OTHERS
+                return _decide(pre_file_mode, body, mode_notes, query_warn=query_warn)
             return _notes_only(mode_notes)
         targets = remaining
-        query_only = all(tier == tiers.QUERY for _svc, *_r, tier in targets) and all(
-            "リモート read のみ" in p for p in outside_problems
+        query_only = (
+            all(tier == tiers.QUERY for _svc, *_r, tier in targets) and not any(outside_stops)
         )
+        # deny の本文には止める側の外の文だけを入れ、通すときは止めない側の文だけを入れる
+        # (期待値のファイルがある世界の errors / query_errors と同じ。v0.36.15。0.36.14 までは外の target
+        # ごとに文を作り、deny の本文に外の QUERY の「止めません」を混ぜていた)。
+        if query_only:
+            outside_problems = [_outside_error(launch_root, stops=False)] if outside_stops else []
+        else:
+            outside_problems = [_outside_error(launch_root, stops=True)] if any(outside_stops) else []
         hints = [getattr(svc, "SETUP_HINT", "") for svc, *_rest in targets]
         hint_block = "\n".join(h for h in hints if h)
         # 文面は tier で分ける。QUERY だけのときは allow するので、そこに
