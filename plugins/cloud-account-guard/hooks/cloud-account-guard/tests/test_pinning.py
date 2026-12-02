@@ -425,6 +425,107 @@ class TestOutsideLaunchRepository(_Base):
         self.assertIsNone(dispatch(f"cd {self.other_dir} && gh auth status", str(self.project_dir)))
 
 
+class TestOutsideWithoutAccountsFile(_Base):
+    """期待値のファイルが無い世界で、照合の外に出た target と、外で走る target が同じ行に並ぶ形 (v0.36.15)。
+
+    判定は変えない: 警告だけで通すのは行の全 target が QUERY のとき。固定 (または固定の操作) で照合の外に出た
+    WRITE と、外で走る QUERY が並ぶ行は止める (外で走るコマンドを hook がシェルと同じに読み切れないため。
+    `watch aws s3 ls \\; aws s3 rm ...` の 2 つ目は QUERY の 1 候補に見える)。0.36.14 までは、この deny の文面が
+    外の QUERY の「止めません」だけだった。文面を判定に揃えた。
+    """
+
+    _NO_STOP = "実行は止めません"
+    _STOP = "起動し直して実行してください"
+
+    def _record_firebase_use(self, project_dir: Path) -> None:
+        store = Path(os.environ["XDG_CONFIG_HOME"]) / "configstore"
+        store.mkdir(parents=True, exist_ok=True)
+        (store / "firebase-tools.json").write_text(
+            json.dumps({"activeProjects": {str(project_dir.resolve()): "my-proj"}}),
+            encoding="utf-8",
+        )
+
+    def _assert_warns_without_stopping(self, result):
+        self.assertIsNotNone(result)
+        self.assertNotEqual(_decision(result), "deny")
+        context = result["hookSpecificOutput"].get("additionalContext", "")
+        self.assertIn("リモート read のみのコマンドなので" + self._NO_STOP, context)
+        self.assertNotIn(self._STOP, context)
+
+    def _assert_denies_with_a_stopping_reason(self, result):
+        self.assertIsNotNone(result)
+        self.assertEqual(_decision(result), "deny")
+        reason = _reason(result)
+        # deny の文面に止める文があり、「止めません」の文が無い
+        self.assertIn(self._STOP, reason)
+        self.assertNotIn(self._NO_STOP, reason)
+        return reason
+
+    def test_pinned_write_inside_and_query_outside_denies_with_a_stopping_reason(self):
+        """チケットの再現: 固定で照合の外に出た WRITE と、外で走る QUERY。止める理由を文面に書く。"""
+        self._env(CLOUDSDK_CORE_ACCOUNT="a@example.com")
+        self._record_firebase_use(self.project_dir)
+        for command in (
+            f"firebase deploy && cd {self.other_dir} && aws s3 ls",
+            f"gcloud run deploy && cd {self.other_dir} && aws s3 ls",
+            f"cd {self.other_dir} && gh pr list && cd {self.project_dir} && firebase deploy",
+            # 外で走るのが QUERY の 1 候補に見えるが、watch のシェルが 2 つ目の aws (WRITE) も走らせる形
+            f"firebase deploy && cd {self.other_dir} && watch aws s3 ls \\; aws s3 rm s3://b/x",
+        ):
+            with self.subTest(command=command):
+                reason = self._assert_denies_with_a_stopping_reason(dispatch(command, str(self.project_dir)))
+                self.assertIn("同じ行にリモート read 以外のコマンドがあるため止めます", reason)
+
+    def test_pin_action_inside_and_query_outside_denies_with_a_stopping_reason(self):
+        """固定の操作 (`firebase use <x>`) は、固定の無い世界でも照合の外に出る。"""
+        result = dispatch(f"firebase use my-proj && cd {self.other_dir} && aws s3 ls", str(self.project_dir))
+        reason = self._assert_denies_with_a_stopping_reason(result)
+        self.assertIn("同じ行にリモート read 以外のコマンドがあるため止めます", reason)
+
+    def test_parts_alone_keep_their_decisions(self):
+        """分けて実行すれば通る (文面の案内どおり): 固定した WRITE は通し、外の QUERY は警告だけで通す。"""
+        self._env(CLOUDSDK_CORE_ACCOUNT="a@example.com")
+        self.assertIsNone(dispatch("gcloud run deploy", str(self.project_dir)))
+        self._assert_warns_without_stopping(dispatch(f"cd {self.other_dir} && aws s3 ls", str(self.project_dir)))
+        self._assert_warns_without_stopping(
+            dispatch(f"cd {self.other_dir} && aws s3 ls && gh pr list", str(self.project_dir))
+        )
+
+    def test_write_outside_denies_with_one_stopping_reason(self):
+        """外の WRITE と外の QUERY が並ぶ行は、外の文を止める側の 1 つにする (「止めません」を混ぜない)。"""
+        self._env(CLOUDSDK_CORE_ACCOUNT="a@example.com")
+        for command in (
+            f"gcloud run deploy && cd {self.other_dir} && aws s3 rm s3://b/x",
+            f"gcloud run deploy && cd {self.other_dir} && aws s3 ls && gh pr create",
+            f"gcloud run deploy && cd {self.other_dir} && gh pr create && aws s3 ls",
+            f"firebase use my-proj && cd {self.other_dir} && gcloud run deploy",
+            f"cd {self.other_dir} && aws s3 ls && gh pr create",
+        ):
+            with self.subTest(command=command):
+                reason = self._assert_denies_with_a_stopping_reason(dispatch(command, str(self.project_dir)))
+                self.assertEqual(reason.count("起動したリポジトリ"), 1)
+                # 外で WRITE が走るので、「外はリモート read のみ」の文を添えない
+                self.assertNotIn("外で走るのはリモート read のみ", reason)
+
+    def test_launch_root_named_like_the_query_text_does_not_relax(self):
+        """起動したリポジトリの名前が「リモート read のみ」を含んでも、外の WRITE は止める。
+
+        外の文面には起動したリポジトリのパスが入る。照合に残った target が QUERY だけのとき、0.36.14 は文面の
+        部分文字列で外の tier を数えていたので、外の WRITE の文も QUERY に数えて警告だけで通していた。
+        """
+        project_dir = self.tmp / "repo リモート read のみ x"
+        (project_dir / ".git").mkdir(parents=True)
+        self._env(CLAUDE_PROJECT_DIR=str(project_dir))
+        # 照合に残った target が QUERY だけ (aws は未固定) で、外で WRITE が走る
+        result = dispatch(f"aws s3 ls && cd {self.other_dir} && gcloud run deploy", str(project_dir))
+        self.assertEqual(_decision(result), "deny")
+        self.assertIn(self._STOP, _reason(result))
+        # 対照: 外で走るのも QUERY なら、警告だけで通す
+        result = dispatch(f"aws s3 ls && cd {self.other_dir} && gh pr list", str(project_dir))
+        self.assertIsNotNone(result)
+        self.assertNotEqual(_decision(result), "deny")
+
+
 if __name__ == "__main__":
     unittest.main()
 
