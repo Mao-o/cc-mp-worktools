@@ -75,7 +75,9 @@ class MainTest(unittest.TestCase):
     def test_incomplete_release_is_denied(self):
         write(self.root, "plugins/alpha/hooks/alpha/__main__.py", "print('x')\n")
         commit_all(self.root, "change without bump")
-        out = run_hook(bash("gh pr create -t x -b y", self.root))
+        # 改行の後ろの gh: main() が複数行の command をそのまま evaluate に渡すことも、ここで確かめる
+        # (経路のテスト RoutingTest は evaluate を直接呼ぶので、複数行の入力が main() を通るのはここだけ)
+        out = run_hook(bash("git status\ngh pr create -t x -b y", self.root))
         self.assertEqual(self.decision(out), "deny")
         reason = out["hookSpecificOutput"]["permissionDecisionReason"]
         self.assertIn("version[alpha]", reason)
@@ -266,7 +268,7 @@ MEMO_VERIFY = os.environ.get("VPR_MEMO_VERIFY") == "1"
 
 
 def _gate_snapshot(rep):
-    return (rep.base, [(r.check, r.status, r.detail) for r in rep.results], list(rep.notes), rep.failed)
+    return (rep.base, rep.branch, [(r.check, r.status, r.detail) for r in rep.results], list(rep.notes), rep.failed)
 
 
 class RoutingTest(HermeticGitTestCase):
@@ -293,30 +295,38 @@ class RoutingTest(HermeticGitTestCase):
         self.addCleanup(env.stop)
         for name in ("VERIFY_PLUGIN_RELEASE_MODE", "GH_HOST", "GH_REPO", "CDPATH"):
             os.environ.pop(name, None)
-        self.gate_calls = 0
-        self.real_gate_calls = 0
         real = self.mod.gate.run_gate
         cache: dict = {}
+        # memo の中で例外を投げると、製品の `_evaluate_one` の `except Exception` が deny に変えて握る (deny を期待するテストが通る)。
+        # 鍵を作れなかったことと検証版の食い違いはここに記録し、evaluate から戻った後の hook() で落とす
+        self.memo_errors: list[str] = []
 
         def memo(root, cfg, dl, base_hint=None, **kwargs):
-            self.gate_calls += 1
-            # 結果を決めるのは repo の状態。status を鍵に入れないと、途中で repo の中に作ったファイルが結果を変えても気付けない
-            key = (
-                str(root),
-                sh(root, "rev-parse", "HEAD"),
-                sh(root, "status", "--porcelain"),
-                sh(root, "for-each-ref"),
-                sh(root, "config", "--local", "--list"),
-                repr(cfg),
-                base_hint,
-            )
+            try:
+                # 結果を決めるのは repo の状態。status を鍵に入れないと、途中で repo の中に作ったファイルが結果を変えても気付けない。
+                # status は変わったファイルの名前しか持たないので、追跡中のファイルの内容は diff で、今の branch 名は abbrev-ref で見る
+                key = (
+                    str(root),
+                    sh(root, "rev-parse", "HEAD"),
+                    sh(root, "rev-parse", "--abbrev-ref", "HEAD"),
+                    sh(root, "status", "--porcelain"),
+                    sh(root, "diff", "HEAD", "--binary"),
+                    sh(root, "for-each-ref"),
+                    sh(root, "config", "--local", "--list"),
+                    repr(cfg),
+                    base_hint,
+                )
+            except Exception as e:
+                self.memo_errors.append(f"ゲートの鍵を作れない: {e!r}")
+                raise
             if key not in cache or MEMO_VERIFY:
-                self.real_gate_calls += 1
                 rep = real(root, cfg, dl, base_hint=base_hint, **kwargs)
-                if key in cache:
-                    self.assertEqual(_gate_snapshot(rep), _gate_snapshot(cache[key]), "覚えたゲートの結果が本物と食い違う")
-                else:
+                if key not in cache:
                     cache[key] = copy.deepcopy(rep)
+                elif _gate_snapshot(rep) != _gate_snapshot(cache[key]):
+                    self.memo_errors.append(
+                        f"覚えたゲートの結果が本物と食い違う: {_gate_snapshot(cache[key])!r} != {_gate_snapshot(rep)!r}"
+                    )
             return copy.deepcopy(cache[key])  # 呼び出し側が notes に追記するので、覚えた値は渡さない
 
         patcher = mock.patch.object(self.mod.gate, "run_gate", memo)
@@ -327,7 +337,11 @@ class RoutingTest(HermeticGitTestCase):
         return None if out is None else out["hookSpecificOutput"].get("permissionDecision")
 
     def hook(self, command: str, cwd: Path) -> dict | None:
-        return self.mod.evaluate(command, str(cwd))
+        out = self.mod.evaluate(command, str(cwd))
+        if self.memo_errors:
+            errors, self.memo_errors[:] = list(self.memo_errors), []
+            self.fail("\n".join(errors))
+        return out
 
     def test_composed_cd_follows_links_like_the_shell(self):
         write(self.root, "plugins/alpha/hooks/alpha/__main__.py", "print('x')\n")

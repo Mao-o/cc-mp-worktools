@@ -188,12 +188,12 @@ class CommentHandlingTest(unittest.TestCase):
         self.assertEqual(find_invocations("git status # gh pr create\ngit diff"), [])
 
     def test_option_after_a_hash_is_not_swallowed(self):
-        # ラベルは統合前のテスト名。`#` の後ろの `--base dev` が、コメントに巻き込まれずに読まれる
+        # ラベルは統合前のテスト名そのもの。`#` の後ろの `--base dev` が、コメントに巻き込まれずに読まれる
         cases = {
-            "option_after_comment_line": "git status # c\ngh pr create --base dev # more",
-            "escaped_space_before_hash_is_not_a_comment": "gh pr create --title a\\ #b --base dev",
+            "test_option_after_comment_line_is_not_swallowed": "git status # c\ngh pr create --base dev # more",
+            "test_escaped_space_before_hash_is_not_a_comment": "gh pr create --title a\\ #b --base dev",
             # `\`+改行は消えるだけ。空白に置き換えると `#1` が単語の先頭になりコメントと読まれる
-            "continuation_is_not_replaced_by_a_space": "gh pr create --title a\\\n#1 --base dev",
+            "test_continuation_is_not_replaced_by_a_space": "gh pr create --title a\\\n#1 --base dev",
         }
         for label, cmd in cases.items():
             with self.subTest(label):

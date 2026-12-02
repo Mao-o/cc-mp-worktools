@@ -4,12 +4,12 @@
 
 ### テスト整理 (挙動の変更なし): suite を速くする (約 42 秒 → 約 29 秒、同じ負荷で測定)
 
-製品のコードは変えていない。ケース数と assert は変えず、テストの組み立てだけを変えた。
+製品のコードは変えていない。ケース数と assert は変えず (下の 2 つの足した入力と assert を除く)、テストの組み立てだけを変えた。
 
-- `MainTest` の経路のテスト 10 本 (cd の読みと検査先の選び方) を、新しい `RoutingTest` に移し、hook の起動をやめて `evaluate` を直接呼ぶ形にした。同じ repo の状態のゲートはテストの中で 1 回だけ走らせて結果を写す (鍵は HEAD・未 commit の変更・refs・repo の設定・設定・base。`VPR_MEMO_VERIFY=1` なら毎回本物も走らせて結果を比べる)。hook の入出力の契約 (stdin の JSON・deny の出力・tool の判定・cwd の受け渡し・mode の env) は、subprocess のまま残した `MainTest` の E2E が確かめる
-- `RealShellTest` の実シェル起動を、1 ケース 1 プロセスから、シェル × 起点ごとの 1 プロセスに束ねた (ケースごとに subshell を開いて `eval`)。元の形と束ねた形で全組み合わせの `$PWD` の記録が一致することを確かめた
+- `MainTest` の経路のテスト 10 本 (cd の読みと検査先の選び方) を、新しい `RoutingTest` に移し、hook の起動をやめて `evaluate` を直接呼ぶ形にした。同じ repo の状態のゲートはテストの中で 1 回だけ走らせて結果を写す (鍵は HEAD・今の branch 名・未 commit の変更 (名前と、追跡中のファイルの内容)・refs・repo の設定・設定・base。`VPR_MEMO_VERIFY=1` なら毎回本物も走らせて結果を比べる。食い違いと鍵を作れない失敗は、製品の `except Exception` に握られないよう evaluate の外でテストを落とす)。hook の入出力の契約 (stdin の JSON・複数行の command・deny の出力・tool の判定・cwd の受け渡し・mode の env) は、subprocess のまま残した `MainTest` の E2E が確かめる
+- `RealShellTest` の実シェル起動を、1 ケース 1 プロセスから、シェル × 起点ごとの 1 プロセスに束ねた (ケースごとに subshell を開いて `eval`)。元の形と束ねた形で全組み合わせの `$PWD` の記録が一致することを確かめた。途中のケースが親のシェルを終わらせても後ろのケースが黙って空にならないよう、全ケースを流し終えたことを確かめる
 - `LastResortTest` の最後の手段の時間を 1 秒から 0.3 秒にした (通る経路は同じ deny)
-- `test_unrelated_command_is_silent` に、Bash 以外の tool が `command` と不備のある repo の `cwd` を持つ入力を足した (`main()` が `tool_name` を見なくなる変更を、この suite のどのテストも検出できなかった)
+- `test_unrelated_command_is_silent` に、Bash 以外の tool が `command` と不備のある repo の `cwd` を持つ入力を足した (`main()` が `tool_name` を見なくなる変更を、この suite のどのテストも検出できなかった)。あわせて `test_incomplete_release_is_denied` の入力を複数行の command にした (経路のテストを in-process にしたので、複数行の入力が `main()` を通るのはここだけ)
 - `CommentHandlingTest` の、リテラルだけが違う 3 本を 1 本の表駆動にまとめた (元のテスト名をケースのラベルに残した)
 
 ## 0.4.1

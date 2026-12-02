@@ -826,14 +826,22 @@ class RealShellTest(unittest.TestCase):
         `cd -` や `~-` の読みが変わる)。script に変数は定義しない (表のコマンドは未定義の `$x` `$WT` などを前提にしている)。
         """
         logs = Path(tempfile.mkdtemp(dir=self.top, prefix="batch-"))
+        done = logs / "done"
         lines = []
         for i, (cmd, rc) in enumerate(cases):
-            lines.append(f"( export GHLOG={shlex.quote(str(logs / f'{i}.log'))} RC={rc}; eval {shlex.quote(cmd)}; wait )")
+            # 親のシェルが i 番目の subshell の後まで生きていた印。途中のケースが親を終わらせると後ろのケースの記録は空になり、
+            # 部分集合の assert (空は常に通る) が黙って通るので、全ケースを流し終えたことを確かめる
+            lines.append(
+                f"( export GHLOG={shlex.quote(str(logs / f'{i}.log'))} RC={rc}; eval {shlex.quote(cmd)}; wait ); "
+                f"echo {i} >> {shlex.quote(str(done))}"
+            )
         env = {"PATH": f"{self.fake}:/usr/bin:/bin", "HOME": str(self.top)}
         subprocess.run(
             [*shell, "-c", "\n".join(lines) + "\n"], cwd=start or self.start, env=env, stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=120,
         )
+        finished = done.read_text().split() if done.exists() else []
+        self.assertEqual(finished, [str(i) for i in range(len(cases))], f"{shell[0]} のバッチが全ケースを流し終えていない")
         out = []
         for i in range(len(cases)):
             log = logs / f"{i}.log"
@@ -865,7 +873,6 @@ class RealShellTest(unittest.TestCase):
             for start, entries in listed_by_start.items():
                 cases = [(cmd, rc) for cmd, _ in entries for rc in (0, 1)]
                 results = self.ran_batch(shell, cases, start)
-                self.assertEqual(len(results), len(cases))
                 for (cmd, rc), got, (_, listed) in zip(cases, results, (e for e in entries for _ in (0, 1))):
                     with self.subTest(cmd=cmd, start=start.name, shell=shell[0], rc=rc):
                         self.assertLessEqual({os.path.realpath(p) for p in got}, listed)
@@ -934,7 +941,6 @@ class RealShellTest(unittest.TestCase):
     def test_no_effect_runs_in_the_original_cwd(self):
         for shell in self.shells:
             results = self.ran_batch(shell, [(cmd, 0) for cmd in NO_EFFECT])
-            self.assertEqual(len(results), len(NO_EFFECT))
             for cmd, got in zip(NO_EFFECT, results):
                 with self.subTest(cmd=cmd, shell=shell[0]):
                     self.assertEqual(set(got), {str(self.start)})
@@ -942,7 +948,6 @@ class RealShellTest(unittest.TestCase):
     def test_sure_runs_in_the_composed_dir(self):
         for shell in self.shells:
             results = self.ran_batch(shell, [(cmd, 0) for cmd, _ in SURE])
-            self.assertEqual(len(results), len(SURE))
             for (cmd, steps), got in zip(SURE, results):
                 want = self.start
                 for step in steps:
