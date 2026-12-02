@@ -33,6 +33,46 @@ commit 52113a1 で完了)。
 - 上記完了後に `.claude-plugin/plugin.json` を 1.0.0 に bump し、本セクションを
   `## 1.0.0` として cut する
 
+## 0.36.10
+
+**Grep の `glob` の片を、ripgrep と同じくバックスラッシュのエスケープを解いた形でも判定する。`\.npmrc`・`.np\mrc`・`id_rs\a` は全 mode で allow、`*\.env`・`\.env*` は ask (auto で allow) になり、機密ファイルの一致行が返っていた (patch bump)。**
+
+- ripgrep は macOS / Linux で glob の `\x` を「x そのもの」と読む (rg 16.0.0 実測: `--glob '\.npmrc'` /
+  `'.np\mrc'` / `'id_rs\a'` は gitignore 済みの `.npmrc` / `id_rsa` を、`'*\.env'` / `'\.env*'` は `.env` を
+  返した)。0.36.9 までの hook はバックスラッシュを名前の 1 文字として読んでいた。`\.env` / `server\.pem` は、
+  既定の `*.env` / `*.pem` の `*` がバックスラッシュに一致して、たまたま deny だった。0.36.8 以前からの挙動
+- 実測 (CLI 2.1.334。nested の claude を `--tools Grep` と auto で起動し、`.env` / `.npmrc` を gitignore した
+  git repo の root で、`path` 無しで検索した。hook にはバックスラッシュ 1 つのまま届いた):
+  - 0.36.9: `\.npmrc` / `.np\mrc` は `.npmrc` の、`*\.env` / `\.env*` は `.env` の一致行が返った (CLI が使う
+    ripgrep も単体の rg と同じくエスケープを解く)
+  - 0.36.10: 4 形とも、エスケープの無い形 (`.npmrc` / `*.env` / `.env*`) と同じ deny になった
+- hook は `handlers/grep_handler.py` の `_unescape_like_rg` で、CLI が ripgrep に渡す片ごとにエスケープを解いた
+  形を作り、0.36.9 までの判定を解いた形と解く前の形の両方に当てて、強い方を採る:
+  - 解くのは `*?[]{},\` 以外の文字の前のバックスラッシュだけ。これらの前を解くと、literal だった文字が
+    ワイルドカード・波括弧・文字クラスとして読まれ、ripgrep より広く読む (`\*.env` は `*.env` という名前だけを
+    検索する)。その前のエスケープは 0.36.9 と同じ読み
+  - `[...]` の文字クラスの中は解かない (ripgrep もクラスの中のバックスラッシュをエスケープと読まない。
+    `[\!a]env` は `\` / `!` / `a` のどれか + `env` で、`.env` を検索しない)
+  - Windows は解かない (バックスラッシュはパスの区切りで、ripgrep もエスケープと読まない)
+  - deny の文面の `matched_target` と除外の案内は解いた形を名指す (`\.npmrc` は `.npmrc` 単独と同じ文面)。
+    解いた形では当たらず解く前の形で当たったときは、解く前の形を名指す
+- 0.36.9 と判定が変わる入力 (旧版と新版に同じ入力を流した。エスケープを含む glob 25,809 個 × 2 seed と、
+  0.36.9 の比較に使った 51,183 個の glob を、それぞれ 2 つの rules (既定 / repo の patterns に `!.env` と空白・
+  カンマを含む rule を足したもの) × 2 mode (default / auto) で):
+  - 旧 allow → 新 deny、旧 ask → 新 deny の 9,120 件は、どれも「CLI が渡す片のエスケープを解いた形」が 0.36.9
+    でも単独で deny になる形 (literal 7,220 件 / ワイルドカード 1,900 件)
+  - 旧 deny → 新 allow / ask と、旧 ask → 新 allow は 0 件 (解く前の形の判定も和に入れているので、構造として
+    起きない)。判定が同じで開示 note の有無が変わった入力も 0 件 (auto で note 付きの allow が deny に
+    変わった 2,437 件は note が消える)
+  - エスケープを含む glob の 1 seed 分 (空の片だけのものを除く 25,801 個) で、CLI と同じ片を `--glob` で
+    ripgrep に渡したとき、機密名のファイルが返るのに hook が全 mode で allow だった glob は
+    414 → 0 件。`.env` / `.envrc` が返るのに deny でなかった glob は 378 → 34 件で、残りはエスケープと関係の
+    無い既知の読みの違い (`[^a]env` の `^` の否定 30 件、`{` を含む文字クラス 3 件、波括弧の中の `\{` 1 件)
+- 時間: バックスラッシュを含む片は 2 回判定するので、その片だけの glob は約 2 倍 (11 万字で 0.19 秒 → 0.39 秒)。
+  長さに対して線形のまま
+- README の既知の制限の「ディレクトリ走査」の項に、サブディレクトリを `path` に渡した Grep は root の
+  `.gitignore` を効かせずに gitignore 済みのファイルの行を返すことを書いた (CLI 2.1.334 で実測。判定は変えない)
+
 ## 0.36.9
 
 **Grep の `glob` を、Claude Code が ripgrep に渡すのと同じ片に分けてから判定する。`*.txt,.env`・`*.py .env`・`.env `・`.npmrc,` で、機密ファイルの一致行が返っていた (patch bump)。**

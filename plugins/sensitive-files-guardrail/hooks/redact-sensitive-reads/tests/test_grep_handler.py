@@ -783,6 +783,142 @@ class TestGrepGlobSplitLikeCli(BaseGrep):
                 self.assertTrue(output.additional_context_of(r))
 
 
+class TestGrepGlobEscapes(BaseGrep):
+    """片を ripgrep と同じくエスケープを解いた形でも判定する (0.36.10)。
+
+    ripgrep (globset) は POSIX で ``\\x`` を「x そのもの」と読む (rg 16.0.0 実測:
+    ``--glob '\\.npmrc'`` は gitignore 済みの ``.npmrc`` の一致行を返した)。0.36.9 までは
+    ``\\.npmrc`` をバックスラッシュ込みの名前として読み、全 mode で allow だった。
+    ``\\.env`` / ``server\\.pem`` は ``*.env`` / ``*.pem`` の ``*`` がバックスラッシュに
+    一致して、たまたま deny だった。
+    """
+
+    # (片, POSIX で解いた形)。Windows では常に片のまま
+    UNESCAPE_CASES = (
+        ("\\.npmrc", ".npmrc"),
+        (".np\\mrc", ".npmrc"),
+        ("id_rs\\a", "id_rsa"),
+        (".e\\nv", ".env"),
+        ("*\\.env", "*.env"),
+        ("\\.env*", ".env*"),
+        ("sub\\/.env", "sub/.env"),
+        ("\\!.env", "!.env"),
+        ("a.txt", "a.txt"),
+        # ワイルドカード・波括弧・文字クラス・区切りの記号の前は解かない (解くと
+        # ripgrep より広く読む。``\\*.env`` は ``*.env`` という名前だけを検索する)
+        ("\\*.env", "\\*.env"),
+        ("\\?env", "\\?env"),
+        ("\\[.env", "\\[.env"),
+        ("a\\]", "a\\]"),
+        ("\\{.env", "\\{.env"),
+        (".env\\}", ".env\\}"),
+        ("{.env\\,x}", "{.env\\,x}"),
+        # ``\\\\`` は 1 単位 (次の ``\\.`` は別のエスケープ)
+        ("\\\\\\.npmrc", "\\\\.npmrc"),
+        # 末尾の単独のバックスラッシュ (ripgrep はエラーで検索しない) は残す
+        (".env\\", ".env\\"),
+        # 文字クラスの中は解かない (ripgrep もクラスの中ではエスケープと読まない)
+        ("[\\!a]env", "[\\!a]env"),
+        ("[\\.]env", "[\\.]env"),
+        ("[a\\]b\\.c", "[a\\]b.c"),
+        ("[]a\\.b]", "[]a\\.b]"),
+        ("[!]a\\.b]", "[!]a\\.b]"),
+        ("[^]a\\.b]", "[^]a\\.b]"),
+        # 閉じていない ``[`` は文字クラスではない
+        ("[\\.npmrc", "[.npmrc"),
+    )
+
+    def test_unescape_matches_ripgrep(self):
+        self.assertTrue(self.UNESCAPE_CASES)
+        for piece, posix in self.UNESCAPE_CASES:
+            with self.subTest(piece=piece):
+                self.assertEqual(grep_handler._unescape_like_rg(piece, windows=False), posix)
+                self.assertEqual(grep_handler._unescape_like_rg(piece, windows=True), piece)
+
+    def test_platform_default(self):
+        self.assertEqual(
+            grep_handler._unescape_like_rg("\\.npmrc"),
+            grep_handler._unescape_like_rg("\\.npmrc", windows=os.name == "nt"),
+        )
+
+    # (glob, 同じ応答になるはずのエスケープの無い glob)
+    SAME_AS_UNESCAPED = (
+        ("\\.npmrc", ".npmrc"),
+        (".np\\mrc", ".npmrc"),
+        ("\\.netrc", ".netrc"),
+        ("\\.pypirc", ".pypirc"),
+        ("id_rs\\a", "id_rsa"),
+        ("\\.env", ".env"),
+        ("server\\.pem", "server.pem"),
+        (".e\\nv", ".env"),
+        ("*\\.env", "*.env"),
+        ("\\.env*", ".env*"),
+        ("sub/\\.env", "sub/.env"),
+        ("{\\.env,x}", "{.env,x}"),
+        ("*.py,\\.npmrc", ".npmrc"),
+        ("a.txt \\.npmrc", ".npmrc"),
+    )
+
+    @unittest.skipIf(os.name == "nt", "Windows ではバックスラッシュをエスケープと読まない")
+    def test_escaped_glob_gets_the_response_of_the_unescaped_glob(self):
+        """DoD: ``\\.npmrc`` などが、エスケープの無い形と同じ判定・同じ文面になる。"""
+        self.assertTrue(self.SAME_AS_UNESCAPED)
+        for glob, plain in self.SAME_AS_UNESCAPED:
+            for mode in ("default", "auto", "bypassPermissions"):
+                with self.subTest(glob=glob, mode=mode):
+                    alone = self._grep({"pattern": "x", "glob": plain}, mode=mode)
+                    self.assertEqual(_decision(alone), "deny")
+                    self.assertEqual(
+                        self._grep({"pattern": "x", "glob": glob}, mode=mode), alone
+                    )
+
+    @unittest.skipIf(os.name == "nt", "Windows ではバックスラッシュをエスケープと読まない")
+    def test_uncertain_path_with_an_escaped_glob(self):
+        os.symlink(".env", os.path.join(self.tmp, "link.env"))
+        alone = self._grep({"pattern": "x", "path": "link.env", "glob": ".npmrc"})
+        self.assertEqual(_decision(alone), "deny")
+        self.assertEqual(
+            self._grep({"pattern": "x", "path": "link.env", "glob": "\\.npmrc"}), alone
+        )
+
+    def test_escaped_wildcards_keep_the_unsolved_reading(self):
+        """解かない記号の前のエスケープは 0.36.9 と同じ読み (ask の三態)。
+
+        ``[\\!a]env`` は ripgrep では ``\\`` / ``!`` / ``a`` のどれか + ``env`` で、``.env`` を
+        検索しない。クラスの中まで解くと否定の ``[!a]env`` になり deny に倒れる。
+        """
+        for glob, default, auto_note in (
+            ("*\\.pem", "ask", True),
+            ("\\*.env", "ask", True),
+            ("\\[.env", "ask", True),
+            ("{.env\\,x}", "ask", False),
+            ("[\\!a]env", "ask", False),
+        ):
+            with self.subTest(glob=glob):
+                self.assertEqual(_decision(self._grep({"pattern": "x", "glob": glob})), default)
+                r = self._grep({"pattern": "x", "glob": glob}, mode="auto")
+                self.assertTrue(output.is_allow(r))
+                self.assertEqual(bool(output.additional_context_of(r)), auto_note)
+
+    def test_unsolved_reading_deny_is_kept(self):
+        """解く前の形 (0.36.9) の deny も和に入れる (旧 deny → 新 allow を 0 件)。
+
+        利用者が ``!.env`` で ``.env`` を除外していても、``\\.env`` は解く前の形が
+        ``*.env`` に当たるので 0.36.9 と同じ deny のまま。文面は当たった解く前の形を
+        名指す (``!\\.env`` を足せば外れる)。
+        """
+        local = Path(self.home) / ".claude" / "sensitive-files-guardrail"
+        local.mkdir(parents=True)
+        (local / "patterns.local.txt").write_text("!.env\n")
+        self.assertTrue(output.is_allow(self._grep({"pattern": "x", "glob": ".env"})))
+        # 片が 1 つだと文字列全体の読みも同じ形を見るので、片が 2 つの形も流す
+        for glob in ("\\.env", "\\.env,a.txt", "a.txt \\.env"):
+            with self.subTest(glob=glob):
+                r = self._grep({"pattern": "x", "glob": glob}, mode="auto")
+                self.assertEqual(_decision(r), "deny")
+                self.assertIn("matched_target: \\.env\n", _reason(r) + "\n")
+
+
 class TestGrepDenyReason(BaseGrep):
     def test_path_reason_names_the_target_and_suggests_read(self):
         reason = _reason(self._grep({"pattern": "SECRET", "path": ".env"}))

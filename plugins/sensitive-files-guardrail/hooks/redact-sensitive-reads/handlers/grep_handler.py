@@ -27,6 +27,8 @@ Grep が実際に呼ばれるのは Windows 既定 / ``--tools`` ``--allowedTool
 - ``glob`` は Claude Code と同じく空白・波括弧の外のカンマで片に分け、片ごとに
   上の 3 つを当てて最も強いものを採る (0.36.9。``"*.txt,.env"`` は ``.env`` と
   同じ deny)
+- 片は ripgrep と同じくバックスラッシュのエスケープを解いた形でも判定する (0.36.10。
+  POSIX のみ。``"\\.npmrc"`` は ``.npmrc`` と、``"*\\.env"`` は ``*.env`` と同じ deny)
 - 内部例外は ``__main__`` の catch-all が ``ask_or_deny`` に倒す
 
 **``ask`` を作らないのはディレクトリ走査だけ** (0.34.0 のマージ前レビュー
@@ -113,6 +115,16 @@ _CLI_GLOB_SPACE_RE = re.compile("[" + re.escape(_JS_TRIM_CHARS) + "]+")
 # 1 単位として飛ばす。``.`` が改行に一致しない差は、先に空白で分けるので効かない
 _CLI_BRACE_SCAN_POSIX = re.compile(r"\\.|\[[!^]?\]?[^\]]*\]|[{},]")
 _CLI_BRACE_SCAN_WINDOWS = re.compile(r"\\,|\[[!^]?\]?[^\]]*\]|[{},]")
+
+# ripgrep のエスケープを解くときの走査 (0.36.10)。1 つの一致を 1 単位として読む:
+# バックスラッシュとその次の 1 文字、``[...]`` の文字クラス (ripgrep はクラスの中の
+# ``\`` をエスケープと読まない。rg 16.0.0 実測: ``[\!a]env`` は ``\`` / ``!`` / ``a`` の
+# どれか + ``env``)
+_RG_ESCAPE_SCAN = re.compile(r"\\.|\[[!^]?\]?[^\]]*\]")
+# エスケープを解かずに残す文字。解くと literal だった文字がワイルドカード・波括弧・
+# 文字クラスとして読まれ、ripgrep より広く読む (``\*.env`` は ``*.env`` という名前の
+# ファイルだけを検索する)。これらの前のバックスラッシュは 0.36.9 までと同じ読み
+_RG_ESCAPE_KEEP = frozenset("*?[]{},\\")
 
 
 # ブレース展開の上限。``{a,b}{c,d}…`` は直積なので、上限を置かないと 2 秒の
@@ -218,6 +230,35 @@ def _split_like_cli(glob: str, *, windows: bool = os.name == "nt") -> list[str]:
     return [p for p in pieces if p]
 
 
+def _unescape_like_rg(piece: str, *, windows: bool = os.name == "nt") -> str:
+    """ripgrep が片を読むときのバックスラッシュのエスケープを解いた形 (0.36.10)。
+
+    ripgrep (globset) は POSIX で ``\\x`` を「x そのもの」と読む (rg 16.0.0 実測:
+    ``--glob '\\.npmrc'`` / ``'.np\\mrc'`` は ``.npmrc`` を、``'*\\.env'`` は ``*.env``
+    と同じファイルを検索する)。``fnmatch`` と ``is_sensitive`` はバックスラッシュを
+    literal の文字として読むので、解かずに判定すると ``\\.npmrc`` は機密名に当たらない。
+
+    - 解くのは ``_RG_ESCAPE_KEEP`` に無い文字の前のバックスラッシュだけ。ワイルドカード・
+      波括弧・文字クラスの記号の前は残す (解くと ripgrep より広く読む)
+    - ``[...]`` の文字クラスの中は触らない (ripgrep もクラスの中ではエスケープと読まない)
+    - Windows はバックスラッシュがパスの区切りなので解かない (ripgrep も Windows では
+      エスケープと読まない)
+    """
+    if windows or "\\" not in piece:
+        return piece
+    out: list[str] = []
+    pos = 0
+    for m in _RG_ESCAPE_SCAN.finditer(piece):
+        unit = m.group()
+        out.append(piece[pos : m.start()])
+        if unit[0] == "\\" and unit[1] not in _RG_ESCAPE_KEEP:
+            unit = unit[1]
+        out.append(unit)
+        pos = m.end()
+    out.append(piece[pos:])
+    return "".join(out)
+
+
 def _glob_verdict(
     glob: str, rules: list[tuple[str, bool]]
 ) -> tuple[str, str]:
@@ -236,6 +277,11 @@ def _glob_verdict(
     ``!`` で始まる片は ripgrep の除外 (``--glob '!x'``) で検索対象を足さないので、
     片としては判定せず、全体の読みだけが見る (``"*.py,!.env"`` は 0.36.8 と同じ
     ask、``"!.env"`` 単独は 0.36.8 と同じ deny)。
+
+    片は ripgrep がエスケープを解いた形 (``_unescape_like_rg``) でも判定する
+    (0.36.10。``\\.npmrc`` は ``.npmrc`` と同じ deny)。解く前の形の判定 (0.36.9) も
+    和に入れるので、0.36.9 の deny と ask は外れない。deny の文面には、先に当たった
+    解いた形を出す (除外の案内がそのまま効く名前になる)。
     """
     verdict = "allow"
     for piece in _split_like_cli(glob):
@@ -243,11 +289,13 @@ def _glob_verdict(
             # ripgrep の除外 (``--glob '!x'``)。検索対象を足さないので片としては
             # 判定しない (0.36.8 までの読みは下の全体の判定が残す)
             continue
-        v = _one_glob_verdict(piece, rules)
-        if v == "deny":
-            return "deny", piece
-        if v == "pause":
-            verdict = "pause"
+        # 解いた形を先に見る。同じ形になった片は 1 回だけ判定する
+        for reading in dict.fromkeys((_unescape_like_rg(piece), piece)):
+            v = _one_glob_verdict(reading, rules)
+            if v == "deny":
+                return "deny", reading
+            if v == "pause":
+                verdict = "pause"
     whole = _one_glob_verdict(glob, rules)
     if whole == "deny":
         return "deny", glob

@@ -676,6 +676,7 @@ handler と、`glob` は **Bash の operand glob と同じ三態** (deny /
 | `glob` が dotenv stem に一致しうる (`.env*` / `**/.env` / `.en?` / **`*.env`** / `[.]env` / `?env` / `*env` / `*.envrc` / `sub/*.env`) — **ripgrep (gitignore 流) の意味論で先頭ドットは特別扱いされない** | **deny** | **deny** | **deny** | **deny** | **deny** |
 | `glob` のブレース分岐が上の 2 つに当たる (`{.env,*.py}` / `.en{v,x}` / `{id_rsa,notes.txt}`) | **deny** | **deny** | **deny** | **deny** | **deny** |
 | `glob` を空白・波括弧の外のカンマで分けた片のどれかが上の 3 つに当たる (`*.txt,.env` / `*.py .env` / `.env ` / `.npmrc,` / `*.{txt,py},.env`。`!` で始まる片 (除外) は除く。0.36.9) | **deny** | **deny** | **deny** | **deny** | **deny** |
+| 片のバックスラッシュのエスケープを解いた形が上の 4 つに当たる (`\.npmrc` / `.np\mrc` / `id_rs\a` / `*\.env` / `\.env*` / `{\.env,x}`。macOS / Linux のみ。0.36.10) | **deny** | **deny** | **deny** | **deny** | **deny** |
 | `glob` がそれ以外の**ワイルドカード**を含む (`*.py` / `*.pem` / `id_rsa*` / `*.{ts,tsx}` / `{a,b}`)、および basename 側が `*` / `**` だけの走査 glob (`*` / `src/**` — 絞り込みではなく走査そのものなので、ディレクトリ走査と同じ露出。deny にするとディレクトリ走査より厳しくなり整合しない) | ask | ask | **allow** | ask | **allow** |
 | `glob` が非機密の **literal** (`README.md` / `src/main.py`) | allow | allow | allow | allow | allow |
 | `glob` のブレースが閉じていない / 分岐が上限超 (`{.env,x` / `{a,b}`×9) | ask | ask | **allow** | ask | **allow** |
@@ -721,6 +722,20 @@ handler と、`glob` は **Bash の operand glob と同じ三態** (deny /
 > ときの deny と ask も和に入れる (`credentials,a.json` は片では当たらないが deny の
 > まま、`!.env` 単独も deny のまま) ので、0.36.8 の deny と ask は外れない。
 >
+> **片は ripgrep と同じくエスケープを解いた形でも読む** (0.36.10): ripgrep は
+> macOS / Linux で `\x` を「x そのもの」と読む (rg 16.0.0 実測: `--glob '\.npmrc'` /
+> `'.np\mrc'` は gitignore 済みの `.npmrc` を返した)。0.36.9 までは `\.npmrc` /
+> `\.netrc` / `id_rs\a` をバックスラッシュ込みの名前として読んで全 mode で allow、
+> `*\.env` / `\.env*` は ask (auto で allow) だった (`\.env` / `server\.pem` は
+> `*.env` / `*.pem` の `*` がバックスラッシュに一致して、たまたま deny)。解くのは
+> `*?[]{},\` 以外の文字の前のバックスラッシュだけで、文字クラスの中は触らない
+> (ripgrep もクラスの中ではエスケープと読まない。`[\!a]env` は ask のまま)。
+> ワイルドカード・波括弧の記号の前を解くと ripgrep より広く読む (`\*.env` は
+> `*.env` という名前だけを検索する) ので、その前のエスケープは 0.36.9 と同じ読み。
+> 解く前の形の判定も和に入れるので、0.36.9 の deny と ask は外れない (利用者が
+> `!.env` で除外していても `\.env` は解く前の形が `*.env` に当たって deny のまま)。
+> Windows はバックスラッシュがパスの区切りなので解かない。
+>
 > **ディレクトリ走査は allow**: `path` がディレクトリのとき、その配下の機密
 > ファイルの行が検索結果に混ざりうるが deny しない。Bash の `grep -r X .` と
 > 同じ既知の限界として扱う (ここで deny すると `.env` という名前のディレクトリ
@@ -760,7 +775,7 @@ handler と、`glob` は **Bash の operand glob と同じ三態** (deny /
 > テスト: `tests/test_grep_handler.py` (判定。`TestGrepPath` /
 > `TestGrepPathAsCliExpands` /
 > `TestGrepGlob::test_wildcard_glob_is_ask_or_allow` /
-> `TestGrepGlobBraces` / `TestGrepGlobSplitLikeCli`) / `tests/test_e2e.py::TestE2EGrepHandler`
+> `TestGrepGlobBraces` / `TestGrepGlobSplitLikeCli` / `TestGrepGlobEscapes`) / `tests/test_e2e.py::TestE2EGrepHandler`
 > (`__main__` dispatch と `hooks.json` の matcher 登録)。
 
 ## Stop handler
