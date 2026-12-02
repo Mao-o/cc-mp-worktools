@@ -1,7 +1,7 @@
 {
   "name": "autonomous-dev",
-  "version": "0.1.1",
-  "description": "無人で回す開発の設計と準備をまとめた Skill 集。/loop と loop.md の自律ループの設計ガイド (designing-autonomous-loops) と、観点を替えながら何巡も監査して直す /goal 駆動の改善の準備 (improving-relentlessly) を同梱し、無人運転の必須要素のチェックリストを 2 つで共有する",
+  "version": "0.2.0",
+  "description": "無人で回す開発の部品をまとめた plugin。/loop と loop.md の自律ループの設計ガイド (designing-autonomous-loops)、観点を替えながら何巡も監査して直す /goal 駆動の改善の準備 (improving-relentlessly)、慎重 / 大胆の開発モードで実装を流すワークフロー 3 本 (dev-fast / dev-careful / review-sweep) と実装役・レビュー役のエージェント、その使い分けの手引き (pacing-dev-workflows) を同梱する。SessionStart hook がプロジェクトの開発モードを数行で出す",
   "author": {
     "name": "Mao"
   },
@@ -14,6 +14,9 @@
     "loop",
     "goal",
     "unattended",
-    "workflow"
+    "workflow",
+    "subagent",
+    "code-review",
+    "dev-mode"
   ]
 }
