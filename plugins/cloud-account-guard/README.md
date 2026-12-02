@@ -953,6 +953,23 @@ firebase-tools は symlink を解かないパスで切替先を探すため。[�
   (`firebase use --help` / `kubectl apply --help` など) は従来どおり検証する。
   どの CLI でも `<cli> help <サブコマンド>` の形 (`gh help auth switch` /
   `firebase help use`) は上の情報系として検証しない
+- **emulator 専用の project を指す emulator の起動** (v0.36.13): `firebase emulators:start --project demo-x` /
+  `firebase -P demo-x emulators:start` / `firebase emulators:exec --project demo-x 'npm test'`。`demo-` で始まる
+  project は emulator 専用で、firebase-tools は実在の project の資源に触れない。期待値の照合も、ディレクトリ単位の
+  固定の判定もしない (0.36.12 までは、期待値を登録した世界では期待値と違う project として deny、固定のある世界でも
+  0.36.6 から deny だった)。次の形は従来どおり検証する:
+  - `--project` / `-P` が無い・値を静的に読めない (`--project $P`)・短い option の結合形 (`-jP x`) がある
+  - `--project` の値を、コマンドが走るディレクトリの project root (`--config` があればそのファイルのあるディレクトリ) の
+    `.firebaserc` の alias として解決した project が `demo-` で始まらない (`"demo-x": "my-real-project"` の alias なら
+    実在の project で走る)。`.firebaserc` を firebase-tools と同じ内容に読めると確かめられない、`--config` のファイルが
+    無い、作業ディレクトリを変える wrapper (`sudo -D <dir>`) の中で走る
+  - `emulators:exec` の後ろの語に、検証する CLI 名 (`gh` / `firebase` / `aws` / `gcloud` / `kubectl` と、対象外の
+    `wrangler` / `cf`。`npx firebase-tools` / `./bin/aws-sync` のような語の一部も) か、中のシェルが読む語を決められない
+    文字 (`$` / backtick / 引用符 / `\` / glob / brace) がある。hook は exec のスクリプトの中身を候補にしないので、
+    スクリプトが起動する CLI を検証できない
+  - `emulators:start` / `emulators:exec` 以外 (`firebase deploy --project demo-x` / `emulators:export` など)
+
+  起動したリポジトリの外で走る形は、demo- でも従来どおり止める
 - **存在確認** (v0.9.0): `command -v gh` / `command -V aws` / 連結形 `command -pv aws`。
   `command` は `-v` / `-V` 付きだと**後続 CLI を実行せずパスを表示するだけ**
   (`man 1 bash`) なので、透過 wrapper として剥がさず素通しする。剥がしていた頃は
@@ -1209,7 +1226,10 @@ AWS_PROFILE=prod aws s3 ls
   消さず、`sudo aws s3 rm ...` を hook の `AWS_PROFILE` で照合していた)。`HOME` は消さない
   ([守らない範囲](#守る範囲と守らない範囲))。CLI が見る値を hook から決められない形は、照合を足さない側に倒す:
   sudo の引数の値を読めない代入 (`sudo AWS_PROFILE=$(cat .p) aws ...` / `sudo AWS_PROFILE=$P aws ...`) と、名前=値と
-  読めない `env` の引数 (`sudo env $(cat .env) aws ...`) は、sudo の無い形と同じく hook の環境変数の値のまま照合し、
+  読めない `env` の引数 (`sudo env $(cat .env) aws ...`) は、sudo の無い形と同じく hook の環境変数の値のまま照合し
+  (語全体を引用符で包んだ代入 `sudo env "PATH=$PATH" aws ...` / `'A=$x'` / `$'A=1'` は名前を読めるので、その名前だけを
+  値を読めない代入と同じく扱い、ほかの identity の変数は sudo が消した後の値で照合する (v0.36.13)。二重引用符の中でも
+  語を分ける展開 (`"A=${arr[@]}"` / `"A=$@"` / zsh の `"A=${=x}"`) は名前を読めない語のまま)、
   `--preserve-env=` の名前に展開がある形 (`sudo --preserve-env=$KEYS aws ...`) は残す名前を決められないので照合を
   足さない。sudo の前の値を読めない代入 (`AWS_PROFILE=$P sudo aws ...`) は sudo が消すので、値の無い環境変数で照合する。
   sudo が消した後の環境変数の照合が通らないときの deny の文面には、`sudo -E` / `sudo --preserve-env=<名前>` / sudo の

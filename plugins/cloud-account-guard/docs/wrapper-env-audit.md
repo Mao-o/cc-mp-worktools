@@ -159,7 +159,9 @@ option 表を取り違えた場合の劣化方向は**片側だけ**である点
 ある target は成功 cache を読まず書かず、この env の不一致では自動切替しない。CLI が見る値を決められない記録は照合を
 足さない側に倒す: sudo の引数の値を読めない代入 (記録の値が `SUDO_UNREAD_VALUE` の印) は、その名前を hook の env の値の
 まま照合し、名前も読めない env の引数 (`UNKNOWN_ENV` の印) と、残す名前に展開がある `--preserve-env=LIST` の記録は
-env を作らない。
+env を作らない。env の引数のうち語全体を引用符で包んだ代入 (`sudo env "PATH=$PATH" aws ...`) は名前を読めるので、
+記録では `UNKNOWN_ENV` ではなくその名前の印になる (v0.36.13。二重引用符の中でも語を分ける `@` の展開と zsh の
+`${=x}` / `${(s: :)x}` などは名前を読めない語のまま。固定の判定に使う `unread_env_candidates` の印は `UNKNOWN_ENV` のまま)。
 
 ### 3. env のリセット系 — wrapper として剥がさない (opaque)
 

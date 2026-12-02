@@ -509,6 +509,57 @@ class UnreadSudoArgTests(_Base):
                 self.assertEqual(decision, "allow", reason)
 
 
+class QuotedEnvOperandTests(_Base):
+    """env の引数で語全体を引用符で包んだ代入 (`sudo env "PATH=$PATH" aws ...`) は名前を読めるので、sudo が消した後の env の
+    照合を外さない (v0.36.13)。名前も読めない `sudo env $(cat .env) aws ...` だけを外す。
+
+    0.36.12 は、名前=値と読めない語 (`$` か backtick を含み、代入の頭で始まらない語) をどれも「名前も読めない」印にしていた
+    ので、引用符で包んだだけの `sudo env "PATH=$PATH" aws ...` (sudo の secure_path で CLI が見つからないときの定番) を
+    hook の env だけで照合して通していた。実シェルの aws は `AWS_*` の無い env で走る (偽の sudo と偽の CLI で、bash 3.2 と
+    zsh -f で同じ)。
+    """
+
+    def _values(self, command):
+        self._fresh_cache()
+        decision, reason, seen = self._dispatch(command)
+        return decision, reason, {svc: [e.get(VAR[svc]) for e in envs] for svc, envs in seen.items()}
+
+    def test_readable_name_still_verifies_the_scrubbed_env(self):
+        cases = {
+            f'sudo env "PATH=$PATH" {AWS}': ("aws", ["dev", None]),
+            f"sudo env 'PASS=a$b' {AWS}": ("aws", ["dev", None]),
+            f"sudo env $'FOO=1' {AWS}": ("aws", ["dev", None]),
+            f'sudo env "FOO=$(cat .p)" {AWS}': ("aws", ["dev", None]),
+            f'sudo env "FOO=${{X:-a b}}" {AWS}': ("aws", ["dev", None]),
+            f'sudo -u root env "PATH=$(dirname $(which aws)):$PATH" {AWS}': ("aws", ["dev", None]),
+            f'sudo env "PATH=$HOME/bin:$PATH" "LD_LIBRARY_PATH=$L" {AWS}': ("aws", ["dev", None]),
+            'sudo env "PATH=$PATH" kubectl apply -f x.yaml': ("kubectl", ["/k/config", None]),
+            'sudo env "PATH=$PATH" gcloud run deploy x': ("gcloud", ["a@example.com", None]),
+            'sudo env "PATH=$PATH" firebase deploy': ("firebase", ["/x/config", None]),
+            f'sudo env "PATH=$PATH" AWS_PROFILE=prod {AWS}': ("aws", ["prod"]),
+        }
+        for command, (svc, want) in cases.items():
+            with self.subTest(command=command):
+                decision, reason, values = self._values(command)
+                self.assertEqual(values.get(svc), want, values)
+                self.assertEqual(decision, "deny", reason)
+
+    def test_unreadable_names_and_values_stay_allowed(self):
+        """対照: 名前を読めない語と、identity の名前の値を読めない語は、hook の値の照合だけ (直す前と同じ)。"""
+        for command in (f"sudo env $(cat .env) {AWS}", f'sudo env "$V" {AWS}', f'sudo env "AWS_PROFILE=$P" {AWS}',
+                        f'sudo env "PATH=$PATH" $V {AWS}', f'sudo env $V "PATH=$PATH" {AWS}',
+                        f'sudo env "PATH=$PATH" AWS_PROFILE=$P {AWS}',
+                        # 引用符の語の後ろの自己参照の代入は Bash のシェルが起動時の値に展開する (CLI は hook の値で走る)
+                        f'sudo env "PATH=$PATH" AWS_PROFILE=$AWS_PROFILE {AWS}',
+                        # 二重引用符の中でも語を分ける展開 (bash 3.2 / zsh -f で 2 語になる。後ろの語が別の代入になりうる)
+                        f'sudo env "A=${{arr[@]}}" {AWS}', f'sudo env "A=$@" {AWS}', f'sudo env "A=$arr[@]" {AWS}',
+                        f'sudo env "A=${{=x}}" {AWS}', f'sudo env "A=${{(s: :)x}}" {AWS}'):
+            with self.subTest(command=command):
+                decision, reason, values = self._values(command)
+                self.assertEqual(values.get("aws"), ["dev"], values)
+                self.assertEqual(decision, "allow", reason)
+
+
 class UnreadPreserveEnvTests(_Base):
     """`--preserve-env=LIST` の名前に展開があれば、残す名前を決められないので照合を足さない (v0.36.12)。"""
 

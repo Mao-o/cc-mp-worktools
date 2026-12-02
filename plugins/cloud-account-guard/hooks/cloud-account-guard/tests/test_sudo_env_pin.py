@@ -292,6 +292,19 @@ class SudoEnvRecordTests(unittest.TestCase):
             (f"sudo AWS_PROFILE=$P {AWS}", {AWS: {((), (("AWS_PROFILE", UNREAD),))}}),
             # (0.36.9 の読み (env の引数を飛ばさない) の候補 `$(cat .env) aws ...` も並ぶ)
             (f"sudo env $(cat .env) {AWS}", {AWS: {((), (("*", UNREAD),))}, f"$(cat .env) {AWS}": {((), ())}}),
+            # 語全体を引用符で包んだ代入は名前を読めるので、UNKNOWN_ENV ではなくその名前の印 (v0.36.13)。名前を読めない語が
+            # 1 つでもあれば UNKNOWN_ENV。二重引用符の中で語を分ける展開 (`${arr[@]}` / zsh の `${=x}`) も名前を読めない語
+            (f'sudo env "PATH=$PATH" {AWS}', {AWS: {((), (("PATH", UNREAD),))}, f'"PATH=$PATH" {AWS}': {((), ())}}),
+            (f"sudo env 'A=$x' {AWS}", {AWS: {((), (("A", UNREAD),))}, f"'A=$x' {AWS}": {((), ())}}),
+            (f'sudo env "PATH=$PATH" $V {AWS}', {AWS: {((), (("*", UNREAD),))}, f'"PATH=$PATH" $V {AWS}': {((), ())}}),
+            (f'sudo env "A=${{arr[@]}}" {AWS}', {AWS: {((), (("*", UNREAD),))}, f'"A=${{arr[@]}}" {AWS}': {((), ())}}),
+            (f'sudo env "A=${{=x}}" {AWS}', {AWS: {((), (("*", UNREAD),))}, f'"A=${{=x}}" {AWS}': {((), ())}}),
+            # 後ろの同じ名前の静的な代入が勝ち、自己参照の代入は起動時の値
+            (f'sudo env "AWS_PROFILE=$P" AWS_PROFILE=x {AWS}',
+             {AWS: {((), (("AWS_PROFILE", "x"),))}, f'"AWS_PROFILE=$P" AWS_PROFILE=x {AWS}': {((), ())}}),
+            (f'sudo env "PATH=$PATH" AWS_PROFILE=$AWS_PROFILE {AWS}',
+             {AWS: {((), (("AWS_PROFILE", "prod"), ("PATH", UNREAD)))},
+              f'"PATH=$PATH" AWS_PROFILE=$AWS_PROFILE {AWS}': {((), ())}}),
             (f"sudo watch 'AWS_PROFILE=$P {AWS}'", {AWS: {((), (("AWS_PROFILE", UNREAD),))}}),
             (f"AWS_PROFILE=$P sudo {AWS}", {AWS: {((), ())}}),
             (f"env $(cat .env) sudo {AWS}", {AWS: {((), ())}}),

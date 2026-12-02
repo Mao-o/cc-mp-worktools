@@ -861,6 +861,24 @@ def _touches_identity(svc, names) -> bool:
     return any(n in exact or n.startswith(tuple(prefixes)) for n in names)
 
 
+def _demo_emulators(svc, cands, ctx, directories) -> bool:
+    """target の全セグメントが、emulator 専用の project (`demo-` で始まる) を指す emulator の起動か (v0.36.13)。
+
+    firebase の `emulators:start` / `emulators:exec` (`services/firebase.py` の `is_demo_emulator`)。True なら照合の外に
+    出す (期待値を登録した service の照合も、ディレクトリ単位の固定の判定もしない。起動したリポジトリの外の判定は
+    この前に済んでいる)。`--project` の値は project root の `.firebaserc` の alias として解決してから見るので、target が
+    走りうる全部のディレクトリで確かめる。ディレクトリを決められない (None を含む・空・作業ディレクトリを変える wrapper
+    の中で None) か、判定の例外は照合する側に倒す。ctx は解決前の context option (`_pinned` と同じ)。
+    """
+    fn = getattr(svc, "is_demo_emulator", None)
+    if fn is None or not directories or None in directories:
+        return False
+    try:
+        return all(fn(norm, ctx, d) for _orig, norm in cands for d in sorted(directories))
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _wrapper_moves(cands, wrapper_chdir) -> bool:
     """target のどれかのセグメントが、作業ディレクトリを変える wrapper (`sudo -D <dir>` 等) の中で走るか。"""
     return any(orig in wrapper_chdir for orig, _norm in cands)
@@ -1004,7 +1022,9 @@ def _sudo_verify_envs(svc, cands, inline_env: dict, sudo_env: dict | None) -> li
       aws ...` / `sudo AWS_PROFILE=$P aws ...`) は、その名前を上の env の値のまま照合する (sudo の無い
       `AWS_PROFILE=$(cat .p) aws ...` と同じ)。上の env に無い名前は無いまま。sudo の前の代入は sudo が消すので印が残らず、
       値の無い env で照合する (`AWS_PROFILE=$P sudo aws ...`)
-    - 名前も読めない env の引数 (`sudo env $(cat .env) aws ...`。印の名前が `command_parser.UNKNOWN_ENV`) と、
+    - 名前も読めない env の引数 (`sudo env $(cat .env) aws ...`。印の名前が `command_parser.UNKNOWN_ENV`。語全体を引用符で
+      包んだ代入 `sudo env "PATH=$PATH" aws ...` は名前を読めるので、上の値を読めない代入と同じくその名前の印になる。
+      v0.36.13) と、
       残す名前に展開がある `--preserve-env=LIST` (`sudo --preserve-env=$KEYS aws ...`。どの名前を残すか読めない) の記録は、
       env を作らない
     """
@@ -1201,6 +1221,9 @@ def _dispatch_impl(
             if not all(workdir.is_inside(d, launch_root) for d in dirs):
                 outside_problems.append(_outside_error(launch_root, stops=stops_t))
                 continue
+            # emulator 専用の project を指す emulator の起動は照合の外 (v0.36.13。`_demo_emulators`)
+            if _demo_emulators(svc, cands, ctx, pin_dirs(cands)):
+                continue
             if _pinned(
                 svc, inline_env, cands, env_changes, pin_dirs(cands), trace, context=ctx,
                 unread_env=unread_env(), sudo_env=sudo_env(),
@@ -1356,6 +1379,9 @@ def _dispatch_impl(
         dirs = _target_dirs(cands, seg_dirs)
         if not all(workdir.is_inside(d, launch_root) for d in dirs):
             problems.append(_outside_error(launch_root, stops=stops))
+            continue
+        # emulator 専用の project を指す emulator の起動は照合の外 (v0.36.13。`_demo_emulators`)。期待値の有無と形によらない
+        if _demo_emulators(svc, cands, ctx, pin_dirs(cands)):
             continue
         entry = accounts.get(svc.ACCOUNT_KEY)
         if entry is None or entry == "":
