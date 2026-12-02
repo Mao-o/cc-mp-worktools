@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.36.13
+
+### Docs: README の守らない範囲に、珍しいシェルの形を 7 件足した (判定は変えない)
+
+- 現行版で再現を確かめた形だけを足した: `sudo $(cat .env) aws ...` / コマンド語の前の `>|` / サブシェルの括弧の中の
+  シェル経由 wrapper (`(watch '...')`) / wrapper の中身の `>/dev/null;aws ...` / heredoc の行と wrapper の中身の
+  `GH_TOKEN=$(cmd) aws ...` と gh の段の並び (どれも後ろのクラウド CLI が候補にならない)、止める側の締めすぎ 2 件
+  (wrapper の中の `AWS_PROFILE=dev; aws ...`、`sudo -l <コマンド>`)
+- 既に README にある形と、0.36.12 で直った形は足していない。コードの変更なし
+
 ## 0.36.12
 
 ### Fixed: 期待値を登録した service の照合が、env を消す `sudo` の後ろの CLI を hook の環境変数のまま照合していた
