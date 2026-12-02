@@ -2244,9 +2244,10 @@ def grep_deny(kind: GrepDenyKind, target: str, relpath: str = "") -> str:
     Read の deny と違って **minimal info は出さない** — Grep は判定時点で
     ファイルを開いていないため (path 判定は lstat のみ)、鍵名を出すには
     Read と同じ読込を丸ごと足すことになる。値も鍵名も載せず、Read へ
-    誘導する方が reason としても短く済む。``target`` は利用者が書いた
-    ``path`` / ``glob`` そのもの (basename は既に露出している前提 —
-    README「設計上のトレードオフ」)。
+    誘導する方が reason としても短く済む。``target`` は、``glob`` なら
+    利用者が書いたまま、``path`` なら Grep が検索するパスに展開した後の形
+    (0.36.8、``core.safepath.expand_like_cli``。basename は既に露出している
+    前提 — README「設計上のトレードオフ」)。
     """
     basename = _basename_of(target)
     if kind == "glob":

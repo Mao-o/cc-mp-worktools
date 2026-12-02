@@ -352,6 +352,75 @@ class TestGrepPathAsCliExpands(BaseGrep):
         reason = _reason(self._grep({"pattern": "SECRET", "path": "~/proj/.env"}))
         self.assertIn("matched_target: " + str(self.proj / ".env"), reason.split("\n"))
 
+    def _grep_without_home(self, state: str, raw: str) -> dict:
+        """``HOME`` を空 (``"empty"``) か未設定 (``"unset"``) にして Grep を判定する。"""
+        env = {k: v for k, v in os.environ.items() if k != "HOME"}
+        if state == "empty":
+            env["HOME"] = ""
+        with mock.patch.dict(os.environ, env, clear=True):
+            try:
+                return self._grep({"pattern": "SECRET", "path": raw}, mode="auto")
+            except Exception as e:  # noqa: BLE001 - 変異で漏れた例外は FAIL に数える
+                self.fail(f"handle raised {type(e).__name__}: {e}")
+
+    @unittest.skipIf(os.name == "nt", "passwd のホームは POSIX だけ")
+    def test_empty_or_unset_home_searches_under_the_password_entry(self):
+        """``HOME`` が空・未設定でも、CLI と同じく passwd のホームの下で判定する。
+
+        CLI (Bun の ``os.homedir()``) は空の ``HOME`` でも passwd のホームを返す
+        (Bun 1.3.13 実測)。Python の ``expanduser`` は空の ``HOME`` で ``/`` を
+        返すので、そのままだと ``/proj/.env`` (無い) として allow していた。
+        passwd は偽の値に差し替え、tmp の下のホームを指させる。
+        """
+        from types import SimpleNamespace
+
+        entry = SimpleNamespace(pw_dir=self.home)
+        for state in ("empty", "unset"):
+            with self.subTest(home=state), mock.patch("pwd.getpwuid", return_value=entry):
+                self.assertEqual(_decision(self._grep_without_home(state, "~/proj/.env")), "deny")
+
+    @unittest.skipIf(os.name == "nt", "passwd のホームは POSIX だけ")
+    def test_undeterminable_home_keeps_the_literal_tilde_directory(self):
+        """ホームを決められないときは展開せず、0.36.7 と同じ cwd 相対の ``~`` で判定する。
+
+        ``HOME`` が空で passwd も引けないときに ``/`` へ展開すると、cwd の ``~``
+        ディレクトリの下で 0.36.7 が止めていたファイルを allow に変える。
+        """
+        literal = Path(self.tmp) / "~" / "x"
+        literal.mkdir(parents=True)
+        (literal / ".env").write_text("JWT_SECRET=dummy\n")
+        with mock.patch("pwd.getpwuid", side_effect=KeyError("uid")):
+            self.assertEqual(_decision(self._grep_without_home("empty", "~/x/.env")), "deny")
+
+    def test_nfc_is_not_applied_so_an_nfd_root_keeps_path_rules(self):
+        """CLI が最後にかける NFC は写さない (``expand_like_cli`` の docstring の判断を固定する)。
+
+        project root が NFD の名前 (macOS の Finder で作った濁点入りの名前など) で、
+        path 形 rule が ``config/master.yml`` だけのとき、``~/<NFD の名前>/...`` は
+        絶対パスと同じく deny する。展開後のパスだけを NFC にすると、NFD の root
+        との文字列比較が外れて allow に落ちる。
+        """
+        import unicodedata
+
+        name = unicodedata.normalize("NFD", "がくしゅう")
+        self.assertNotEqual(name, unicodedata.normalize("NFC", name))
+        root = Path(self.home) / name
+        (root / ".git").mkdir(parents=True)
+        (root / "config").mkdir()
+        (root / "config" / "master.yml").write_text("k: v\n")
+        local = Path(self.home) / ".claude" / "sensitive-files-guardrail"
+        local.mkdir(parents=True)
+        (local / "patterns.local.txt").write_text("config/master.yml\n")
+        with mock.patch.dict(os.environ, {"CLAUDE_PROJECT_DIR": str(root)}):
+            absolute = handle(_envelope(
+                {"pattern": "k", "path": str(root / "config" / "master.yml")}, str(root)
+            ))
+            tilde = handle(_envelope(
+                {"pattern": "k", "path": "~/" + name + "/config/master.yml"}, str(root)
+            ))
+        self.assertEqual(_decision(absolute), "deny")
+        self.assertEqual(_decision(tilde), "deny")
+
 
 class TestGrepGlob(BaseGrep):
     def test_literal_sensitive_glob_denies(self):

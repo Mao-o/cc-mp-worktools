@@ -65,6 +65,8 @@ def expand_like_cli(raw: str) -> str:
     - ``~/`` の後ろの先頭の区切りは落としてから結合し、正規化する (CLI の
       ``path.join`` と同じく ``~//x`` はホーム配下の ``x``。``os.path.join`` は
       絶対パスの片で先頭からやり直すので、そのままでは ``/x`` になる)
+    - ホームは CLI と同じ場所を使う (``_cli_home``。``HOME`` が空なら passwd の
+      ホーム)。決められないときは展開しない
 
     写さないもの:
 
@@ -72,15 +74,44 @@ def expand_like_cli(raw: str) -> str:
       比較が文字列で行われるので、パスだけ NFC にすると NFD のディレクトリ名
       (macOS の Finder で作った濁点入りの名前など) の下で path 形 rule の照合が
       外れる。ASCII の名前には影響しない
-    - Windows で ``/c/...`` を ``C:\\...`` に読み替える処理 (Windows は対象外)
+    - Windows で ``/c/...`` を ``C:\\...`` に読み替える処理 (未対応。既知の限界)。
+      CLI は ``/c/...`` を ``C:\\...`` に読み替えて検索するが、hook は読み替えない
+      ので、存在しないパスとして判定する (README の既知制限 4)
     """
     s = raw.strip(_JS_TRIM_CHARS)
+    if s != "~" and not s.startswith("~/"):
+        return s
+    home = _cli_home()
+    if home is None:
+        return s
     if s == "~":
-        return os.path.expanduser("~")
-    if s.startswith("~/"):
-        rest = s[2:].lstrip(os.sep + (os.altsep or ""))
-        return os.path.normpath(os.path.join(os.path.expanduser("~"), rest))
-    return s
+        return home
+    rest = s[2:].lstrip(os.sep + (os.altsep or ""))
+    return os.path.normpath(os.path.join(home, rest))
+
+
+def _cli_home() -> str | None:
+    """Claude Code が ``~`` に使うホーム。決められなければ ``None`` (0.36.8)。
+
+    CLI は Bun の ``os.homedir()`` を使う。POSIX では ``HOME`` が空でなければ
+    それを、**空か未設定なら passwd のホーム**を返す (Bun 1.3.13 実測)。
+    Python の ``os.path.expanduser`` は未設定なら passwd を引くが、空の ``HOME``
+    では ``/`` を返すので、そのまま使うと CLI と別の場所 (``/x/.env``) を判定する。
+    空と未設定を同じに扱い、passwd を直接引く。
+
+    passwd も引けない (またはホームが空) ときは ``None`` を返し、呼び出し側は
+    展開しない。0.36.7 と同じく cwd 相対の ``~`` として読むので、空の ``HOME``
+    だけを理由に旧 deny が allow に変わる入力を作らない (``/`` に倒すと、cwd の
+    ``~`` ディレクトリの下で止めていたファイルを allow に変える)。
+    """
+    if os.name != "nt" and not os.environ.get("HOME"):
+        try:
+            import pwd
+
+            return pwd.getpwuid(os.getuid()).pw_dir or None
+        except (ImportError, KeyError):
+            return None
+    return os.path.expanduser("~")
 
 
 def classify(path: Path) -> Classification:
