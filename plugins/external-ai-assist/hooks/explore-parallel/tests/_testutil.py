@@ -87,6 +87,10 @@ def shared_script(body: str) -> str:
     return path
 
 
+#: 本文を `$TMPDIR/.fake-bodies/<呼ばれた名前>` から読んで実行する launcher (本文ごとに exec しない)
+_LAUNCHER = "#!/bin/bash\n. \"$TMPDIR/.fake-bodies/${0##*/}\"\n"
+
+
 # argv は NUL 区切りで記録する (プロンプト本文に改行や `--` が含まれるため)
 FAKE_CURSOR = (
     "#!/bin/bash\n"
@@ -181,7 +185,13 @@ class HookTestCase(unittest.TestCase):
         link = os.path.join(self.bin, name)
         if os.path.lexists(link):
             os.unlink(link)
-        os.symlink(shared_script(body), link)
+        # 本文は exec しない: 共有の launcher (温め済み) が `source` で読む。macOS は新しく書いた
+        # 実行ファイルの初回 exec に ~0.2 秒かかるが、`source` で読むだけのファイルにはかからない
+        body_dir = os.path.join(self.tmpdir, ".fake-bodies")
+        os.makedirs(body_dir, exist_ok=True)
+        with open(os.path.join(body_dir, name), "w", encoding="utf-8") as f:
+            f.write(body.split("\n", 1)[1])
+        os.symlink(shared_script(_LAUNCHER), link)
         return link
 
     def fake_cursor(self, output: str = "SEMANTIC-RESULT\n") -> str:
