@@ -88,15 +88,24 @@ class SweepMark(unittest.TestCase):
             with self.subTest(rev=rev):
                 p = self.run_script("set", rev, "--repo", self.repo)
                 self.assertEqual(p.returncode, 1, p.stdout)
+                # option の形 (空) は repr で引用して出す。git に渡して失敗した場合 (引用なし) と区別する
+                shown = repr(rev) if rev == "" else rev
+                self.assertEqual(p.stderr, f"{shown} はコミットとして読めません\n")
         for argv in (("set", "--repo", self.repo, "--", "--all"), ("set", "--repo", self.repo, "--", "-d")):
             with self.subTest(argv=argv):
-                self.assertNotEqual(self.run_script(*argv).returncode, 0)
+                p = self.run_script(*argv)
+                self.assertNotEqual(p.returncode, 0)
+                self.assertEqual(p.stderr, f"{argv[-1]!r} はコミットとして読めません\n")
         self.assertEqual(self.refs(), before)
+        # option の形の --head は git に渡さず、値を引用して出す。読めない普通の値は git に渡して失敗した形で出る
+        shown_head = {"--all": "--head の値が読めません: '--all'", "-n1": "--head の値が読めません: '-n1'",
+                      "nosuch": "nosuch が読めません", "": "--head の値が読めません: ''"}
         for head in ("--all", "-n1", "nosuch", ""):
             with self.subTest(head=head):
                 p = self.run_script("status", "--repo", self.repo, f"--head={head}")
                 self.assertEqual(p.returncode, 0)
                 self.assertIn("読めません", p.stdout)
+                self.assertTrue(p.stdout.startswith(shown_head[head]), p.stdout)
         self.assertEqual(self.refs(), before)
 
     def test_not_a_repository(self) -> None:

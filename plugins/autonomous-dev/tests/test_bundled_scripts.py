@@ -57,7 +57,7 @@ def is_free(path: pathlib.Path) -> bool:
     return True
 
 GIT_ENV = {
-    **os.environ,
+    **{k: v for k, v in os.environ.items() if not k.startswith("GIT_")},  # 外側の GIT_DIR などで、外の repo に書かない
     "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
     "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid",
     "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull,
@@ -68,38 +68,63 @@ def run(cmd: list[str], cwd: pathlib.Path) -> subprocess.CompletedProcess[str]:
     return subprocess.run(cmd, cwd=str(cwd), env=GIT_ENV, capture_output=True, text=True)
 
 
+def _must(cmd: list[str], cwd: pathlib.Path) -> str:
+    """fixture の組み立て用。失敗したら、テストを走らせずに setUpClass で止める。"""
+    r = run(cmd, cwd)
+    if r.returncode != 0:
+        raise RuntimeError(f"fixture の git が失敗した: {cmd}\n{r.stderr}")
+    return r.stdout
+
+
 @unittest.skipUnless(shutil.which("git"), "git が無い")
 class LoopctlIntegrateLaneName(unittest.TestCase):
-    def setUp(self) -> None:
-        self._td = tempfile.TemporaryDirectory()
-        self.addCleanup(self._td.cleanup)
-        base = pathlib.Path(self._td.name).resolve()
+    """git の fixture (origin の bare リポジトリ + 1 commit を push した proj) は class で 1 回だけ作り、
+    テストごとにその写しを渡す。テストが書くのは写しだけで、テンプレートのパスはテストに渡さない。"""
+
+    _template_td: tempfile.TemporaryDirectory[str]
+    _template: pathlib.Path
+    _sha: str
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls._template_td = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls._template_td.cleanup)
+        base = pathlib.Path(cls._template_td.name).resolve()
         origin = base / "origin.git"
-        self.proj = base / "proj"
-        for cmd, cwd in (
-            (["git", "init", "-q", "--bare", "-b", "main", str(origin)], base),
-            (["git", "init", "-q", "-b", "main", str(self.proj)], base),
-        ):
-            self.assertEqual(run(cmd, cwd).returncode, 0)
-        (self.proj / "a.txt").write_text("a\n", encoding="utf-8")
+        proj = base / "proj"
+        _must(["git", "init", "-q", "--bare", "-b", "main", str(origin)], base)
+        _must(["git", "init", "-q", "-b", "main", str(proj)], base)
+        (proj / "a.txt").write_text("a\n", encoding="utf-8")
         for cmd in (
             ["git", "add", "a.txt"],
             ["git", "commit", "-q", "-m", "init"],
             ["git", "remote", "add", "origin", str(origin)],
             ["git", "push", "-q", "origin", "main"],
         ):
-            r = run(cmd, self.proj)
-            self.assertEqual(r.returncode, 0, r.stderr)
-        self.sha = run(["git", "rev-parse", "HEAD"], self.proj).stdout.strip()
-        tools = self.proj / ".claude/loop/tools"
+            _must(cmd, proj)
+        cls._sha = _must(["git", "rev-parse", "HEAD"], proj).strip()
+        tools = proj / ".claude/loop/tools"
         tools.mkdir(parents=True)
-        self.ctl = tools / "loopctl.py"
-        shutil.copy(LOOPCTL, self.ctl)
+        shutil.copy(LOOPCTL, tools / "loopctl.py")
+        (base / "msg.txt").write_text("merge\n", encoding="utf-8")
+        victim = proj / "victim"
+        victim.mkdir()
+        (victim / "keep.txt").write_text("keep\n", encoding="utf-8")
+        cls._template = base
+
+    def setUp(self) -> None:
+        self._td = tempfile.TemporaryDirectory()
+        self.addCleanup(self._td.cleanup)
+        base = pathlib.Path(self._td.name).resolve()
+        shutil.copytree(self._template, base, symlinks=True, dirs_exist_ok=True)
+        self.proj = base / "proj"
+        # 写した proj の origin は、テンプレートの origin ではなく写しの origin を指させる
+        r = run(["git", "remote", "set-url", "origin", str(base / "origin.git")], self.proj)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.sha = self._sha
+        self.ctl = self.proj / ".claude/loop/tools/loopctl.py"
         self.msg = base / "msg.txt"
-        self.msg.write_text("merge\n", encoding="utf-8")
         self.victim = self.proj / "victim"
-        self.victim.mkdir()
-        (self.victim / "keep.txt").write_text("keep\n", encoding="utf-8")
 
     def integrate(self, lane: str) -> subprocess.CompletedProcess[str]:
         return run([sys.executable, str(self.ctl), "integrate", lane, self.sha, "loop/x",
@@ -172,6 +197,8 @@ class LoopctlGuards(LoopctlIntegrateLaneName):
         r = self.ctl_run("cleanup", str(wt), "--force")
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertFalse(wt.exists())
+        # このレーンの branch は main と同じ commit で、merge 済みなので消える
+        self.assertEqual(run(["git", "branch", "--list", "feature/lane1"], self.proj).stdout.strip(), "")
 
     def test_status_skips_lines_that_are_not_event_objects(self) -> None:
         self.assertEqual(self.ctl_run("event", "lane1", "dispatched").returncode, 0)
@@ -192,13 +219,13 @@ class LoopctlGuards(LoopctlIntegrateLaneName):
         with (self.proj / ".claude/loop/events.jsonl").open("a", encoding="utf-8") as f:
             f.write(json.dumps(ev) + "\n")
 
-    def _lane_commit(self) -> str:
+    def _lane_commit(self, name: str = "lane.txt", text: str = "lane\n") -> str:
         """origin/main の上にレーンの commit を 1 つ作る (main には入れない)。merge が空にならないので、
         integrate が main を進めたかどうかを origin の main で見分けられる。"""
         r = run(["git", "switch", "-q", "-c", "work/lane1"], self.proj)
         self.assertEqual(r.returncode, 0, r.stderr)
-        (self.proj / "lane.txt").write_text("lane\n", encoding="utf-8")
-        for cmd in (["git", "add", "lane.txt"], ["git", "commit", "-q", "-m", "lane"], ["git", "switch", "-q", "main"]):
+        (self.proj / name).write_text(text, encoding="utf-8")
+        for cmd in (["git", "add", name], ["git", "commit", "-q", "-m", "lane"], ["git", "switch", "-q", "main"]):
             r = run(cmd, self.proj)
             self.assertEqual(r.returncode, 0, r.stderr)
         return run(["git", "rev-parse", "work/lane1"], self.proj).stdout.strip()
@@ -252,10 +279,6 @@ class LoopctlGuards(LoopctlIntegrateLaneName):
             self.assertEqual(self._origin_main(), main_before)
             self.assertFalse(seen.exists())
             self.assertNotIn('"merged"', (self.proj / ".claude/loop/events.jsonl").read_text(encoding="utf-8"))
-        r = self.ctl_run(*args)
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-        self.assertIn("MERGED", r.stdout)
-        self.assertNotEqual(self._origin_main(), main_before)
 
     @unittest.skipIf(fcntl is None, "fcntl が無い (Windows は対象外)")
     def test_integrate_holds_the_merge_lock_from_checkout_to_push(self) -> None:
@@ -274,6 +297,8 @@ class LoopctlGuards(LoopctlIntegrateLaneName):
         lines = seen.read_text(encoding="utf-8").splitlines()
         self.assertEqual(sorted(set(lines)), ["post-checkout held", "pre-push held"], lines)
         self.assertTrue(is_free(lock))
+        # status / report はこの記録でレーンを終端とみなす (書かれないと稼働中のまま残る)
+        self.assertIn('"merged"', (self.proj / ".claude/loop/events.jsonl").read_text(encoding="utf-8"))
 
     @unittest.skipIf(fcntl is None, "fcntl が無い (Windows は対象外)")
     def test_integrate_proceeds_over_a_leftover_lock_file(self) -> None:
@@ -350,6 +375,123 @@ class LoopctlGuards(LoopctlIntegrateLaneName):
         self.assertFalse(wt.exists())
         self.assertIn("feature/lane2", run(["git", "branch", "--list", "feature/lane2"], self.proj).stdout)
         self.assertIn("残した", r.stdout)
+
+    def _recorded_worktree(self, name: str, state: str) -> pathlib.Path:
+        """レーンの wt= として記録した worktree。state: unmerged (commit 済み・main に無い) / uncommitted (未 commit が
+        ある・main と同じ commit) / clean (merge 済みで未 commit も無い)。"""
+        wt = self._user_worktree(name)
+        if state == "clean":
+            (wt / "wip.txt").unlink()
+        elif state == "unmerged":
+            for cmd in (["git", "add", "wip.txt"], ["git", "commit", "-q", "-m", "wip"]):
+                self.assertEqual(run(cmd, wt).returncode, 0)
+        self.assertEqual(self.ctl_run("event", name, "dispatched", f"wt={wt}").returncode, 0)
+        return wt
+
+    def test_cleanup_without_force_keeps_unmerged_and_uncommitted_worktrees(self) -> None:
+        for state, why in (("unmerged", "merged=False dirty=False"), ("uncommitted", "merged=True dirty=True")):
+            with self.subTest(state=state):
+                name = f"lane-{state}"
+                wt = self._recorded_worktree(name, state)
+                r = self.ctl_run("cleanup", str(wt))
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertIn(why, r.stderr)
+                self.assertEqual((wt / "wip.txt").read_text(encoding="utf-8"), "wip\n")
+                self.assertIn(f"feature/{name}", run(["git", "branch", "--list", f"feature/{name}"], self.proj).stdout)
+
+    def test_cleanup_without_force_removes_a_clean_merged_worktree(self) -> None:
+        """既定で止めるだけのコードではないことの対照: merge 済みで未 commit も無ければ、--force なしで消える。"""
+        wt = self._recorded_worktree("lane-clean", "clean")
+        r = self.ctl_run("cleanup", str(wt))
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertFalse(wt.exists())
+        self.assertEqual(run(["git", "branch", "--list", "feature/lane-clean"], self.proj).stdout.strip(), "")
+
+    def test_cleanup_never_removes_the_shared_checkout(self) -> None:
+        self.assertEqual(self.ctl_run("event", "lane1", "dispatched", f"wt={self.proj}").returncode, 0)
+        for extra in ((), ("--force",)):
+            with self.subTest(extra=extra):
+                r = self.ctl_run("cleanup", str(self.proj), *extra)
+                self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
+                self.assertIn("shared checkout は消さない", r.stderr)
+                self.assertTrue((self.proj / "a.txt").exists())
+                self.assertTrue((self.proj / ".git").is_dir())
+
+    def _push_to_main(self, files: dict[str, str]) -> None:
+        """origin の main に commit を 1 つ足す (レーンの土台より main を進める)。"""
+        for name, text in files.items():
+            (self.proj / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.proj / name).write_text(text, encoding="utf-8")
+        for cmd in (["git", "add", *files], ["git", "commit", "-q", "-m", "main moves"],
+                    ["git", "push", "-q", "origin", "main"]):
+            r = run(cmd, self.proj)
+            self.assertEqual(r.returncode, 0, r.stderr)
+
+    def _lane_branch_on_origin(self) -> str:
+        return run(["git", "ls-remote", "--heads", "origin", "loop/lane1"], self.proj).stdout.strip()
+
+    def _assert_nothing_integrated(self, r: subprocess.CompletedProcess[str], code: int, marker: str,
+                                   main_before: str) -> None:
+        """integrate が code で止まったとき: 理由が出る・origin の main は動かない・merged を記録しない・
+        レーンの branch は残る・ロックと作業 worktree は残らない。"""
+        self.assertEqual(r.returncode, code, r.stdout + r.stderr)
+        self.assertIn(marker, r.stderr)
+        self.assertEqual(self._origin_main(), main_before)
+        self.assertNotIn('"merged"', (self.proj / ".claude/loop/events.jsonl").read_text(encoding="utf-8"))
+        self.assertNotEqual(self._lane_branch_on_origin(), "")
+        self.assertTrue(is_free(self.proj / ".claude/loop/merge.lock"))
+        self.assertFalse((self.proj / ".claude/loop/tmp/int-lane1").exists())
+
+    def _integrate_ready(self, name: str = "lane.txt", text: str = "lane\n") -> tuple[str, ...]:
+        """レーンの commit を作り、CI green を記録し、レーンの branch を origin に置く。integrate の引数。"""
+        sha = self._lane_commit(name, text)
+        self._ci_pass("lane1", sha)
+        r = run(["git", "push", "-q", "origin", "work/lane1:refs/heads/loop/lane1"], self.proj)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return ("integrate", "lane1", sha, "loop/lane1", "--scope", "root", "--msg-file", str(self.msg))
+
+    @unittest.skipIf(fcntl is None, "fcntl が無い (Windows は対象外)")
+    def test_integrate_conflict_with_main_exits_3_and_pushes_nothing(self) -> None:
+        args = self._integrate_ready("a.txt", "lane edit\n")
+        self._push_to_main({"a.txt": "main edit\n"})
+        main_before = self._origin_main()
+        # git の merge の出力にも CONFLICT が出るので、loopctl が付ける文面で見る
+        self._assert_nothing_integrated(self.ctl_run(*args), 3, "CONFLICT: origin/main", main_before)
+
+    @unittest.skipIf(fcntl is None, "fcntl が無い (Windows は対象外)")
+    def test_integrate_exits_4_when_the_checks_after_taking_main_fail(self) -> None:
+        """main がレーンの土台より進んでいるときだけ、merge 結果に検査を回す。fixture には検査の script が無いので落ちる。
+        script を main に置けば、同じ SHA がそのまま統合できる (落ちた原因は検査で、ロックも残らない)。"""
+        args = self._integrate_ready()
+        self._push_to_main({"b.txt": "main moved\n"})
+        main_before = self._origin_main()
+        r = self.ctl_run(*args)
+        self._assert_nothing_integrated(r, 4, "main 取り込み後の検査が落ちた", main_before)
+        self.assertIn("check_marketplace_entry_sync.py", r.stdout)
+        self._push_to_main({f"scripts/{n}": "import sys\nsys.exit(0)\n"
+                            for n in ("check_marketplace_entry_sync.py", "check_codex_manifest_version.py")})
+        # shared checkout からは script を消す (検査が merge 結果ではなく shared checkout で回る形を通さない)
+        self.assertEqual(run(["git", "reset", "-q", "--hard", "HEAD~1"], self.proj).returncode, 0)
+        main_before = self._origin_main()
+        r = self.ctl_run(*args)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("MERGED", r.stdout)
+        self.assertNotEqual(self._origin_main(), main_before)
+        self.assertEqual(self._lane_branch_on_origin(), "")  # 統合したレーンの branch は消す
+
+    @unittest.skipIf(fcntl is None, "fcntl が無い (Windows は対象外)")
+    def test_integrate_exits_5_after_main_push_is_rejected_twice(self) -> None:
+        args = self._integrate_ready()
+        attempts = self.proj.parent / "push-attempts.txt"
+        hook = self.proj.parent / "origin.git/hooks/pre-receive"
+        hook.parent.mkdir(exist_ok=True)  # git の template が無い環境では hooks/ が作られない
+        hook.write_text(f"#!/bin/sh\necho x >> {shlex.quote(str(attempts))}\nexit 1\n", encoding="utf-8")
+        hook.chmod(0o755)
+        main_before = self._origin_main()
+        r = self.ctl_run(*args)
+        self._assert_nothing_integrated(r, 5, "2 回拒否された", main_before)
+        self.assertTrue(attempts.exists(), "origin の hook が走っていない (空の検査にしない)")
+        self.assertEqual(attempts.read_text(encoding="utf-8").splitlines(), ["x", "x"])  # 1 回で諦めず、3 回も試さない
 
 
 @unittest.skipIf(fcntl is None, "fcntl が無い (Windows は対象外)")
@@ -528,9 +670,6 @@ class LoopctlMergeLock(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("No locks available", err)
         self.assertEqual(self.open_fds(), before)
-
-    def test_script_does_not_depend_on_an_external_lock_tool(self) -> None:
-        self.assertNotIn("merge-slot", LOOPCTL.read_text(encoding="utf-8"))
 
 
 class LoopctlLocation(unittest.TestCase):

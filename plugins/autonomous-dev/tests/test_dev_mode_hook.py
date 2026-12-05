@@ -148,10 +148,28 @@ class DevMode(unittest.TestCase):
     def test_broken_inputs_fall_back_to_careful(self) -> None:
         self.write("CLAUDE.md", b"\xff\xfe\x00broken \x80\n" + "開発モード: fast\n".encode("utf-8") * 2)
         self.assertIn("fast (", self.mode())                  # 読めないバイトは置き換えて、行は読む
+        # プロセスの cwd は、宣言の無い repo にする (suite を流す repo の宣言で結果が変わらないように)
+        plain = self.root.parent / "plain"
+        (plain / ".git").mkdir(parents=True)
         for stdin in (b"", b"not json", b"[]", b'{"cwd": 5}', b'{"cwd": "relative/path"}', b"\xff\xff"):
             with self.subTest(stdin=stdin):
-                out = run(None, stdin)
+                out = run(str(plain), stdin)
                 self.assertTrue(out.startswith("## 開発モード: "), out)
+                # 判定できないときの既定は careful (fast に倒れると、レビューを省く側に動く)
+                self.assertIn("careful (", out.splitlines()[0])
+        # 相対の cwd は使わず、プロセスの cwd (ここでは、上で fast を宣言した root の下の dir) から root を探して読む。
+        # root そのものがプロセスの cwd だと、相対の cwd を使う形でも上へたどって同じ root に着くので区別できない
+        sub = self.root / "sub"
+        sub.mkdir()
+        out = run(str(sub), b'{"cwd": "relative/path"}')
+        self.assertTrue(out.startswith("## 開発モード: fast ("), out)
+        # 相対の cwd が、プロセスの cwd の下の、careful を宣言した別の repo を指していても読まない
+        # (そのまま使う形も、プロセスの cwd に対して解決する形も、inner の careful を読む)
+        inner = sub / "inner"
+        (inner / ".git").mkdir(parents=True)
+        self.write("CLAUDE.md", "開発モード: careful\n", base=inner)
+        out = run(str(sub), b'{"cwd": "inner"}')
+        self.assertTrue(out.startswith("## 開発モード: fast ("), out)
         out = run(str(self.root.parent / "missing" / "dir"))
         self.assertIn("careful (宣言なし", out)
 
