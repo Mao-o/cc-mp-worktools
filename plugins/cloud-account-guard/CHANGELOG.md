@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.37.2
+
+### Docs: README の守らない範囲に、珍しいシェルの形 7 件と、照合に使わない identity の option を足した (判定は変えない)
+
+- 0.37.1 で再現を確かめた形だけを足した (コードの変更なし):
+  - wrapper の option の値や引数に展開を置き、wrapper を剥がせない形 (`sudo --preserve-env=$(echo K) aws ...` /
+    `timeout $T aws ...` / `nice -n $(echo 5) aws ...` など)。後ろの CLI が候補にならない
+  - 止める側の締めすぎ: 2 つの sudo を重ね、片方の `--preserve-env=` の名前に展開があり、もう片方が identity の変数を
+    残す形 (`sudo --preserve-env=$K sudo --preserve-env=AWS_PROFILE aws ...`)
+  - identity env の代入の値を ANSI-C 引用符で書いた形 (`AWS_PROFILE=$'u1' aws ...`)。値を読めない代入と同じに扱う
+  - env を消す sudo の後ろの `env` の引数で、引用符が語の一部だけにかかる代入 (`sudo env "A"=$x aws ...`)。sudo が消した
+    後の環境変数の照合を足さない
+  - 止める側の締めすぎ: 固定のある世界の、sudo の無い `env` の引数の、語全体を引用符で包んだ代入 (`env "PATH=$PATH" aws ...`)
+  - コマンドの語 (クラウド CLI と wrapper の名前) に引用符や途中の `\` を含む形 (`'aws' s3 rm ...` /
+    `echo k | 'xargs' aws ...`)。後ろの CLI が候補にならない
+  - 外へ出た後に、括弧・条件・`||`・パイプの中の `cd` で起動したリポジトリへ戻る形
+    (`cd ../other && (cd ../repo) && gcloud run deploy x`)。中と判定するので、外で走る固定済みの write が通る
+- identity を変えるが照合に使わない option (kubectl の `--user` / `--cluster` / `--server` / `--token` / `--as` など、
+  gcloud の `--impersonate-service-account` / `--access-token-file`、firebase の `--account` / `--token`) の一覧を守らない範囲に
+  書き、コンテキスト指定 flag の節から参照した。判定に入れるかはまだ決めていない
+- 「起動したリポジトリの外での実行」の、括弧・条件・パイプの中の `cd` が「止める側に倒れる」という記述を、外へ出る `cd`
+  だけに当てはまると直した
+- `watch` に区切りを引数で渡す形 (リポジトリの中でも外でも 1 つのリモート read と読む) は、0.37.0 で書いた項のまま
+- テスト: README の守らない範囲の特性テスト (`tests/test_readme_unverified_forms.py`) に、足した項ごとに、例が README に
+  書かれていることと今の判定を固定するテストを足した
+
 ## 0.37.1
 
 ### Changed: テスト整理 (挙動の変更なし)
