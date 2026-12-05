@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.12.6
+
+**ドキュメントの修正 (patch bump)。** README を実際の出力に合わせた。実装・hooks・出力は変わらない。
+
+- cwd が repo_root のサブディレクトリのとき、README は「既存ブロックは変更しない」と書いていたが、実際は `## Service Entry Points` が `(cwd: <dir>)` と `(repo-wide)` の 2 節に分かれ、`## Test Snapshot` は `(cwd: <dir>)` の範囲に切り替わる。説明と出力例を実際の見出しに書き直した
+- `--max-output-chars` の節で `## Test Snapshot` / `## Service Entry Points` / `## Likely Commands` を「段階的削減の対象外」とだけ書いていたが、段階的な削減で収まらない極端な上限では最後の手段の打ち切りがかかり、これらの節も節の区別なく末尾から切れる (小さい上限では `## Test Snapshot` や `## Likely Commands` が消え、`## Service Entry Points` が途中で切れる)。この 1 文を足した
+- README のこの 2 か所を読むテストを 4 件追加した (サブディレクトリのときの見出しと出力例、旧記述が戻っていないこと、極端な上限での打ち切りの記述)
+
 ## 0.12.5
 
 **修正 (patch bump)。** 非 git ディレクトリの走査 (`walk_files`) が、`.git` がファイルの子ディレクトリ (git worktree / submodule) の中まで降りていたのを直した。
