@@ -1,11 +1,15 @@
-"""README「守らない範囲」の wrapper と heredoc の行に関する 5 項目の例を、今の挙動のまま固定する (特性テスト)。
+"""README「守らない範囲」の項の例を、今の挙動のまま固定する (特性テスト)。
 
-どれも検証しないと決めた形で、判定のコードは変えていない。形ごとに、検証される対照 (README が
-「こう書けば検証される」と案内する形) と、検証されない例を並べる。候補になるように hook を直したら、
-このテストと README の行を一緒に直す。
+どれも検証しないと決めた形 (と、止める側の締めすぎとして書いた形) で、判定のコードは変えていない。形ごとに、
+検証される対照 (README が「こう書けば検証される」と案内する形) と、検証されない例を並べる。候補になるように
+hook を直したら、このテストと README の行を一緒に直す。
 
-照合した値は、期待値を登録した service の `verify` を差し替えて取る (CLI は起動しない)。差し替えた
-`verify` は常に不一致を返すので、検証されれば deny、検証されなければ allow になる。
+1〜5 (wrapper と heredoc の行): 照合した値は、期待値を登録した service の `verify` を差し替えて取る (CLI は
+起動しない)。差し替えた `verify` は常に不一致を返すので、検証されれば deny、検証されなければ allow になる。
+
+6〜13 (v0.37.2 で README に足した項): 差し替えた `verify` は、identity の値が起動時の値 (`LAUNCH`) のときだけ
+一致を返す (sudo が消した後の環境変数の照合を足したかを、2 回目の呼び出しで見分けるため)。期待値が未登録で
+固定のある世界 (`_Worlds.pinned`) も使う。各項は、README にその例が書かれていることも確かめる。
 """
 from __future__ import annotations
 
@@ -217,6 +221,7 @@ class WatchEscapedSeparatorTests(_Base):
         for command in (
             f"watch aws s3 ls \\; {AWS}",
             f"watch aws s3 ls ';' {AWS}",
+            f"watch aws s3 ls '&&' {AWS}",
             f"watch aws s3 ls \\&\\& {AWS}",
             f"watch -n 5 aws s3 ls \\; {AWS}",
         ):
@@ -229,6 +234,359 @@ class WatchEscapedSeparatorTests(_Base):
         for command in (f"watch 'aws s3 ls; {AWS}'", f"aws s3 ls; {AWS}"):
             with self.subTest(command=command):
                 self.assertVerified(command, [("aws", LAUNCH)])
+
+
+README = Path(__file__).resolve().parents[3] / "README.md"
+GCLOUD = "gcloud run deploy x"
+KUBECTL = "kubectl apply -f x"
+FIREBASE = "firebase deploy"
+
+
+class _Worlds(unittest.TestCase):
+    """6〜13 の世界。`registered()` は全 service を登録し、identity の値が `LAUNCH` のときだけ照合が一致する。
+    `pinned()` は github だけを登録し、aws / gcloud を環境変数で、firebase を `firebase use` の記録で固定する。
+    `nofile()` は期待値のファイルが無く、固定は `pinned()` と同じ。"""
+
+    # service → (verify の差し替え先, 照合の一致を決める identity の env の名前)
+    KEYS = {"aws": "AWS_PROFILE", "gcloud": "CLOUDSDK_CORE_ACCOUNT", "kubectl": "KUBECONFIG",
+            "firebase": "CAG_TEST_IDENTITY"}
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        # README の例 (`cd ../other` / `cd ../repo`) と同じ名前の並び
+        self.project_dir = self.tmp / "repo"
+        (self.project_dir / ".git").mkdir(parents=True)
+        (self.project_dir / "firebase.json").write_text("{}", encoding="utf-8")
+        (self.tmp / "other" / ".git").mkdir(parents=True)
+        cache = self.tmp / "cache"
+        cache.mkdir()
+        self.xdg = self.tmp / "xdg"
+        store = self.xdg / "configstore" / "firebase-tools.json"
+        store.parent.mkdir(parents=True)
+        store.write_text(
+            json.dumps({"activeProjects": {os.path.realpath(self.project_dir): "my-proj"}}), encoding="utf-8"
+        )
+        self._env({"CLAUDE_PROJECT_DIR": str(self.project_dir), "TMPDIR": str(cache)})
+        self.contexts = []
+
+    def _env(self, values):
+        patcher = mock.patch.dict(os.environ, values)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _accounts(self, data):
+        d = self.project_dir / ".claude" / "cloud-account-guard"
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "accounts.local.json").write_text(json.dumps(data), encoding="utf-8")
+
+    def registered(self):
+        self._accounts({"aws": "123456789012", "kubectl": "ctx", "github": "me",
+                        "gcloud": {"account": "want@example.com"}, "firebase": "my-proj"})
+        self._env({key: LAUNCH for key in self.KEYS.values()})
+
+    def nofile(self):
+        accounts = self.project_dir / ".claude" / "cloud-account-guard" / "accounts.local.json"
+        if accounts.exists():
+            accounts.unlink()
+        self._env({"AWS_PROFILE": "prod", "CLOUDSDK_CORE_ACCOUNT": "a@example.com", "XDG_CONFIG_HOME": str(self.xdg)})
+
+    def pinned(self):
+        self.nofile()
+        self._accounts({"github": "me"})
+
+    def run_hook(self, command):
+        """(判定, 照合された (service, 照合に使った identity env の値) の一覧) を返す。"""
+        seen = []
+
+        def fake(name):
+            key = self.KEYS[name]
+
+            def verify(expected, project_dir, env=None, context=None):
+                value = (os.environ if env is None else env).get(key)
+                seen.append((name, value))
+                self.contexts.append(dict(context or {}))
+                return None if value == LAUNCH else "MISMATCH"
+            return verify
+
+        # 照合が一致すると成功 cache に残るので、呼び出しごとに空の cache にする
+        cache = tempfile.mkdtemp(dir=self.tmp)
+        try:
+            with mock.patch.dict(os.environ, {"TMPDIR": cache}), \
+                    mock.patch("services.aws.verify", side_effect=fake("aws")), \
+                    mock.patch("services.gcloud.verify", side_effect=fake("gcloud")), \
+                    mock.patch("services.kubectl.verify", side_effect=fake("kubectl")), \
+                    mock.patch("services.firebase.verify", side_effect=fake("firebase")), \
+                    mock.patch("services.github.verify", return_value=None), \
+                    mock.patch("subprocess.run", side_effect=AssertionError("CLI は起動しない")):
+                result = dispatch(command, str(self.project_dir))
+        except Exception as e:  # noqa: BLE001
+            self.fail(f"例外: {e!r}")
+        if result is None:
+            return "allow", seen
+        return result["hookSpecificOutput"].get("permissionDecision", "warn"), seen
+
+    def decision(self, command):
+        return self.run_hook(command)[0]
+
+    def assertDocumented(self, *examples):
+        """README にその例が (コードの span のまま) 書かれている。"""
+        text = README.read_text(encoding="utf-8")
+        for example in examples:
+            with self.subTest(readme=example):
+                self.assertIn(f"`{example}`", text)
+
+    def assertUnverified(self, command):
+        self.assertEqual(self.run_hook(command), ("allow", []), command)
+
+
+class WrapperArgumentExpansionTests(_Worlds):
+    """6. wrapper の option の値や引数の展開で、wrapper を剥がせず後ろの CLI が候補にならない形。"""
+
+    def test_readme_has_the_item(self):
+        self.assertDocumented(
+            f"sudo --preserve-env=$(echo K) {AWS}", f"nice -n $(echo 5) {AWS}", f"timeout $T {AWS}",
+        )
+
+    def test_the_cli_is_not_a_candidate(self):
+        self.registered()
+        for command in (
+            f"sudo --preserve-env=$(echo K) {AWS}",
+            f"sudo --preserve-env=`echo K` {AWS}",
+            f"sudo -C $(echo 3) {AWS}",
+            f"nice -n $(echo 5) {AWS}",
+            f"echo k | xargs -n $(echo 1) {AWS}",
+            f"timeout $T {AWS}",
+            f"timeout $(echo 5) {AWS}",
+            f"watch -n $N {AWS}",
+        ):
+            with self.subTest(command=command):
+                self.assertUnverified(command)
+
+    def test_neighbouring_forms_are_verified(self):
+        """README の対照: `sudo -u $(id -un)` / `sudo --preserve-env=$K` / `nice -n $N` (と展開の無い値)。"""
+        self.registered()
+        for command in (
+            f"sudo -u $(id -un) {AWS}",
+            f"sudo --preserve-env=$K {AWS}",
+            f"nice -n $N {AWS}",
+            f"nice -n 5 {AWS}",
+            f"timeout 5 {AWS}",
+            f"echo k | xargs -n 1 {AWS}",
+        ):
+            with self.subTest(command=command):
+                decision, seen = self.run_hook(command)
+                self.assertIn(("aws", LAUNCH), seen, command)
+
+
+class DoubleSudoPreserveEnvTests(_Worlds):
+    """7. 止める側の締めすぎ: 2 つの sudo の片方の `--preserve-env=` の名前に展開があり、もう片方が identity の変数を残す形。"""
+
+    DOUBLE = (
+        f"sudo --preserve-env=$K sudo --preserve-env=AWS_PROFILE {AWS}",
+        f"sudo --preserve-env=AWS_PROFILE sudo --preserve-env=$K {AWS}",
+    )
+
+    def test_readme_has_the_item(self):
+        self.assertDocumented(self.DOUBLE[0], "sudo --preserve-env=$K aws ...")
+
+    def test_registered_world_adds_the_scrubbed_env_check(self):
+        self.registered()
+        for command in self.DOUBLE:
+            with self.subTest(command=command):
+                self.assertEqual(self.run_hook(command), ("deny", [("aws", LAUNCH), ("aws", None)]))
+        # 1 つの sudo は残す名前を決められないとして照合を足さない
+        self.assertEqual(self.run_hook(f"sudo --preserve-env=$K {AWS}"), ("allow", [("aws", LAUNCH)]))
+
+    def test_pinned_world_does_not_count_it_as_pinned(self):
+        self.pinned()
+        for command in self.DOUBLE + (f"sudo --preserve-env=$K {AWS}",):
+            with self.subTest(command=command):
+                self.assertEqual(self.decision(command), "deny")
+        self.assertEqual(self.decision(f"sudo --preserve-env=AWS_PROFILE sudo --preserve-env=AWS_PROFILE {AWS}"), "allow")
+
+
+class AnsiCAssignmentValueTests(_Worlds):
+    """8. identity env の代入の値を ANSI-C 引用符で書いた形は、値を読めない代入と同じに扱う。"""
+
+    def test_readme_has_the_item(self):
+        self.assertDocumented(f"AWS_PROFILE=$'u1' {AWS}", f"AWS_PROFILE=$'prod' {AWS}")
+
+    def test_registered_world_uses_the_launch_value(self):
+        self.registered()
+        for command in (f"AWS_PROFILE=$'u1' {AWS}", f"env AWS_PROFILE=$'u1' {AWS}", f"sudo AWS_PROFILE=$'u1' {AWS}"):
+            with self.subTest(command=command):
+                decision, seen = self.run_hook(command)
+                self.assertGreaterEqual(len(seen), 1, command)
+                self.assertEqual(seen[0], ("aws", LAUNCH), command)
+        # 引用符で包むと値を読む (README の対照)
+        self.assertEqual(self.run_hook(f"AWS_PROFILE='u1' {AWS}"), ("deny", [("aws", "u1")]))
+
+    def test_pinned_world_does_not_count_the_same_value_as_pinned(self):
+        for world in (self.pinned, self.nofile):
+            with self.subTest(world=world.__name__):
+                world()
+                self.assertEqual(self.decision(f"AWS_PROFILE=$'prod' {AWS}"), "deny")
+                self.assertEqual(self.decision(f"AWS_PROFILE='prod' {AWS}"), "allow")
+
+
+class SudoEnvPartlyQuotedAssignmentTests(_Worlds):
+    """9. env を消す sudo の後ろの env の引数で、引用符が語の一部だけにかかる代入は名前を読めない語に数える。"""
+
+    def test_readme_has_the_item(self):
+        self.assertDocumented(f'sudo env "A"=$x {AWS}', 'sudo env "A=$x" aws ...')
+
+    def test_the_scrubbed_env_check_is_not_added(self):
+        self.registered()
+        for command in (f'sudo env "A"=$x {AWS}', f'sudo env "A=$x"y {AWS}', f'sudo env $"A=$x" {AWS}'):
+            with self.subTest(command=command):
+                self.assertEqual(self.run_hook(command), ("allow", [("aws", LAUNCH)]))
+
+    def test_whole_quoted_assignment_adds_the_check(self):
+        self.registered()
+        for command in (f'sudo env "A=$x" {AWS}', f"sudo env 'A=$x' {AWS}", f"sudo {AWS}"):
+            with self.subTest(command=command):
+                self.assertEqual(self.run_hook(command), ("deny", [("aws", LAUNCH), ("aws", None)]))
+
+
+class PinnedQuotedEnvAssignmentTests(_Worlds):
+    """10. 止める側の締めすぎ: 固定のある世界で、sudo の無い env の引数の、語全体を引用符で包んだ代入。"""
+
+    def test_readme_has_the_item(self):
+        self.assertDocumented(f'env "PATH=$PATH" {AWS}', "env PATH=$PATH aws ...")
+
+    def test_quoted_assignment_is_not_counted_as_pinned(self):
+        for world in (self.pinned, self.nofile):
+            world()
+            for command in (f'env "PATH=$PATH" {AWS}', f"env 'FOO=$x' {AWS}", f"env $'FOO=1' {AWS}",
+                            f'env "PATH=$PATH" {GCLOUD}'):
+                with self.subTest(command=command, world=world.__name__):
+                    self.assertEqual(self.decision(command), "deny")
+            for command in (f"env PATH=$PATH {AWS}", f"env FOO=$x {AWS}"):
+                with self.subTest(command=command, world=world.__name__):
+                    self.assertEqual(self.decision(command), "allow")
+
+
+class QuotedCommandWordTests(_Worlds):
+    """11. コマンドの語 (CLI と wrapper の名前) を引用符で包むか、途中に引用符や `\\` を挟む形。"""
+
+    def test_readme_has_the_item(self):
+        self.assertDocumented(f"'aws' {AWS[4:]}", f"echo k | 'xargs' {AWS}", "\\aws")
+
+    def test_the_cli_is_not_a_candidate(self):
+        self.registered()
+        for command in (
+            f"'aws' {AWS[4:]}", f"a''ws {AWS[4:]}", f'"aws" {AWS[4:]}', f"$'aws' {AWS[4:]}", f"aw\\s {AWS[4:]}",
+            f"'sudo' {AWS}", f"'nohup' {AWS}", f"no''hup {AWS}", f"'time' {AWS}",
+            f"echo k | 'xargs' {AWS}", f"echo k | xa''rgs {AWS}", f"echo k | $'xargs' {AWS}",
+            f"echo k | x\\args {AWS}", f"'kubectl' {KUBECTL[8:]}", f"'gcloud' {GCLOUD[7:]}",
+        ):
+            with self.subTest(command=command):
+                self.assertUnverified(command)
+
+    def test_a_leading_backslash_is_stripped(self):
+        self.registered()
+        for command in (f"\\{AWS}", f"\\sudo {AWS}", f"echo k | \\xargs {AWS}", f"echo k | xargs {AWS}"):
+            with self.subTest(command=command):
+                decision, seen = self.run_hook(command)
+                self.assertIn(("aws", LAUNCH), seen, command)
+
+
+class ReturningCdTests(_Worlds):
+    """12. 外へ出た後に、括弧・条件・`||`・パイプの中の `cd` で起動したリポジトリへ戻る形を、中と判定する。"""
+
+    RETURNS = (
+        "cd ../other && (cd ../repo) && {cli}",
+        "cd ../other && false && cd ../repo; {cli}",
+        "cd ../other && true || cd ../repo; {cli}",
+        "cd ../other; cd ../repo | cat; {cli}",
+        "cd ../other && if false; then cd ../repo; fi && {cli}",
+    )
+
+    def test_readme_has_the_item(self):
+        self.assertDocumented(*(form.format(cli=GCLOUD) for form in self.RETURNS))
+
+    def test_outside_section_limits_the_stop_side_claim_to_outbound_cd(self):
+        """「起動したリポジトリの外での実行」の節: 括弧・条件・パイプの中の `cd` が止める側に倒れるのは外へ出るときだけ。"""
+        text = README.read_text(encoding="utf-8")
+        start = text.index("## 起動したリポジトリの外での実行")
+        section = text[start:text.index("\n## ", start + 1)]
+        flat = " ".join(section.split())
+        self.assertIn("内外の判定でこれが止める側に倒れるのは、その `cd` が外へ出るときだけ", flat)
+        self.assertIn("`cd ../other && (cd ../repo) && gcloud run deploy x`", flat)
+        self.assertNotIn("移動先で走るものとして扱う (止める側に倒れる)", flat)
+
+    def test_pinned_write_outside_is_allowed(self):
+        for world in (self.pinned, self.nofile):
+            world()
+            for form in self.RETURNS:
+                for cli in (GCLOUD, AWS):
+                    command = form.format(cli=cli)
+                    with self.subTest(command=command, world=world.__name__):
+                        self.assertEqual(self.decision(command), "allow")
+            # 戻らない形は外として止める
+            with self.subTest(world=world.__name__):
+                self.assertEqual(self.decision(f"cd ../other && {GCLOUD}"), "deny")
+
+    def test_registered_service_is_verified_instead_of_stopped_as_outside(self):
+        self.registered()
+        for form in self.RETURNS:
+            command = form.format(cli=AWS)
+            with self.subTest(command=command):
+                self.assertEqual(self.run_hook(command), ("allow", [("aws", LAUNCH)]))
+        self.assertEqual(self.run_hook(f"cd ../other && {AWS}"), ("deny", []))
+
+    def test_outbound_cd_in_a_subshell_still_stops(self):
+        """README の「外へ出る側の `cd` が括弧や条件の中にある形は止める側に倒れる」。"""
+        self.pinned()
+        for command in (f"(cd ../other) && {GCLOUD}", f"false && cd ../other; {GCLOUD}"):
+            with self.subTest(command=command):
+                self.assertEqual(self.decision(command), "deny")
+
+
+class IdentityOptionTests(_Worlds):
+    """13. identity を変えるが照合に使わない option (kubectl --user など)。照合はこの option を見ない。"""
+
+    OPTIONS = {
+        KUBECTL: ("--user other", "--cluster other", "--server https://k.example", "-s https://k.example",
+                  "--token t", "--as other", "--as-group g", "--as-uid u", "--client-certificate c.crt",
+                  "--client-key c.key", "--username u", "--password p"),
+        GCLOUD: ("--impersonate-service-account sa@x", "--access-token-file /tmp/t"),
+        FIREBASE: ("--account other@example.com", "--token t"),
+    }
+
+    def test_readme_has_the_item(self):
+        self.assertDocumented(
+            "kubectl --user other apply -f x", "gcloud --impersonate-service-account sa@x run deploy x",
+            *(opt.split()[0] for opts in self.OPTIONS.values() for opt in opts),
+        )
+
+    def test_registered_world_verifies_as_without_the_option(self):
+        self.registered()
+        for base, options in self.OPTIONS.items():
+            cli = base.split()[0]
+            self.assertEqual(self.run_hook(base), ("allow", [(cli, LAUNCH)]))
+            name, rest = base.split(" ", 1)
+            for opt in options:
+                for command in (f"{name} {opt} {rest}", f"{base} {opt}"):
+                    with self.subTest(command=command):
+                        self.contexts.clear()
+                        self.assertEqual(self.run_hook(command), ("allow", [(cli, LAUNCH)]))
+                        self.assertEqual(len(self.contexts), 1)
+                        self.assertEqual(set(self.contexts[0]) - {"cwd"}, set(), command)
+
+    def test_pinned_world_keeps_the_pin(self):
+        self.pinned()
+        for command in (
+            "gcloud --impersonate-service-account sa@x run deploy x", f"gcloud --access-token-file /tmp/t {GCLOUD[7:]}",
+            f"{FIREBASE} --account other@example.com", f"{FIREBASE} --token t",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(self.decision(command), "allow")
+        # 照合に使う option (固定と違う値) は固定を外す (対照)
+        for command in (f"gcloud --account other@example.com {GCLOUD[7:]}", f"{FIREBASE} --project other"):
+            with self.subTest(command=command):
+                self.assertEqual(self.decision(command), "deny")
 
 
 if __name__ == "__main__":

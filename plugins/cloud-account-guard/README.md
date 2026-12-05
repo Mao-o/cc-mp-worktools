@@ -517,8 +517,11 @@ PreToolUse hook には届かない ([direnv / CLAUDE_ENV_FILE 経由の env は�
   `cd sub && gcloud ...` (起動リポジトリの中) は内
 - 行き先を静的に決められない `cd` (`cd "$D"` / `cd -` / `popd` / glob など) の後は外として
   扱う。subshell の括弧 (`(cd x && ...)`) は分解の時点で落ちるので、括弧の後のコマンドも
-  移動先で走るものとして扱う (止める側に倒れる)。条件 (`false && cd x;` / `if ...; then cd x; fi`)
-  やパイプ (`cd x | cat`) の中の `cd` も同じ。これが止める側に倒れるのは内外の判定だけで、
+  移動先で走るものとして扱う。条件 (`false && cd x;` / `if ...; then cd x; fi`)
+  やパイプ (`cd x | cat`) の中の `cd` も同じ。内外の判定でこれが止める側に倒れるのは、その `cd` が外へ出るときだけ。
+  外へ出た後に、括弧・条件・パイプの中の `cd` で起動したリポジトリへ戻る形
+  (`cd ../other && (cd ../repo) && gcloud run deploy x`) は、戻ったものとして中と判定し、外で走るコマンドを止めない
+  ([守らない範囲](#守る範囲と守らない範囲))。また、止める側に倒れるのは内外の判定だけで、
   kubectl の相対パスの `--kubeconfig` / `KUBECONFIG` を**どのファイルに解決するか**には使えない
   (実際には走らない `cd` の移動先のファイルで照合してしまう)。そのため、引用符の外に括弧・波括弧・
   `|` / `||`・背景実行の `&`・backtick・制御構文の語 (`if` / `for` / `case` 等) がある、または
@@ -1152,6 +1155,8 @@ flag** は、その値を検証に反映する。従来は hook の既定コン�
 - **`gh` は対象外**。`gh auth <sub> --hostname <host>` / `--user <user>` は
   「どのアカウントで実行するか」ではなく**操作対象**の指定なので、照合先は常に
   アクティブアカウント (後述の既知の制限を参照)
+- 上の表に無い option は、identity を変えるもの (`kubectl --user` / `--as`、`gcloud --impersonate-service-account`、
+  `firebase --account` など) でも照合に使わない (一覧は [守らない範囲](#守る範囲と守らない範囲))
 
 ## インライン環境変数の伝播 (v0.7.0)
 
@@ -1750,6 +1755,11 @@ hook は `hooks/hooks.json` の `timeout` (20 秒) を超えると Claude Code �
   (`sudo AWS_PROFILE=$(cmd) aws ...` / `sudo env $(cat .env) aws ...`) も、sudo が消した後の環境変数の照合でその名前を
   起動時の値のまま照合する (v0.36.12)。`sudo` の前に置いた形 (`AWS_PROFILE=$(cmd) sudo aws ...`) は sudo が消すので、
   値の無い環境変数で照合する
+- identity env の代入の値を ANSI-C 引用符で書いた形 (`AWS_PROFILE=$'u1' aws s3 rm s3://b/k` / `env AWS_PROFILE=$'u1' aws ...` /
+  `sudo AWS_PROFILE=$'u1' aws ...`)。値は静的に決まり、CLI はその値 (`u1`) で走る (bash 3.2 / zsh -f で実測) が、hook は
+  値を読めない代入 (上の項) と同じに扱う。期待値を登録した service は起動時の値で照合し、期待値が未登録で固定のある
+  世界では、固定と同じ値 (`AWS_PROFILE=$'prod' aws s3 rm s3://b/k`) でも固定とみなさずに止める (止める側の締めすぎ)。
+  引用符で包む (`AWS_PROFILE='u1'`) と値を読んで照合する
 - option の無い `env` の引数に名前=値と読めない語を置いた形のうち、次のもの。gh (`env $(cat .env) gh pr create`。
   展開した値が token / host の env を決めうるので、値を読めない `GH_TOKEN=$(cmd) gh ...` と同じく照合も自動切替も
   しない。語全体を引用符で包んだ代入 (`env "PATH=$PATH" gh pr create` / `sudo env "PATH=$PATH" gh pr create`) も、
@@ -1799,6 +1809,12 @@ hook は `hooks/hooks.json` の `timeout` (20 秒) を超えると Claude Code �
 - 代入の頭の珍しい形 (添字の中の空白 `a[ 1 ]=x aws ...`) の後ろのクラウド CLI
 - 旧式の算術展開 `$[...]` の中に空白がある代入 (`X=$[1 + 2] aws ...`) の後ろのクラウド CLI。
   `$[` を 1 つの値として読まず、中の空白で値を終える (空白の無い `X=$[1+2] aws ...` は守る範囲)
+- コマンドの語 (クラウド CLI の名前と wrapper の名前) を引用符で包むか、語の途中に引用符や `\` を挟む形
+  (`'aws' s3 rm s3://b/k` / `a''ws s3 rm s3://b/k` / `'sudo' aws s3 rm s3://b/k` / `'nohup' aws ...` /
+  `echo k | 'xargs' aws s3 rm s3://b/k` / `echo k | xa''rgs aws ...` / `echo k | $'xargs' aws ...` / `echo k | x\args aws ...`)。
+  シェルは引用符と `\` を外して同じコマンドを起動する (bash 3.2 / zsh -f で実測) が、hook はその語をクラウド CLI や
+  wrapper の名前と読まないので、クラウド CLI は候補にならず検証されない。語の先頭に `\` を置くだけの形
+  (`\aws` / `\sudo` / `\xargs`) は剥がして検証する
 - コマンド置換やバッククォートの中だけにあるクラウド CLI (`echo $(aws ...)` / 代入の値の
   `X=$(aws ...) cmd`。後ろの `cmd` は照合する)
 - `watch` に、区切りの記号を引用符か `\` で包んで引数として渡す形 (`watch aws s3 ls \; aws s3 rm s3://b/k` /
@@ -1829,6 +1845,13 @@ hook は `hooks/hooks.json` の `timeout` (20 秒) を超えると Claude Code �
   `kubectl --context -- apply`)。指定値として扱わず、現在値で照合する
 - シェル展開で option を作る形 (ブレース展開の `firebase deploy -{j,P} prod` / `{-j,-P} prod`、
   ANSI-C クォートの `$'-P' prod`)。展開を読まず、既定の文脈で照合する
+- identity (どのアカウント・クラスタ・認証情報で走るか) を変えるが、照合に使わない option。kubectl の `--user` /
+  `--cluster` / `--server` (`-s`) / `--token` / `--as` / `--as-group` / `--as-uid` / `--client-certificate` /
+  `--client-key` / `--username` / `--password`、gcloud の `--impersonate-service-account` / `--access-token-file`、
+  firebase の `--account` / `--token`。付けても照合はこれらの option を見ず、[コンテキスト指定 flag](#コンテキスト指定-flag-の反映-v090)
+  と既定の context・構成・切替先で照合する (既定の context が期待どおりなら `kubectl --user other apply -f x` も通る)。
+  期待値が未登録で固定のある世界の固定の判定も、これらの option を見ない
+  (`gcloud --impersonate-service-account sa@x run deploy x` は `CLOUDSDK_CORE_ACCOUNT` の固定で通る)
 - firebase の `-P=prod` / `-c=path` と、`=` で始まる alias を置いた `.firebaserc` の組み合わせ
   (下の「既知の制限」も参照)
 - kubectl の短い option の結合形で、値を取る文字が末尾にあり後ろの `--context` を値として飲み込む形
@@ -1843,6 +1866,21 @@ hook は `hooks/hooks.json` の `timeout` (20 秒) を超えると Claude Code �
   env を消す `sudo` の後ろの CLI を、その変数を消した環境変数で照合して止める (hook は sudoers を読まない)。
   `sudo -E` か `sudo --preserve-env=<名前>` を付けるか、sudo の引数で値を渡す (`sudo AWS_PROFILE=$AWS_PROFILE aws ...`)
   と、渡した値で照合する
+- 止める側の締めすぎ: 2 つの `sudo` を重ね、片方の `--preserve-env=` の名前に展開があり、もう片方が identity の変数を
+  残す形 (`sudo --preserve-env=$K sudo --preserve-env=AWS_PROFILE aws s3 rm s3://b/k` / 順序を入れ替えた形)。`$K` に
+  `AWS_PROFILE` が入っていれば aws は hook の値で走るので、CLI が見る値は決まらないが、期待値を登録した service では
+  `AWS_PROFILE` を消した環境変数での照合を足して止める (1 つの sudo の `sudo --preserve-env=$K aws ...` は、残す名前を
+  決められないとして照合を足さない)。期待値が未登録で固定のある世界でも、固定とみなさずに止める (1 つの sudo の形と同じ)
+- env を消す `sudo` の後ろの `env` の引数で、引用符が語の一部だけにかかる代入 (`sudo env "A"=$x aws s3 rm s3://b/k` /
+  `sudo env "A=$x"y aws ...` / `sudo env $"A=$x" aws ...`)。名前を読めない語に数えるので、期待値を登録した service でも
+  sudo が消した後の環境変数の照合を足さず、hook の環境変数だけで照合する (CLI は sudo が消した後の環境変数で走る)。
+  語全体を引用符で包んだ代入 (`sudo env "A=$x" aws ...`) は名前を読んで照合を足す
+  ([透過 wrapper を跨ぐときの env 伝播](#透過-wrapper-を跨ぐときの-env-伝播))
+- 止める側の締めすぎ: 期待値が未登録で固定のある世界で、sudo の無い `env` の引数に、語全体を引用符で包んだ代入や
+  ANSI-C 引用符の代入を置いた形 (`env "PATH=$PATH" aws s3 rm s3://b/k` / `env 'FOO=$x' aws ...` / `env $'FOO=1' aws ...`)。
+  identity でない名前の代入なので CLI は固定の値で走るが、固定の判定ではこの語を名前=値と読めない語に数え
+  ([固定の節](#期待値の代わりにディレクトリ単位の固定を使う--v0190))、固定とみなさずに止める。引用符の無い
+  `env PATH=$PATH aws ...` は固定のまま通る
 - 止める側の締めすぎ: env を消す `sudo` の後ろで、固定と同じ値を指す option を付けた形 (`sudo aws --profile prod ...` /
   `sudo gcloud --account a@example.com ...` / `sudo firebase --project my-proj ...`)。option だけでは固定とみなさない
   (固定の無い世界の `aws --profile prod ...` と同じ判定) ので、期待値が未登録なら deny になる (v0.36.11。0.36.10 は
@@ -1877,6 +1915,14 @@ hook は `hooks/hooks.json` の `timeout` (20 秒) を超えると Claude Code �
   このときシェルの作業ディレクトリは変わらないが、hook は通常の `cd sub` と同じく移動したと読み、後ろの
   クラウド CLI を `sub` の文脈 (repo の内外の判定を含む) で照合する。`cd` を wrapper に渡さず、`cd sub && <CLI>` と
   直接書くと照合が揃う
+- 起動したリポジトリの外へ出た後に、括弧・条件・`||`・パイプの中の `cd` で起動したリポジトリへ戻る形
+  (`cd ../other && (cd ../repo) && gcloud run deploy x` / `cd ../other && false && cd ../repo; gcloud run deploy x` /
+  `cd ../other && true || cd ../repo; gcloud run deploy x` / `cd ../other; cd ../repo | cat; gcloud run deploy x` /
+  `cd ../other && if false; then cd ../repo; fi && gcloud run deploy x`)。シェルではその `cd` が後ろのコマンドに効かず
+  (括弧とパイプの中はサブシェルで走り、条件の中の `cd` は走らない)、gcloud は外で走る (bash 3.2 / zsh -f で実測) が、
+  hook は戻る `cd` を走ったものとして中と判定する。環境変数で固定した aws / gcloud は、外で走る write でも固定で通る
+  (期待値のファイルの有無によらない)。期待値を登録した service は、外として止めずに起動時の環境変数で照合する。
+  外へ出る側の `cd` が括弧や条件の中にある形は、[外での実行](#起動したリポジトリの外での実行--v0190)のとおり止める側に倒れる
 - 値が空の `HOME=` を前置きした形 (`HOME= gh pr create` / `HOME= gcloud ...`)。hook は `HOME` が空のとき hook プロセスの
   `HOME` から変わったと見なさず、hook プロセスの `HOME` の下の gh / gcloud の設定を読む。実行される CLI は空の `HOME` で
   別の設定を読むので、ローカル読取と設定の指紋が CLI と別のファイルを見る (値のある `HOME=/other` は、変わったと見て
@@ -1918,6 +1964,13 @@ hook は `hooks/hooks.json` の `timeout` (20 秒) を超えると Claude Code �
   `$(...)` で始まる語をコマンドの語と読むので、後ろの `aws` は候補にならず検証されない (`env` を挟んだ
   `sudo env $(cat .env) aws ...` は、`aws` を候補にする)。値を読めない `NAME=$(cmd)` を `sudo` の引数に置く形
   (`sudo AWS_PROFILE=$(cmd) aws ...`) は、これとは別に読む
+- wrapper の option の値や引数に展開を置いた形のうち、次のものの後ろのクラウド CLI。`sudo` の option の値の、中に空白が
+  あるコマンド置換 (`sudo --preserve-env=$(echo K) aws s3 rm s3://b/k` / `` sudo --preserve-env=`echo K` aws ... `` /
+  `sudo -C $(echo 3) aws ...`)、`nice -n` / `xargs -n` の値の、中に空白があるコマンド置換 (`nice -n $(echo 5) aws s3 rm s3://b/k` /
+  `xargs -n $(echo 1) aws ...`)、`timeout` の時間と `watch -n` の値に `$` を含む形 (`timeout $T aws s3 rm s3://b/k` /
+  `timeout $(echo 5) aws ...` / `watch -n $N aws ...`)。シェルは展開してから wrapper を起動し、CLI は走る (`nice` と
+  `xargs` を bash 3.2 / zsh -f で実測) が、hook は wrapper を剥がせず、CLI は候補にならず検証されない
+  (`sudo -u $(id -un) aws ...` / `sudo --preserve-env=$K aws ...` / `nice -n $N aws ...` は検証する)
 - コマンド語の前の `>|` リダイレクト (`>|out aws s3 rm s3://b/k`)。`>` の直後の `|` をパイプと読むので、ファイル名の
   `out` をコマンドの語と読み、後ろの `aws` は候補にならず検証されない (空白を挟む `> out aws ...` と `>out aws ...` は
   検証する)
