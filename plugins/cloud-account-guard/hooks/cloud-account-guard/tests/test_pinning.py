@@ -580,32 +580,10 @@ class TestOutsideWithoutAccountsFile(_Base):
         self.assertNotEqual(_decision(result), "deny")
 
 
-class TestOutsideDecisionAcrossAccountsFileWorlds(_Base):
-    """外で走る target のある行の判定は、期待値のファイルの有無で変わらない (v0.37.0)。
+class _AccountsFileWorldsBase(_Base):
+    """期待値のファイルの 4 つの世界を作り、dispatch の判定を (deny / warn / allow, 文面) で返す部品 (v0.37.0)。"""
 
-    3 つの経路 (ファイルが無く照合に残る target が無い / ファイルが無く照合に残る target がある / ファイルがある) を、
-    行の部品の有無の直積で流す。部品は、固定で照合の外に出た WRITE・照合に残る QUERY・照合に残る WRITE・外の QUERY・
-    外の WRITE。ファイルがある世界は、空の `{}`・github だけ登録・グローバル既定の空の `{}` (どれも部品の service の
-    キーが無い。外の gh は照合せずに外として扱う)。
-    期待する判定: 照合に残る WRITE か外の WRITE があれば deny、無くて QUERY (照合に残る / 外) があれば警告、どちらも
-    無ければ通す。固定で照合を省いた WRITE は数えない。
-    """
-
-    _STOP = "起動し直して実行してください"
-    _NO_STOP = "実行は止めません"
-    # 固定で照合の外に出る WRITE の種類と、`firebase use` の記録を置くか: CLOUDSDK_CORE_ACCOUNT の固定 /
-    # `firebase use` の記録 / 固定の操作 (記録を置かない。置くと記録の固定で照合の外に出て、操作の経路を通らない)
-    _PINNED_WRITES = (
-        ("gcloud run deploy", False),
-        ("firebase deploy", True),
-        ("firebase use my-proj", False),
-    )
-    # 照合に残る (固定の仕組みが無い kubectl / AWS_PROFILE の無い aws)
-    _LEFT_QUERY = "kubectl get pods"
     _LEFT_WRITE = "aws s3 rm s3://b/inside"
-    # 外で走る
-    _OUTSIDE_QUERIES = ("aws s3 ls", "gh pr list")
-    _OUTSIDE_WRITE = "gh pr create"
     _WORLDS = ("no-file", "empty", "github-only", "global-empty")
 
     def setUp(self):
@@ -642,6 +620,48 @@ class TestOutsideDecisionAcrossAccountsFileWorlds(_Base):
         _decision_word, text = self._judge(self._LEFT_WRITE)
         self.assertEqual("accounts.local.json が未設定です" in text, world == "no-file", (world, text))
 
+    def _judge(self, command: str):
+        """dispatch の判定を (deny / warn / allow, 文面) で返す。CLI を起動したら FAIL にする。"""
+        with mock.patch("subprocess.run", side_effect=AssertionError("CLI を起動しない")):
+            try:
+                result = dispatch(command, str(self.project_dir))
+            except Exception as e:  # noqa: BLE001
+                self.fail(f"dispatch が例外を投げた: {e!r}")
+        if result is None:
+            return "allow", ""
+        hook_output = result["hookSpecificOutput"]
+        if hook_output.get("permissionDecision") == "deny":
+            return "deny", hook_output.get("permissionDecisionReason", "")
+        self.assertIn("additionalContext", hook_output)
+        return "warn", hook_output["additionalContext"]
+
+
+class TestOutsideDecisionAcrossAccountsFileWorlds(_AccountsFileWorldsBase):
+    """外で走る target のある行の判定は、期待値のファイルの有無で変わらない (v0.37.0)。
+
+    3 つの経路 (ファイルが無く照合に残る target が無い / ファイルが無く照合に残る target がある / ファイルがある) を、
+    行の部品の有無の直積で流す。部品は、固定で照合の外に出た WRITE・照合に残る QUERY・照合に残る WRITE・外の QUERY・
+    外の WRITE。ファイルがある世界は、空の `{}`・github だけ登録・グローバル既定の空の `{}` (どれも部品の service の
+    キーが無い。外の gh は照合せずに外として扱う)。
+    期待する判定: 照合に残る WRITE か外の WRITE があれば deny、無くて QUERY (照合に残る / 外) があれば警告、どちらも
+    無ければ通す。固定で照合を省いた WRITE は数えない。
+    """
+
+    _STOP = "起動し直して実行してください"
+    _NO_STOP = "実行は止めません"
+    # 固定で照合の外に出る WRITE の種類と、`firebase use` の記録を置くか: CLOUDSDK_CORE_ACCOUNT の固定 /
+    # `firebase use` の記録 / 固定の操作 (記録を置かない。置くと記録の固定で照合の外に出て、操作の経路を通らない)
+    _PINNED_WRITES = (
+        ("gcloud run deploy", False),
+        ("firebase deploy", True),
+        ("firebase use my-proj", False),
+    )
+    # 照合に残る (固定の仕組みが無い kubectl / AWS_PROFILE の無い aws)
+    _LEFT_QUERY = "kubectl get pods"
+    # 外で走る
+    _OUTSIDE_QUERIES = ("aws s3 ls", "gh pr list")
+    _OUTSIDE_WRITE = "gh pr create"
+
     def _rows(self):
         """(部品の名前の組, コマンド, 期待する判定, `firebase use` の記録を置くか)。判定は deny / warn / allow。"""
         rows = []
@@ -671,21 +691,6 @@ class TestOutsideDecisionAcrossAccountsFileWorlds(_Base):
                     )) if flag)
                     rows.append((names, " && ".join(parts), expected, record))
         return rows
-
-    def _judge(self, command: str):
-        """dispatch の判定を (deny / warn / allow, 文面) で返す。CLI を起動したら FAIL にする。"""
-        with mock.patch("subprocess.run", side_effect=AssertionError("CLI を起動しない")):
-            try:
-                result = dispatch(command, str(self.project_dir))
-            except Exception as e:  # noqa: BLE001
-                self.fail(f"dispatch が例外を投げた: {e!r}")
-        if result is None:
-            return "allow", ""
-        hook_output = result["hookSpecificOutput"]
-        if hook_output.get("permissionDecision") == "deny":
-            return "deny", hook_output.get("permissionDecisionReason", "")
-        self.assertIn("additionalContext", hook_output)
-        return "warn", hook_output["additionalContext"]
 
     def test_decision_follows_the_rule_in_every_world(self):
         rows = self._rows()
@@ -731,6 +736,106 @@ class TestOutsideDecisionAcrossAccountsFileWorlds(_Base):
                         sum("リモート read のみのコマンドなので実行は止めません" in block for block in outside_texts),
                         no_stops, text,
                     )
+
+
+class TestDecisionAcrossAccountsFileWorldsByForm(_AccountsFileWorldsBase):
+    """行の形ごとに、4 つの世界 (ファイル無し / 空の `{}` / github だけ登録 / グローバル既定の `{}`) の判定が同じ (v0.37.1)。
+
+    `TestOutsideDecisionAcrossAccountsFileWorlds` は部品の直積 (固定した WRITE・照合に残る QUERY と WRITE・外の QUERY と
+    WRITE) だけを比べる。ここは、判定の経路が部品の有無ではなく行の形で変わりうる次の形を足す: 行の途中の env の上書き
+    (`AWS_PROFILE=x aws ...` / `CLOUDSDK_CORE_ACCOUNT=... gcloud ...`)・`sudo -D <dir>`・短い option を連結した
+    `firebase -jP`・複数の service が混ざる行・照合に残る QUERY だけの行と固定だけの行。
+    比べるのは判定 (deny / 警告 / 通す) だけで、文面は世界ごとに違ってよい。
+    行ごとの期待値は、`firebase use` の記録が無いとき / あるときの 2 通り (記録は firebase だけの固定)。食い違う行は
+    見つからなかった (見つかったら、その行は今の判定のまま世界ごとの期待値で固定し、揃えるかは別に決める)。
+
+    比べないもの:
+    - `"$readonly"` / `"$mode"`: ファイルが無い世界に書く場所が無い
+    - 起動したリポジトリの中の gh (`sudo -D <外> gh ...` を含む): github だけ登録した世界では gh を照合して CLI を
+      起動するので、世界の間で比べられない。gh は外で走る行 (`cd <外> && gh ...`) だけに置く
+    """
+
+    # (コマンド。`{o}` は外の dir, 記録が無いときの判定, 記録があるときの判定)
+    _ROWS = (
+        # 行の途中の env の上書き (hook の env の固定を上書きする)
+        ("AWS_PROFILE=x aws s3 rm s3://b/k", "deny", "deny"),
+        ("AWS_PROFILE=x aws s3 ls", "warn", "warn"),
+        ("CLOUDSDK_CORE_ACCOUNT=other@example.com gcloud run deploy", "deny", "deny"),
+        ("CLOUDSDK_CORE_ACCOUNT=other@example.com gcloud run services list", "warn", "warn"),
+        ("CLOUDSDK_CORE_ACCOUNT=$(echo b) gcloud run deploy", "deny", "deny"),
+        ("CLOUDSDK_CORE_ACCOUNT=$(echo b) gcloud run services list", "warn", "warn"),
+        ("AWS_PROFILE=x aws s3 ls && gcloud run deploy", "warn", "warn"),
+        ("cd {o} && AWS_PROFILE=x aws s3 ls", "warn", "warn"),
+        ("cd {o} && gh pr list && AWS_PROFILE=x aws s3 rm s3://b/k", "deny", "deny"),
+        ("CLOUDSDK_CORE_ACCOUNT=other@example.com gcloud run deploy && cd {o} && gh pr list", "deny", "deny"),
+        # sudo -D <dir> (外の dir と、起動したリポジトリの中の dir)
+        ("sudo -D {o} aws s3 rm s3://b/k", "deny", "deny"),
+        ("sudo -D {o} aws s3 ls", "warn", "warn"),
+        ("sudo -D {o} kubectl get pods", "warn", "warn"),
+        ("sudo -D {o} kubectl delete pod x", "deny", "deny"),
+        ("sudo -D {o} gcloud run deploy", "deny", "deny"),
+        ("sudo -D {o} firebase deploy", "deny", "deny"),
+        ("sudo -D sub aws s3 ls", "warn", "warn"),
+        ("sudo -D sub aws s3 rm s3://b/k", "deny", "deny"),
+        ("sudo -D {o} aws s3 ls && gcloud run deploy", "warn", "warn"),
+        ("sudo -D {o} aws s3 ls && kubectl get pods", "warn", "warn"),
+        # env を消す sudo (固定の env は sudo の後ろへ届かない。-E か代入で渡すと届く)
+        ("sudo gcloud run deploy", "deny", "deny"),
+        ("sudo -E gcloud run deploy", "allow", "allow"),
+        ("sudo CLOUDSDK_CORE_ACCOUNT=a@example.com gcloud run deploy", "allow", "allow"),
+        # 短い option を連結した firebase (`-j` と `-P` の連結。-P は値を取る)
+        ("firebase -jP deploy", "deny", "allow"),
+        ("firebase -j deploy", "deny", "allow"),
+        ("firebase -jP my-proj deploy", "deny", "allow"),
+        ("firebase -P my-proj deploy", "deny", "allow"),
+        ("firebase -jP my-proj projects:list", "deny", "allow"),
+        ("firebase -jP projects:list", "deny", "allow"),
+        ("firebase -jP use my-proj", "deny", "allow"),
+        ("firebase -P my-proj use other", "allow", "allow"),
+        ("firebase -jP deploy && gcloud run deploy", "deny", "allow"),
+        ("firebase -jP projects:list && kubectl get pods", "deny", "warn"),
+        ("firebase -jP deploy && cd {o} && gh pr list", "deny", "warn"),
+        ("firebase -jP deploy && cd {o} && gh pr create", "deny", "deny"),
+        ("firebase -jP use my-proj && cd {o} && gh pr list", "deny", "warn"),
+        # 外で走る固定済みの service (固定は起動したリポジトリの中だけで効く)
+        ("cd {o} && gcloud run deploy", "deny", "deny"),
+        ("cd {o} && gcloud run services list", "warn", "warn"),
+        ("cd {o} && firebase deploy", "deny", "deny"),
+        # 複数の service が混ざる行
+        ("kubectl get pods && cd {o} && gh pr list", "warn", "warn"),
+        ("kubectl get pods && cd {o} && gh pr create", "deny", "deny"),
+        ("kubectl delete pod x && cd {o} && gh pr list", "deny", "deny"),
+        ("aws s3 ls && gcloud run services list && cd {o} && gh pr list", "warn", "warn"),
+        ("aws s3 rm s3://b/k && gcloud run services list", "deny", "deny"),
+        ("gcloud run deploy && cd {o} && gh pr create", "deny", "deny"),
+        ("gcloud run deploy && kubectl get pods", "warn", "warn"),
+        ("gcloud run deploy && kubectl delete pod x", "deny", "deny"),
+        ("gcloud run deploy && firebase deploy", "deny", "allow"),
+        ("gcloud run services list && firebase projects:list", "warn", "allow"),
+        ("firebase deploy && aws s3 ls", "deny", "warn"),
+        ("firebase deploy && kubectl get pods", "deny", "warn"),
+        ("firebase deploy && gcloud run deploy && cd {o} && gh pr create", "deny", "deny"),
+        ("firebase deploy; aws s3 rm s3://b/k; gcloud run deploy", "deny", "deny"),
+        # 照合に残る QUERY だけの行・固定だけの行
+        ("kubectl get pods", "warn", "warn"),
+        ("aws s3 ls", "warn", "warn"),
+        ("gcloud run services list", "allow", "allow"),
+        ("gcloud run deploy", "allow", "allow"),
+        ("firebase deploy", "deny", "allow"),
+        ("firebase projects:list", "warn", "allow"),
+    )
+
+    def test_decision_is_the_same_in_every_world(self):
+        self.assertEqual(len(self._ROWS), 59)
+        for world in self._WORLDS:
+            self._set_world(world)
+            for template, without_record, with_record in self._ROWS:
+                command = template.format(o=self.other_dir)
+                for record, expected in ((False, without_record), (True, with_record)):
+                    with self.subTest(world=world, command=template, record=record):
+                        self._set_firebase_record(record)
+                        decision, _text = self._judge(command)
+                        self.assertEqual(decision, expected, command)
 
 
 if __name__ == "__main__":
