@@ -838,14 +838,6 @@ def _outside_error(root: Path | None, *, stops: bool) -> str:
     )
 
 
-# 期待値のファイルが無い世界で、外で走るのは QUERY だけだが、同じ行に QUERY 以外 (固定で照合を
-# 省いた write など) があって止めるときに、外の文に添える (v0.36.15)。
-_OUTSIDE_QUERY_BESIDE_OTHERS = (
-    "外で走るのはリモート read のみですが、同じ行にリモート read 以外のコマンドがあるため止めます。"
-    "リモート read 以外のコマンドと分けて実行すれば、外のリモート read は警告だけで通ります。"
-)
-
-
 def _unresolved_context_error(svc, cands, *, stops: bool) -> str:
     """`resolve_context` が context を決められなかったときの文 (v0.28.0)。"""
     tail = "" if stops else "\n(リモート read のみのコマンドなので実行は止めません)"
@@ -1201,7 +1193,9 @@ def _dispatch_impl(
     if accounts_path is None:
         # 期待値のファイルがどこにも無くても、起動リポジトリの中でディレクトリ単位の
         # 固定が効いている service は止めない (v0.19.0)。外で走る target は固定の有無を
-        # 判定できない (hook の env は起動ディレクトリのもの) ので止める。
+        # 判定できない (hook の env は起動ディレクトリのもの) ので止める (QUERY は警告)。
+        # 判定は期待値のファイルがある世界 (その service のキーが無い) と同じにする (v0.37.0): 行は、照合に
+        # 残った target か外で走る target に WRITE があれば止め、どちらも QUERY だけなら警告で通す。
         # 外で走る target ごとに、止める側 (tier が QUERY 以外) か。止めるかどうかは文面の部分文字列
         # (「リモート read のみ」) ではなくこの値で数える (v0.36.15)。外の文面には起動したリポジトリの
         # パスが入るので、その名前に同じ語があると、外で走る WRITE の文も QUERY に数えていた。
@@ -1221,17 +1215,14 @@ def _dispatch_impl(
             remaining.append(t)
         if not remaining:
             if outside_stops:
-                # 照合に残った target が無い行は、行の全 target (固定や固定の操作で照合の外に出た target
-                # も数える) が QUERY なら警告だけで通し、そうでなければ止める。照合に残った target が
-                # ある行 (下) と、期待値のファイルがある世界は、照合の外に出た target を数えない。その
-                # ため、ここで止める行 (固定した WRITE と外の QUERY) は、ファイルがある世界では
-                # (`"$readonly": "deny"` が無ければ) 警告で通る。
-                # 止めるときの文面は、外の target が QUERY でも止める側の文にする (v0.36.15。0.36.14 までは
-                # 「リモート read のみのコマンドなので実行は止めません」だけで deny していた)。
-                query_warn = all(tier == tiers.QUERY for *_r, tier in targets)
+                # 照合に残った target が無い行は、外で走る target だけで決める: 外で WRITE が走れば止め、
+                # 外で走るのが QUERY だけなら警告だけで通す。固定や固定の操作 (`firebase use <x>`) で照合の
+                # 外に出た target は数えない (照合に残った target がある行 (下) と、期待値のファイルがある
+                # 世界 (空の `{}` でも) と同じ。v0.37.0)。0.36.15 までは、ここだけ照合の外に出た target も
+                # 数え、固定した WRITE と外の QUERY が並ぶ行 (`firebase deploy && cd ../other && aws s3 ls`)
+                # を、ファイルの有無だけで deny / 警告に分けていた。
+                query_warn = not any(outside_stops)
                 body = _outside_error(launch_root, stops=not query_warn)
-                if not query_warn and not any(outside_stops):
-                    body += "\n" + _OUTSIDE_QUERY_BESIDE_OTHERS
                 return _decide(pre_file_mode, body, mode_notes, query_warn=query_warn)
             return _notes_only(mode_notes)
         targets = remaining

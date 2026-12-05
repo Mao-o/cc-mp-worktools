@@ -425,27 +425,28 @@ class TestOutsideLaunchRepository(_Base):
         self.assertIsNone(dispatch(f"cd {self.other_dir} && gh auth status", str(self.project_dir)))
 
 
-class TestOutsideWithoutAccountsFile(_Base):
-    """期待値のファイルが無い世界で、照合の外に出た target と、外で走る target が同じ行に並ぶ形 (v0.36.15)。
+def _record_firebase_use(project_dir: Path) -> None:
+    """`firebase use my-proj` の記録を、project_dir を project root として置く (隔離した XDG_CONFIG_HOME の下)。"""
+    store = Path(os.environ["XDG_CONFIG_HOME"]) / "configstore"
+    store.mkdir(parents=True, exist_ok=True)
+    (store / "firebase-tools.json").write_text(
+        json.dumps({"activeProjects": {str(project_dir.resolve()): "my-proj"}}),
+        encoding="utf-8",
+    )
 
-    判定の規則: 照合に残った target が無い行は、行の全 target (固定や固定の操作で照合の外に出た target も
-    数える) が QUERY なら警告、そうでなければ止める。照合に残った target がある行は、残った target がすべて QUERY
-    で、外で走るのも QUERY だけなら警告 (照合の外に出た target は数えない)。期待値のファイルがある世界も照合の外に
-    出た target を数えないので、固定した WRITE と外の QUERY の行は、ファイルがある世界では (`"$readonly": "deny"` が
-    無ければ) 警告で通る。
-    0.36.14 までは、止める行の文面に外の QUERY の「止めません」が入っていた。文面を判定に揃えた。
+
+class TestOutsideWithoutAccountsFile(_Base):
+    """期待値のファイルが無い世界で、照合の外に出た target と、外で走る target が同じ行に並ぶ形 (v0.36.15 / v0.37.0)。
+
+    判定の規則 (v0.37.0): 照合に残った target か外で走る target に QUERY 以外があれば止め、どちらも QUERY だけなら
+    警告で通す。固定や固定の操作で照合の外に出た target は数えない。期待値のファイルがある世界 (その service の
+    キーが無い) と同じ。0.36.15 までは、照合に残った target が無い行だけ照合の外に出た target も数え、固定した WRITE と
+    外の QUERY の行をファイルの有無だけで deny / 警告に分けていた。
+    0.36.14 までは、止める行の文面に外の QUERY の「止めません」が入っていた。文面を判定に揃えた (v0.36.15)。
     """
 
     _NO_STOP = "実行は止めません"
     _STOP = "起動し直して実行してください"
-
-    def _record_firebase_use(self, project_dir: Path) -> None:
-        store = Path(os.environ["XDG_CONFIG_HOME"]) / "configstore"
-        store.mkdir(parents=True, exist_ok=True)
-        (store / "firebase-tools.json").write_text(
-            json.dumps({"activeProjects": {str(project_dir.resolve()): "my-proj"}}),
-            encoding="utf-8",
-        )
 
     def _assert_warns_without_stopping(self, result):
         self.assertIsNotNone(result)
@@ -453,7 +454,6 @@ class TestOutsideWithoutAccountsFile(_Base):
         context = result["hookSpecificOutput"].get("additionalContext", "")
         self.assertIn("リモート read のみのコマンドなので" + self._NO_STOP, context)
         self.assertNotIn(self._STOP, context)
-        self.assertNotIn("同じ行にリモート read 以外のコマンドがあるため止めます", context)
         return context
 
     def _assert_denies_with_a_stopping_reason(self, result):
@@ -465,29 +465,48 @@ class TestOutsideWithoutAccountsFile(_Base):
         self.assertNotIn(self._NO_STOP, reason)
         return reason
 
-    def test_pinned_write_inside_and_query_outside_denies_with_a_stopping_reason(self):
-        """チケットの再現: 固定で照合の外に出た WRITE と、外で走る QUERY。止める理由を文面に書く。"""
+    def test_pinned_write_inside_and_query_outside_warns_like_with_a_file(self):
+        """チケットの再現: 固定で照合の外に出た WRITE と、外で走る QUERY。ファイルがある世界と同じく警告だけで通す。
+
+        外の文は止めない側の 1 つだけ (固定で通した WRITE のための止める文を入れない)。
+        """
         self._env(CLOUDSDK_CORE_ACCOUNT="a@example.com")
-        self._record_firebase_use(self.project_dir)
+        _record_firebase_use(self.project_dir)
         for command in (
             f"firebase deploy && cd {self.other_dir} && aws s3 ls",
             f"gcloud run deploy && cd {self.other_dir} && aws s3 ls",
             f"cd {self.other_dir} && gh pr list && cd {self.project_dir} && firebase deploy",
-            # 外は QUERY の 1 候補と読まれる形 (watch に区切りを引数で渡す)。止めるのは、行に固定した WRITE があるため
-            f"firebase deploy && cd {self.other_dir} && watch aws s3 ls \\; aws s3 rm s3://b/x",
+            f"firebase deploy && gcloud run deploy && cd {self.other_dir} && aws s3 ls && gh pr list",
         ):
             with self.subTest(command=command):
-                reason = self._assert_denies_with_a_stopping_reason(dispatch(command, str(self.project_dir)))
-                self.assertIn("同じ行にリモート read 以外のコマンドがあるため止めます", reason)
+                context = self._assert_warns_without_stopping(dispatch(command, str(self.project_dir)))
+                self.assertEqual(context.count("起動したリポジトリ"), 1)
 
-    def test_pin_action_inside_and_query_outside_denies_with_a_stopping_reason(self):
-        """固定の操作 (`firebase use <x>`) は、固定の無い世界でも照合の外に出る。"""
+    def test_pin_action_inside_and_query_outside_warns(self):
+        """固定の操作 (`firebase use <x>`) は、固定の無い世界でも照合の外に出る。外の QUERY だけで決める。"""
         result = dispatch(f"firebase use my-proj && cd {self.other_dir} && aws s3 ls", str(self.project_dir))
-        reason = self._assert_denies_with_a_stopping_reason(result)
-        self.assertIn("同じ行にリモート read 以外のコマンドがあるため止めます", reason)
+        self._assert_warns_without_stopping(result)
+
+    def test_unread_outside_form_warns_in_both_worlds(self):
+        """外で QUERY の 1 候補と読まれる形 (watch に区切りを引数で渡す) は、ファイルの有無によらず警告で通る。
+
+        README の守らない範囲に書いた形 (実際のシェルでは外で `aws s3 rm` も走る) の、今の扱いを固定する (characterization。
+        この形を読むようにしたら書き換える)。固定した WRITE が同じ行にあっても、ファイルの有無で判定が分かれないこと
+        を確かめる。0.36.15 は、固定した WRITE が同じ行にあるときだけ、ファイルの無い世界で止めていた (単独の形は
+        その世界でも警告で通っていた)。
+        """
+        self._env(CLOUDSDK_CORE_ACCOUNT="a@example.com")
+        _record_firebase_use(self.project_dir)
+        outside = f"cd {self.other_dir} && watch aws s3 ls \\; aws s3 rm s3://b/x"
+        for accounts in (None, {}):
+            if accounts is not None:
+                self._write_accounts(accounts)
+            for command in (outside, f"firebase deploy && {outside}"):
+                with self.subTest(command=command, accounts=accounts):
+                    self._assert_warns_without_stopping(dispatch(command, str(self.project_dir)))
 
     def test_parts_alone_keep_their_decisions(self):
-        """分けて実行すれば通る (文面の案内どおり): 固定した WRITE は通し、外の QUERY は警告だけで通す。"""
+        """部品を単独で実行したときの判定: 固定した WRITE は通し、外の QUERY は警告だけで通す (並べた行と同じ)。"""
         self._env(CLOUDSDK_CORE_ACCOUNT="a@example.com")
         self.assertIsNone(dispatch("gcloud run deploy", str(self.project_dir)))
         self._assert_warns_without_stopping(dispatch(f"cd {self.other_dir} && aws s3 ls", str(self.project_dir)))
@@ -514,8 +533,6 @@ class TestOutsideWithoutAccountsFile(_Base):
             with self.subTest(command=command):
                 reason = self._assert_denies_with_a_stopping_reason(dispatch(command, str(self.project_dir)))
                 self.assertEqual(reason.count("起動したリポジトリ"), 1)
-                # 外で WRITE が走るので、「外はリモート read のみ」の文を添えない
-                self.assertNotIn("外で走るのはリモート read のみ", reason)
 
     def test_remaining_target_with_query_outside_denies_without_no_stop_text(self):
         """照合に残った target (未固定の WRITE) で止めるときは、外の QUERY の「止めません」を本文に混ぜない。
@@ -561,6 +578,159 @@ class TestOutsideWithoutAccountsFile(_Base):
         result = dispatch(f"aws s3 ls && cd {self.other_dir} && gh pr list", str(project_dir))
         self.assertIsNotNone(result)
         self.assertNotEqual(_decision(result), "deny")
+
+
+class TestOutsideDecisionAcrossAccountsFileWorlds(_Base):
+    """外で走る target のある行の判定は、期待値のファイルの有無で変わらない (v0.37.0)。
+
+    3 つの経路 (ファイルが無く照合に残る target が無い / ファイルが無く照合に残る target がある / ファイルがある) を、
+    行の部品の有無の直積で流す。部品は、固定で照合の外に出た WRITE・照合に残る QUERY・照合に残る WRITE・外の QUERY・
+    外の WRITE。ファイルがある世界は、空の `{}`・github だけ登録・グローバル既定の空の `{}` (どれも部品の service の
+    キーが無い。外の gh は照合せずに外として扱う)。
+    期待する判定: 照合に残る WRITE か外の WRITE があれば deny、無くて QUERY (照合に残る / 外) があれば警告、どちらも
+    無ければ通す。固定で照合を省いた WRITE は数えない。
+    """
+
+    _STOP = "起動し直して実行してください"
+    _NO_STOP = "実行は止めません"
+    # 固定で照合の外に出る WRITE の種類と、`firebase use` の記録を置くか: CLOUDSDK_CORE_ACCOUNT の固定 /
+    # `firebase use` の記録 / 固定の操作 (記録を置かない。置くと記録の固定で照合の外に出て、操作の経路を通らない)
+    _PINNED_WRITES = (
+        ("gcloud run deploy", False),
+        ("firebase deploy", True),
+        ("firebase use my-proj", False),
+    )
+    # 照合に残る (固定の仕組みが無い kubectl / AWS_PROFILE の無い aws)
+    _LEFT_QUERY = "kubectl get pods"
+    _LEFT_WRITE = "aws s3 rm s3://b/inside"
+    # 外で走る
+    _OUTSIDE_QUERIES = ("aws s3 ls", "gh pr list")
+    _OUTSIDE_WRITE = "gh pr create"
+    _WORLDS = ("no-file", "empty", "github-only", "global-empty")
+
+    def setUp(self):
+        super().setUp()
+        self._env(CLOUDSDK_CORE_ACCOUNT="a@example.com")
+        self.home = self.tmp / "home"
+        patcher = mock.patch.object(Path, "home", staticmethod(lambda: self.home))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _set_firebase_record(self, on: bool) -> None:
+        if on:
+            _record_firebase_use(self.project_dir)
+            return
+        store = Path(os.environ["XDG_CONFIG_HOME"]) / "configstore" / "firebase-tools.json"
+        if store.exists():
+            store.unlink()
+
+    def _set_world(self, world: str) -> None:
+        project_file = self.project_dir / ".claude" / "cloud-account-guard" / "accounts.local.json"
+        global_file = self.home / ".claude" / "cloud-account-guard" / "accounts.local.json"
+        for path in (project_file, global_file):
+            if path.exists():
+                path.unlink()
+        if world == "empty":
+            self._write_accounts({})
+        elif world == "github-only":
+            self._write_accounts({"github": "me"})
+        elif world == "global-empty":
+            global_file.parent.mkdir(parents=True, exist_ok=True)
+            global_file.write_text("{}", encoding="utf-8")
+        # 世界の作り方の確かめ: ファイルが無い世界だけが「未設定」の文になる (ファイルを読めていない世界を、
+        # ファイルがある世界として数えない)
+        _decision_word, text = self._judge(self._LEFT_WRITE)
+        self.assertEqual("accounts.local.json が未設定です" in text, world == "no-file", (world, text))
+
+    def _rows(self):
+        """(部品の名前の組, コマンド, 期待する判定, `firebase use` の記録を置くか)。判定は deny / warn / allow。"""
+        rows = []
+        for pinned_write, record in self._PINNED_WRITES:
+            for outside_query in self._OUTSIDE_QUERIES:
+                for mask in range(32):
+                    has = [bool(mask >> i & 1) for i in range(5)]
+                    if not any(has):
+                        continue
+                    p_w, l_q, l_w, o_q, o_w = has
+                    inside = [part for flag, part in (
+                        (p_w, pinned_write), (l_q, self._LEFT_QUERY), (l_w, self._LEFT_WRITE),
+                    ) if flag]
+                    outside = [part for flag, part in (
+                        (o_q, outside_query), (o_w, self._OUTSIDE_WRITE),
+                    ) if flag]
+                    parts = inside + ([f"cd {self.other_dir}"] + outside if outside else [])
+                    if l_w or o_w:
+                        expected = "deny"
+                    elif l_q or o_q:
+                        expected = "warn"
+                    else:
+                        expected = "allow"
+                    names = tuple(name for flag, name in zip(has, (
+                        f"pinned:{pinned_write}", "left-query", "left-write", f"outside:{outside_query}",
+                        "outside-write",
+                    )) if flag)
+                    rows.append((names, " && ".join(parts), expected, record))
+        return rows
+
+    def _judge(self, command: str):
+        """dispatch の判定を (deny / warn / allow, 文面) で返す。CLI を起動したら FAIL にする。"""
+        with mock.patch("subprocess.run", side_effect=AssertionError("CLI を起動しない")):
+            try:
+                result = dispatch(command, str(self.project_dir))
+            except Exception as e:  # noqa: BLE001
+                self.fail(f"dispatch が例外を投げた: {e!r}")
+        if result is None:
+            return "allow", ""
+        hook_output = result["hookSpecificOutput"]
+        if hook_output.get("permissionDecision") == "deny":
+            return "deny", hook_output.get("permissionDecisionReason", "")
+        self.assertIn("additionalContext", hook_output)
+        return "warn", hook_output["additionalContext"]
+
+    def test_decision_follows_the_rule_in_every_world(self):
+        rows = self._rows()
+        self.assertEqual(len(rows), 3 * 2 * 31)
+        for world in self._WORLDS:
+            self._set_world(world)
+            for names, command, expected, record in rows:
+                with self.subTest(world=world, parts=names):
+                    self._set_firebase_record(record)
+                    decision, text = self._judge(command)
+                    self.assertEqual(decision, expected, command)
+                    if decision == "deny":
+                        self.assertNotIn(self._NO_STOP, text)
+                    elif decision == "warn":
+                        self.assertNotIn(self._STOP, text)
+
+    def test_outside_text_follows_the_outside_tiers(self):
+        """外の文は、外で WRITE が走れば止める側、QUERY だけなら止めない側を 1 つだけ入れる (どの世界でも)。
+
+        照合に残る WRITE で止める行は、外の文を入れない (外が QUERY だけのとき)。
+        """
+        cases = (
+            # (コマンドの部品, 止める側の外の文の数, 止めない側の外の文の数)
+            (["gcloud run deploy", f"cd {self.other_dir}", "aws s3 ls"], 0, 1),
+            (["firebase use my-proj", f"cd {self.other_dir}", "gh pr list", "aws s3 ls"], 0, 1),
+            (["gcloud run deploy", f"cd {self.other_dir}", "aws s3 ls", "gh pr create"], 1, 0),
+            (["kubectl get pods", f"cd {self.other_dir}", "aws s3 ls"], 0, 1),
+            (["aws s3 rm s3://b/inside", f"cd {self.other_dir}", "gh pr list"], 0, 0),
+        )
+        stopping = "起動したリポジトリ"
+        for world in self._WORLDS:
+            self._set_world(world)
+            for parts, stops, no_stops in cases:
+                command = " && ".join(parts)
+                with self.subTest(world=world, command=command):
+                    _decision_word, text = self._judge(command)
+                    outside_texts = [
+                        block for block in text.split("\n\n") if stopping in block and "の外で実行される" in block
+                    ]
+                    self.assertEqual(len(outside_texts), stops + no_stops, text)
+                    self.assertEqual(sum(self._STOP in block for block in outside_texts), stops, text)
+                    self.assertEqual(
+                        sum("リモート read のみのコマンドなので実行は止めません" in block for block in outside_texts),
+                        no_stops, text,
+                    )
 
 
 if __name__ == "__main__":

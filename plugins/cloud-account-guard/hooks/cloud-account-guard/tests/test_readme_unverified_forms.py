@@ -1,4 +1,4 @@
-"""README「守らない範囲」の wrapper と heredoc の行に関する 4 項目の例を、今の挙動のまま固定する (特性テスト)。
+"""README「守らない範囲」の wrapper と heredoc の行に関する 5 項目の例を、今の挙動のまま固定する (特性テスト)。
 
 どれも検証しないと決めた形で、判定のコードは変えていない。形ごとに、検証される対照 (README が
 「こう書けば検証される」と案内する形) と、検証されない例を並べる。候補になるように hook を直したら、
@@ -204,6 +204,31 @@ class BraceHeredocLineTests(_Base):
         ):
             with self.subTest(command=command):
                 self.assertVerified(command, [("aws", "prod")])
+
+
+class WatchEscapedSeparatorTests(_Base):
+    """5. `watch` に区切りの記号を引用符か `\\` で包んで引数として渡す形 (v0.37.0 で README に足した)。
+
+    `watch` は引数を空白でつないでシェルに渡すので区切りの後ろの `aws s3 rm` も走るが、hook は全体を 1 つの
+    `aws s3 ls` (リモート read) と読む。照合はする (不一致) が、警告だけで通す。
+    """
+
+    def test_escaped_separator_is_read_as_one_remote_read(self):
+        for command in (
+            f"watch aws s3 ls \\; {AWS}",
+            f"watch aws s3 ls ';' {AWS}",
+            f"watch aws s3 ls \\&\\& {AWS}",
+            f"watch -n 5 aws s3 ls \\; {AWS}",
+        ):
+            with self.subTest(command=command):
+                decision, seen = self.run_hook(command)
+                self.assertEqual((decision, seen), ("warn", [("aws", LAUNCH)]), command)
+
+    def test_whole_quoted_command_and_plain_form_are_verified_as_write(self):
+        """README の案内: コマンド全体を 1 つの引用符で包む / wrapper を使わずに書く。"""
+        for command in (f"watch 'aws s3 ls; {AWS}'", f"aws s3 ls; {AWS}"):
+            with self.subTest(command=command):
+                self.assertVerified(command, [("aws", LAUNCH)])
 
 
 if __name__ == "__main__":
