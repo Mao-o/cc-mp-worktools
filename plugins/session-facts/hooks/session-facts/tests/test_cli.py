@@ -1493,3 +1493,43 @@ class HelpFlagsDocumentedInReadmeTest(unittest.TestCase):
             f"flags missing from the CLI options table in {readme_path}: {missing}",
         )
 
+
+
+class ReadmeSubdirectoryAndHardCutDocumentedTest(unittest.TestCase):
+    """README が、cwd がサブディレクトリのときの節の分かれ方と、極端な出力上限での
+    打ち切りを、実際の出力どおりに書いていること。
+
+    実装は変えずに README だけが「既存ブロックは変更しない」「段階的削減の対象外」と
+    実態から離れていた。見出しの文言は実出力 (collectors/services.py・collectors/tests.py
+    の見出し) と同じ綴りで README に載っている必要があるので、README の記述を読んで
+    確かめる。"""
+
+    @classmethod
+    def setUpClass(cls):
+        readme_path = Path(__file__).resolve().parents[3] / "README.md"
+        text = readme_path.read_text(encoding="utf-8")
+        # README は行を折り返して書くので、空白の並びを 1 つに揃えてから読む。
+        cls.readme = " ".join(text.split())
+
+    def test_subdirectory_section_headings_are_documented(self):
+        for heading in (
+            "`## Service Entry Points (cwd: <relative path>)`",
+            "`## Service Entry Points (repo-wide)`",
+            "`## Test Snapshot (cwd: <relative path>)`",
+        ):
+            self.assertIn(heading, self.readme)
+
+    def test_subdirectory_example_output_shows_the_split_sections(self):
+        for heading in (
+            "## Service Entry Points (cwd: packages/core) - packages/core/src/main.py",
+            "## Service Entry Points (repo-wide) - services/api/main.py",
+            "## Test Snapshot (cwd: packages/core) - code_files: 12",
+        ):
+            self.assertIn(heading, self.readme)
+
+    def test_readme_no_longer_claims_existing_blocks_are_unchanged(self):
+        self.assertNotIn("既存ブロックは変更しない", self.readme)
+        self.assertNotIn("引き続きリポジトリ全体スコープで生成され", self.readme)
+
+    def test_extreme_limit_hard_cut_is_documented(self):
+        self.assertIn("最後の手段として節の区別なく末尾から打ち切る", self.readme)

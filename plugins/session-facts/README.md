@@ -231,13 +231,20 @@ package manifest が無い) はこの条件を満たさないため、Likely Com
 
 呼び出し時の cwd が repo_root と異なる場合 (cwd が repo_root 配下のサブディレクトリ
 の場合)、エージェントが「リポジトリ全体」と「カレントの作業範囲」を区別できるよう、
-2 つの情報を**追加**する (既存ブロックは変更しない)。
+情報を**追加**し、`Service Entry Points` と `Test Snapshot` は cwd 側の範囲に切り替える。
 
 1. ヘッダーに `- cwd: <relative path> (subdirectory of repo_root)` 行
 2. `## Subtree (cwd: <relative path>, dirs only, depth=N)` ブロックを `## Structure` の直後に挿入
 3. cwd が workspace (下記) の中なら、`package_manager` / `## Scripts` / `## Env Keys` /
    Likely Commands の script 昇格をその workspace の manifest で出す。cwd 行は
    `(subdirectory of repo_root; manifests scoped to workspace <dir>/)` になる
+4. `## Service Entry Points` は 2 節に分かれる。`## Service Entry Points (cwd: <relative path>)`
+   が cwd 配下のエントリ、`## Service Entry Points (repo-wide)` が cwd の外のエントリ
+   (cwd 配下に無いものだけ、件数は cwd 側の半分 (最小 4 件))。パスは repo_root からの
+   相対のまま。cwd 配下にエントリが無ければ repo-wide の節だけが出る
+5. `## Test Snapshot` は `## Test Snapshot (cwd: <relative path>)` になり、cwd 配下の
+   ファイルだけを数える。cwd 配下にコードが無いときは、見出しの付かない repo 全体の
+   `## Test Snapshot` に戻る
 
 subtree モードでは repo 全体の `## Structure` は **top-level ディレクトリ名のみ
 (depth=1)** に圧縮され、詳細は cwd 配下の `## Subtree` 側に寄せる (横断作業の地図と
@@ -256,11 +263,21 @@ subtree モードでは repo 全体の `## Structure` は **top-level ディレ�
 ## Subtree (cwd: packages/core, dirs only, depth=4)
 └── src/
     └── domain/
+
+## Service Entry Points (cwd: packages/core)
+- packages/core/src/main.py
+
+## Service Entry Points (repo-wide)
+- services/api/main.py
+
+## Test Snapshot (cwd: packages/core)
+- code_files: 12
+- test_files: 4
 ```
 
-cwd == repo_root のときはどちらも出力されず、従来挙動と完全に一致する。
-`Service Entry Points` などの既存ブロックは引き続きリポジトリ全体スコープで生成され、
-横断的な作業のニーズも維持される。
+cwd == repo_root のときはこれらの追加も切り替えも行われず、出力は従来どおり
+(`## Service Entry Points` と `## Test Snapshot` はリポジトリ全体で 1 節ずつ)。
+cwd の外のエントリも repo-wide の節に残るので、横断的な作業のニーズも維持される。
 
 ### workspace (root 直下に manifest が無い構成)
 
@@ -361,7 +378,12 @@ depth=1 に自己縮小し本体が `## Subtree` に移るため、両方が対�
 `## Scripts` → `## Env Keys` → `## Repo-Specific Notes` の順で、削った
 場合は末尾に `... (truncated)` を付ける。`## Test Snapshot` /
 `## Service Entry Points` / `## Likely Commands` はこの段階的削減の対象外
-(agent が自力で再構成しにくい情報のため)。
+(agent が自力で再構成しにくい情報のため)。ただし、段階的な削減で収まらない
+極端に小さい上限では、最後の手段として節の区別なく末尾から打ち切る
+(`... (truncated)` の印も付かない場合がある)。この対象外の 3 節も例外ではなく、
+`--max-output-chars 600` 程度でも、先に出ている節の分量次第では末尾の
+`## Test Snapshot` / `## Likely Commands` が丸ごと消え、`## Service Entry Points`
+も途中で切れる。
 
 `--emit subagent-json` は JSON エンベロープ・エスケープ分だけ `--max-output-chars`
 の外側にバイト数が増える。ハーネス側の 10,000 文字上限がペイロード全体
