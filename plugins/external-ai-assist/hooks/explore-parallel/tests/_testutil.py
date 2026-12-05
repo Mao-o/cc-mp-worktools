@@ -56,10 +56,12 @@ def clear_plugin_env(keep: dict | None = None) -> None:
         if key not in keep:
             del os.environ[key]
 
-# 偽 CLI の本文は test プロセスで 1 回だけ作り、各テストの bin には symlink を置く。
-# macOS では新しく作ったスクリプトの初回 exec に ~0.3 秒かかる (同じファイルの 2 回目以降と
-# symlink 経由は数 ms)。テストごとに変わる値 (argv の記録先・出力) は本文に埋め込まず、
-# テストごとに隔離した $TMPDIR 配下のファイルで受け渡す。
+# 偽 CLI は、test プロセスで 1 本だけ作って温めた launcher (`_LAUNCHER`) への symlink で、本文は
+# launcher が `source` で読む。macOS では新しく作ったスクリプトの初回 exec に ~0.2 秒かかる
+# (同じファイルの 2 回目以降・symlink 経由・`source` で読むだけのファイルは数 ms)。テストごとに
+# 変わる値 (argv の記録先・出力) は本文に埋め込まず、テストごとに隔離した $TMPDIR 配下のファイルで
+# 受け渡す。全ての偽 CLI は同じ実体 (inode / mtime) を指すので、`cursorcli` の実体の指紋では
+# 偽 CLI の入れ替えを区別できない。
 _SHARED_BIN = tempfile.mkdtemp(prefix="ep-fake-bin-")
 atexit.register(shutil.rmtree, _SHARED_BIN, True)
 _SHARED_SCRIPTS: dict = {}
@@ -87,8 +89,9 @@ def shared_script(body: str) -> str:
     return path
 
 
-#: 本文を `$TMPDIR/.fake-bodies/<呼ばれた名前>` から読んで実行する launcher (本文ごとに exec しない)
-_LAUNCHER = "#!/bin/bash\n. \"$TMPDIR/.fake-bodies/${0##*/}\"\n"
+#: 本文を symlink の隣の `.<呼ばれた名前>.body` から `source` する launcher (本文ごとに exec しない)。
+#: `_common/tests/_testutil.py` の `_LAUNCHER` と同じ形
+_LAUNCHER = "#!/bin/bash\n. \"${0%/*}/.${0##*/}.body\"\n"
 
 
 # argv は NUL 区切りで記録する (プロンプト本文に改行や `--` が含まれるため)
@@ -181,16 +184,18 @@ class HookTestCase(unittest.TestCase):
     # -- 偽 cursor ---------------------------------------------------------
 
     def install(self, name: str, body: str) -> str:
-        """`self.bin/<name>` に共有スクリプト (本文 `body`) への symlink を置く。"""
+        """`self.bin/<name>` に共有 launcher への symlink を置き、本文 `body` を `self.bin/.<name>.body` に書く。"""
         link = os.path.join(self.bin, name)
         if os.path.lexists(link):
             os.unlink(link)
         # 本文は exec しない: 共有の launcher (温め済み) が `source` で読む。macOS は新しく書いた
         # 実行ファイルの初回 exec に ~0.2 秒かかるが、`source` で読むだけのファイルにはかからない
-        body_dir = os.path.join(self.tmpdir, ".fake-bodies")
-        os.makedirs(body_dir, exist_ok=True)
-        with open(os.path.join(body_dir, name), "w", encoding="utf-8") as f:
-            f.write(body.split("\n", 1)[1])
+        if not body.startswith("#!/bin/bash\n"):
+            raise ValueError(
+                f"偽 CLI の本文は #!/bin/bash で始める (launcher が bash で source する): {body[:40]!r}"
+            )
+        with open(os.path.join(self.bin, f".{name}.body"), "w", encoding="utf-8") as f:
+            f.write(body)
         os.symlink(shared_script(_LAUNCHER), link)
         return link
 
