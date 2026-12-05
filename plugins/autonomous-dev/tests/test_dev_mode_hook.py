@@ -152,6 +152,14 @@ class DevMode(unittest.TestCase):
             with self.subTest(stdin=stdin):
                 out = run(None, stdin)
                 self.assertTrue(out.startswith("## 開発モード: "), out)
+                # 判定できないときの既定は careful (fast に倒れると、レビューを省く側に動く)
+                self.assertIn("careful (", out.splitlines()[0])
+        # 相対の cwd は使わず、プロセスの cwd (ここでは、上で fast を宣言した root の下の dir) から root を探して読む。
+        # root そのものがプロセスの cwd だと、相対の cwd を使う形でも上へたどって同じ root に着くので区別できない
+        sub = self.root / "sub"
+        sub.mkdir()
+        out = run(str(sub), b'{"cwd": "relative/path"}')
+        self.assertTrue(out.startswith("## 開発モード: fast ("), out)
         out = run(str(self.root.parent / "missing" / "dir"))
         self.assertIn("careful (宣言なし", out)
 

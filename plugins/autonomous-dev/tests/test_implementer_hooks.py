@@ -191,7 +191,9 @@ class Collector(unittest.TestCase):
         cwd = os.getcwd()
         os.chdir(self.tmp)
         self.addCleanup(os.chdir, cwd)
-        for argv in (("--other",), ("--data",), ("--data", ""), ("--data", "${CLAUDE_PLUGIN_DATA}"), ("--data", "relative")):
+        # 置換されなかった ${...} は、絶対パスの形でも使わない (相対パスの形だと、絶対パスの検査でも弾かれて区別できない)
+        unexpanded = f"{self.tmp}/${{CLAUDE_PLUGIN_DATA}}"
+        for argv in (("--other",), ("--data",), ("--data", ""), ("--data", unexpanded), ("--data", "relative")):
             with self.subTest(argv=argv):
                 self.collect(self.payload(agent_transcript_path=t), *argv)
         self.assertEqual(sorted(p.name for p in self.tmp.iterdir()), ["t.jsonl"])
@@ -229,7 +231,7 @@ class Collector(unittest.TestCase):
         self.assertEqual(p.returncode, 0, p.stderr)
         self.assertIn("### [道具] 1 件 / 1 実行", p.stdout.decode("utf-8"))
         self.assertIn("記録がまだ無い", run(REPORT, b"", "--data", str(self.tmp / "none")).stdout.decode("utf-8"))
-        for argv in ((), ("--data", "${CLAUDE_PLUGIN_DATA}"), ("--data", "relative")):
+        for argv in ((), ("--data", f"{self.tmp}/${{CLAUDE_PLUGIN_DATA}}"), ("--data", "relative")):
             self.assertEqual(run(REPORT, b"", *argv).returncode, 2, argv)
 
 
