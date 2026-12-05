@@ -57,7 +57,7 @@ def is_free(path: pathlib.Path) -> bool:
     return True
 
 GIT_ENV = {
-    **os.environ,
+    **{k: v for k, v in os.environ.items() if not k.startswith("GIT_")},  # 外側の GIT_DIR などで、外の repo に書かない
     "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
     "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid",
     "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull,
@@ -470,6 +470,8 @@ class LoopctlGuards(LoopctlIntegrateLaneName):
         self.assertIn("check_marketplace_entry_sync.py", r.stdout)
         self._push_to_main({f"scripts/{n}": "import sys\nsys.exit(0)\n"
                             for n in ("check_marketplace_entry_sync.py", "check_codex_manifest_version.py")})
+        # shared checkout からは script を消す (検査が merge 結果ではなく shared checkout で回る形を通さない)
+        self.assertEqual(run(["git", "reset", "-q", "--hard", "HEAD~1"], self.proj).returncode, 0)
         main_before = self._origin_main()
         r = self.ctl_run(*args)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -482,6 +484,7 @@ class LoopctlGuards(LoopctlIntegrateLaneName):
         args = self._integrate_ready()
         attempts = self.proj.parent / "push-attempts.txt"
         hook = self.proj.parent / "origin.git/hooks/pre-receive"
+        hook.parent.mkdir(exist_ok=True)  # git の template が無い環境では hooks/ が作られない
         hook.write_text(f"#!/bin/sh\necho x >> {shlex.quote(str(attempts))}\nexit 1\n", encoding="utf-8")
         hook.chmod(0o755)
         main_before = self._origin_main()

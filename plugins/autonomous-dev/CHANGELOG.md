@@ -12,7 +12,10 @@
   - 足した検査: `cleanup --force` が merge 済みのレーンの branch も消すこと、integrate の成功で `merged` が記録されること
   - 足したテスト (どれも通らない経路だった): `cleanup` を `--force` なしで流したときの、未 merge・未 commit の worktree と shared checkout を消さない既定の動き、
     integrate の衝突 (exit 3)・main 取り込み後の検査の失敗 (exit 4)・main への push の 2 回の拒否 (exit 5)
-- 開発モードの hook のテスト: 判定できない入力のときに careful として出すこと、相対の `cwd` を使わないことを見るようにした
+  - exit 4 のテストは、検査の script を shared checkout からは消してから流す (検査を merge 結果ではなく shared checkout で回す形を通さない)
+  - 環境への依存を外した: git の template が無くても exit 5 のテストが動く (origin の `hooks/` を自分で作る)。fixture の git は、外側の `GIT_*` の変数を引き継がない (外側の `GIT_DIR` が外の repo に commit を入れない)
+- 開発モードの hook のテスト: 判定できない入力のときに careful として出すこと、相対の `cwd` を使わないこと (そのまま使う形も、プロセスの cwd に対して解決する形も) を見るようにした。
+  壊れた入力のケースは、宣言の無い repo をプロセスの cwd にして流す (suite を流す repo の `開発モード:` の宣言で結果が変わらない)
 - 後追いレビューの印のテスト: option の形の値 (`--all` など) を、git に渡す前に止めていることを、出力の文面で見るようにした
 - 実装役のフィードバックの記録・集計のテスト: 置換されなかった `${...}` を含む絶対パスのデータ置き場を使わないことを見るようにした
 
