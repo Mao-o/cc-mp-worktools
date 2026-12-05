@@ -24,7 +24,7 @@ from _common import subproc  # noqa: E402  (_testutil の sys.path 挿入後に 
 #: 「signal を送っていない」ことを確かめるまでの待ち (秒)。停止処理は同期なので、送って
 #: いれば呼び出しから戻った時点で signal は届いており、あとは相手が終了するのを待つだけ。
 #: 猶予 (`KILL_GRACE_SEC`) の長さを待つ必要は無い
-_SETTLE_SEC = 0.3
+_SETTLE_SEC = 0.1
 
 
 def _alive(pid: int) -> bool:
@@ -331,7 +331,7 @@ class TestGroupKill(OrphanTestCase):
     def test_post_timeout_kills_the_whole_process_group(self):
         gc_pid_file = self.fake_cursor_with_grandchild()
 
-        with mock.patch.object(self.cursor, "TIMEOUT_SEC", 0.2), mock.patch.object(
+        with mock.patch.object(self.cursor, "TIMEOUT_SEC", 0.1), mock.patch.object(
             self.cursor, "POLL_INTERVAL_SEC", 0.05
         ):
             self.run_hook("pre", explore_payload("tu-group"))
@@ -363,7 +363,7 @@ class TestGroupKill(OrphanTestCase):
         """
         gc_pid_file = self.fake_cursor_with_stubborn_grandchild()
 
-        with mock.patch.object(self.cursor, "TIMEOUT_SEC", 0.2), mock.patch.object(
+        with mock.patch.object(self.cursor, "TIMEOUT_SEC", 0.1), mock.patch.object(
             self.cursor, "POLL_INTERVAL_SEC", 0.05
         ):
             self.run_hook("pre", explore_payload("tu-stubborn"))
@@ -473,7 +473,7 @@ class TestPostRetention(OrphanTestCase):
         pid_file.write_text(str(victim.pid))
         result_file.write_text("孤児がまだ書いている途中")
 
-        with mock.patch.object(self.cursor, "TIMEOUT_SEC", 0.2), mock.patch.object(
+        with mock.patch.object(self.cursor, "TIMEOUT_SEC", 0.1), mock.patch.object(
             self.cursor, "POLL_INTERVAL_SEC", 0.05
         ):
             self.cursor.post("tu-post-unconfirmed")
@@ -508,7 +508,7 @@ class TestLeaderlessGroup(OrphanTestCase):
         grandchild = self.read_grandchild(gc_pid_file)
         self.reap_cursor("tu-leaderless-gc")
 
-        ttl = 0.2
+        ttl = 0.05
         with mock.patch.object(self.state, "ORPHAN_TTL_SEC", ttl):
             deadline = time.monotonic() + 3
             while time.monotonic() < deadline and not self.state.stale_entries():
@@ -597,7 +597,7 @@ class TestPostLeaderlessGroup(OrphanTestCase):
             os.getpgid(grandchild), leader, "孫がリーダーと同じ process group に居ない"
         )
 
-        with mock.patch.object(self.cursor, "TIMEOUT_SEC", 0.2), mock.patch.object(
+        with mock.patch.object(self.cursor, "TIMEOUT_SEC", 0.1), mock.patch.object(
             self.cursor, "POLL_INTERVAL_SEC", 0.05
         ):
             self.cursor.post("tu-post-leaderless")
@@ -630,7 +630,7 @@ class TestPostLeaderlessGroup(OrphanTestCase):
         future = time.time() + 60
         os.utime(pid_file, (future, future))
 
-        with mock.patch.object(self.cursor, "TIMEOUT_SEC", 0.2), mock.patch.object(
+        with mock.patch.object(self.cursor, "TIMEOUT_SEC", 0.1), mock.patch.object(
             self.cursor, "POLL_INTERVAL_SEC", 0.05
         ):
             self.cursor.post("tu-post-foreign-group")
@@ -920,7 +920,7 @@ class TestGcOrphans(OrphanTestCase):
         self._children.append(leader)
         grandchild = self.read_grandchild(gc_pid_file)
 
-        ttl = 0.2
+        ttl = 0.05
         with mock.patch.object(self.state, "ORPHAN_TTL_SEC", ttl):
             deadline = time.monotonic() + 3
             while time.monotonic() < deadline and not self.state.stale_entries():
@@ -1061,7 +1061,7 @@ class TestGcBudgetInsideReap(OrphanTestCase):
         """
         self._launch_analyzer("tu-slow-ps")
         result_file, pid_file = self.state.paths(self.cursor.NAME, "tu-slow-ps")
-        budget, ttl = 0.4, 0.2
+        budget, ttl = 0.4, 0.05
 
         with mock.patch.object(
             self.state, "ORPHAN_TTL_SEC", ttl
@@ -1084,7 +1084,7 @@ class TestGcBudgetInsideReap(OrphanTestCase):
     def test_gc_caps_the_term_grace_with_the_remaining_budget(self):
         """SIGTERM を無視する group が相手でも、猶予は残り予算で打ち切る。"""
         self._launch_stubborn_analyzer("tu-grace-cap")
-        budget, ttl = 0.5, 0.2
+        budget, ttl = 0.5, 0.05
 
         with mock.patch.object(
             self.state, "ORPHAN_TTL_SEC", ttl

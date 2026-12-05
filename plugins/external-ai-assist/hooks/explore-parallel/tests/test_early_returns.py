@@ -80,7 +80,7 @@ class TestAnalyzerUnavailable(HookTestCase):
         # 詳細は test_result_handling.py の `_write_hanging_cursor`。
         self.install("cursor", _testutil.HANGING_CURSOR)
 
-        with mock.patch.object(self.cursor, "TIMEOUT_SEC", 0.2), mock.patch.object(
+        with mock.patch.object(self.cursor, "TIMEOUT_SEC", 0.1), mock.patch.object(
             self.cursor, "POLL_INTERVAL_SEC", 0.05
         ):
             # pre 時点では is_available() を mock しない (実際に PATH 先頭の偽 cursor で

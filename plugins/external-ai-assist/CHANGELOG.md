@@ -5,6 +5,19 @@ external-ai-assist の変更履歴。0.3.1 以前は CHANGELOG が無く、各�
 plugin.json の `version` は pin として働く (bump しない限り既存ユーザーに届かない) ため、
 version 据え置きで main に入った後続 commit はその version の節に併記している。
 
+## 0.18.5
+
+**テスト整理 (挙動の変更なし)。`explore-parallel` の suite の待ち時間を縮めた (約 11.4 秒 → 約 7.6 秒)。製品のコードは変えていない。patch bump。**
+
+### テスト
+
+- `tests/test_orphan_gc.py`: 「送っていない」ことを確かめる待ちの窓 `_SETTLE_SEC` を 0.3 秒 → 0.1 秒、孤児 GC の TTL を 0.2 秒 → 0.05 秒に縮めた。停止処理は同期なので、撃っていれば呼び出しから戻った時点で相手は死んでいる。窓が要るのは「送るだけで待たずに戻る」形の変異だけで、その 2 個を含む窓でしか拾えない変異 4 個を流して確かめた
+- `tests/test_orphan_gc.py` / `tests/test_early_returns.py`: post の `TIMEOUT_SEC` のパッチ値を 0.2 秒 → 0.1 秒にした
+- `tests/_testutil.py`: 偽 CLI の実行ファイルを 1 本の共有 launcher にまとめ、本文は symlink の隣の `.<name>.body` を `source` で読む形にした (`#!/bin/bash` で始まらない本文は `install()` が ValueError にする)。macOS は新しく書いた実行ファイルの初回 exec に約 0.2 秒かかるが、`source` で読むだけのファイルにはかからない。`$0` と `ps` に出る argv は従来と同じ
+- テスト 81 件・assert 呼び出し 213 件・subTest 2 箇所は前後で同じ (AST で数えた)。テストは消していない
+- 変異 135 個を前後で流し (3 並列、対照各 2 回とも green)、殺した 110 個・生き残り 25 個とその顔ぶれは同じで、verdict が変わった変異は 0。件数が揺れた 2 個 (開始時刻の照合から許容ずれ `_START_SKEW_SEC` を外す変異と、それを 0 にする変異) は `ps` の etime が秒単位に切り捨てられることによる確率的な変異で、前後それぞれ 3 回流しても 3〜5 件の範囲で揺れ、どちらの木でも殺される
+- 3 並列の負荷下で suite を 137 回流し、変異で説明できない失敗は 0
+
 ## 0.18.4
 
 **テスト整理 (挙動の変更なし)。`post-implementation-review` のテストの時間を縮め、重複 12 件を削除した。製品のコードは変えていない。patch bump。**
