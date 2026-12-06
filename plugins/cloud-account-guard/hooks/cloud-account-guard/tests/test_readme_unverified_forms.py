@@ -7,7 +7,7 @@ hook を直したら、このテストと README の行を一緒に直す。
 1〜5 (wrapper と heredoc の行): 照合した値は、期待値を登録した service の `verify` を差し替えて取る (CLI は
 起動しない)。差し替えた `verify` は常に不一致を返すので、検証されれば deny、検証されなければ allow になる。
 
-6〜13 (v0.37.2 で README に足した項): 差し替えた `verify` は、identity の値が起動時の値 (`LAUNCH`) のときだけ
+6〜16 (v0.37.2 以降で README に足した項): 差し替えた `verify` は、identity の値が起動時の値 (`LAUNCH`) のときだけ
 一致を返す (sudo が消した後の環境変数の照合を足したかを、2 回目の呼び出しで見分けるため)。期待値が未登録で
 固定のある世界 (`_Worlds.pinned`) も使う。各項は、README にその例が書かれていることも確かめる。
 """
@@ -587,6 +587,131 @@ class IdentityOptionTests(_Worlds):
         for command in (f"gcloud --account other@example.com {GCLOUD[7:]}", f"{FIREBASE} --project other"):
             with self.subTest(command=command):
                 self.assertEqual(self.decision(command), "deny")
+
+
+class PrecedingExportTests(_Worlds):
+    """14. 同じコマンドの前段の `export NAME=値`。照合は起動時の値と行頭の代入で行い、export した値は使わない。"""
+
+    EXPORTED = (
+        f"export KUBECONFIG=k.yaml && {KUBECTL}",
+        f"export AWS_PROFILE=prod && {AWS}",
+    )
+
+    def test_readme_has_the_item(self):
+        self.assertDocumented(*self.EXPORTED, f"KUBECONFIG=k.yaml {KUBECTL}", f"AWS_PROFILE=prod {AWS}")
+
+    def test_registered_world_verifies_with_the_launch_value(self):
+        self.registered()
+        for command, cli in zip(self.EXPORTED, ("kubectl", "aws")):
+            with self.subTest(command=command):
+                self.assertEqual(self.run_hook(command), ("allow", [(cli, LAUNCH)]))
+
+    def test_the_leading_assignment_is_verified(self):
+        self.registered()
+        for command, cli, value in ((f"KUBECONFIG=k.yaml {KUBECTL}", "kubectl", "k.yaml"), (f"AWS_PROFILE=prod {AWS}", "aws", "prod")):
+            with self.subTest(command=command):
+                self.assertEqual(self.run_hook(command), ("deny", [(cli, value)]))
+
+    def test_unpinned_worlds_stop(self):
+        for world in (self.pinned, self.nofile):
+            world()
+            for command in self.EXPORTED:
+                with self.subTest(world=world.__name__, command=command):
+                    self.assertEqual(self.run_hook(command), ("deny", []))
+
+
+class GluedRedirectOptionTests(_Worlds):
+    """15. context option に貼り付けたリダイレクトと、コマンド語の後ろの `>|`。option を読み落とす。"""
+
+    # (貼り付けた形, 空白で区切った形, service, option 名)
+    CASES = (
+        (f"{AWS} --profile>/dev/null dev", f"{AWS} --profile dev >/dev/null", "aws", "profile"),
+        (f"{KUBECTL} --context>/dev/null other", f"{KUBECTL} --context other >/dev/null", "kubectl", "context"),
+        (f"{KUBECTL} --kubeconfig>/dev/null k.yaml", f"{KUBECTL} --kubeconfig k.yaml >/dev/null", "kubectl", "kubeconfig"),
+        (f"{GCLOUD} --configuration>/dev/null c", f"{GCLOUD} --configuration c >/dev/null", "gcloud", "configuration"),
+        (f"{GCLOUD} --account>/dev/null a@example.com", f"{GCLOUD} --account a@example.com >/dev/null", "gcloud", "account"),
+        (f"{GCLOUD} --project>/dev/null p", f"{GCLOUD} --project p >/dev/null", "gcloud", "project"),
+    )
+    PIPE_CLOBBER = (
+        (f"{AWS} >| out --profile dev", "aws", "profile"),
+        (f"{KUBECTL} >| out --context other", "kubectl", "context"),
+        (f"{GCLOUD} >| out --project p", "gcloud", "project"),
+    )
+
+    def test_readme_has_the_item(self):
+        self.assertDocumented(
+            f"{AWS} --profile>/dev/null dev", f"{KUBECTL} --context>/dev/null other",
+            f"{GCLOUD} --project>/dev/null p", f"{AWS} >| out --profile dev", f"{AWS} --profile dev >/dev/null",
+        )
+
+    def test_the_option_is_not_read_and_the_launch_value_is_verified(self):
+        self.registered()
+        for command, _, cli, _ in self.CASES:
+            with self.subTest(command=command):
+                self.contexts.clear()
+                self.assertEqual(self.run_hook(command), ("allow", [(cli, LAUNCH)]))
+                self.assertEqual(len(self.contexts), 1)
+                self.assertEqual(set(self.contexts[0]) - {"cwd"}, set(), command)
+        for command, cli, _ in self.PIPE_CLOBBER:
+            with self.subTest(command=command):
+                self.contexts.clear()
+                self.assertEqual(self.run_hook(command), ("allow", [(cli, LAUNCH)]))
+                self.assertEqual(len(self.contexts), 1)
+                self.assertEqual(set(self.contexts[0]) - {"cwd"}, set(), command)
+
+    def test_spaced_forms_read_the_option(self):
+        self.registered()
+        for _, command, cli, name in self.CASES:
+            with self.subTest(command=command):
+                self.contexts.clear()
+                self.assertEqual(self.run_hook(command), ("allow", [(cli, LAUNCH)]))
+                self.assertEqual(len(self.contexts), 1)
+                self.assertIn(name, self.contexts[0], command)
+
+    def test_pinned_world_passes_the_unread_option(self):
+        self.pinned()
+        for command in (f"{AWS} --profile>/dev/null dev", f"{AWS} >| out --profile dev",
+                        f"{GCLOUD} --project>/dev/null p", f"{GCLOUD} >| out --project p"):
+            with self.subTest(command=command):
+                self.assertEqual(self.run_hook(command), ("allow", []))
+        # 対照: 空白で区切ると option を読み、固定と違う値は固定を外して止める
+        self.assertEqual(self.run_hook(f"{AWS} --profile dev >/dev/null"), ("deny", []))
+
+
+class GlobbedOptionNameTests(_Worlds):
+    """16. context option の名前に書いた glob。シェルは展開するが、hook は書かれた語のまま読む。"""
+
+    GLOBBED = (
+        (f"{AWS} --prof?le dev", "aws", "profile"),
+        (f"{AWS} --profil[e] dev", "aws", "profile"),
+        (f"{KUBECTL} --contex? other", "kubectl", "context"),
+        (f"{GCLOUD} --configuratio? dev", "gcloud", "configuration"),
+        (f"{GCLOUD} --projec* p", "gcloud", "project"),
+    )
+
+    def test_readme_has_the_item(self):
+        self.assertDocumented(f"{AWS} --prof?le dev", f"{KUBECTL} --contex? other", f"{GCLOUD} --configuratio? dev")
+
+    def test_the_option_is_not_read_and_the_launch_value_is_verified(self):
+        self.registered()
+        for command, cli, _ in self.GLOBBED:
+            with self.subTest(command=command):
+                self.contexts.clear()
+                self.assertEqual(self.run_hook(command), ("allow", [(cli, LAUNCH)]))
+                self.assertEqual(len(self.contexts), 1)
+                self.assertEqual(set(self.contexts[0]) - {"cwd"}, set(), command)
+
+    def test_the_plain_name_is_read(self):
+        self.registered()
+        for command, cli, name in self.GLOBBED:
+            plain = command.replace("--prof?le", "--profile").replace("--profil[e]", "--profile") \
+                .replace("--contex?", "--context").replace("--configuratio?", "--configuration") \
+                .replace("--projec*", "--project")
+            with self.subTest(command=plain):
+                self.contexts.clear()
+                self.assertEqual(self.run_hook(plain), ("allow", [(cli, LAUNCH)]))
+                self.assertEqual(len(self.contexts), 1)
+                self.assertIn(name, self.contexts[0], plain)
 
 
 if __name__ == "__main__":

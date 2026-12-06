@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.37.3
+
+### Docs: README の守らない範囲に、前段の export・option に貼り付けたリダイレクトと >|・option 名の glob を足した (判定は変えない)
+
+- 同じコマンドの前段の `export NAME=値` (`export KUBECONFIG=k.yaml && kubectl apply -f x`)。後ろの CLI は起動時の環境変数と
+  行頭の代入で照合し、`export` した値は使わない。期待値のファイルが無い世界・固定のある世界は固定とみなさず止める側、登録した
+  service は起動時の値で照合する。通したい値は行頭の代入で書く
+- context option に貼り付けたリダイレクト (`aws s3 rm s3://b/k --profile>/dev/null dev`) と、コマンド語の後ろの `>|`
+  (`aws s3 rm s3://b/k >| out --profile dev`)。option を読み落とす (kubectl の `--context` / `--kubeconfig`、gcloud の
+  `--configuration` / `--account` / `--project` も同じ)。これまでの README はコマンド語の前の `>|` だけだった
+- context option の名前に書いた glob (`aws s3 rm s3://b/k --prof?le dev`)。シェルは作業ディレクトリのファイル名に展開するが、
+  hook は書かれた語のまま読む
+- テスト: 守らない範囲の特性テスト (`tests/test_readme_unverified_forms.py`) に 3 項の例と今の判定 (登録した世界は起動時の値で
+  照合し option を読まない・固定のある世界では通す・前段の export は固定のない世界で止める) を固定するテストを足した。コードの変更なし
+
 ## 0.37.2
 
 ### Docs: README の守らない範囲に、珍しいシェルの形 7 件と、照合に使わない identity の option を足した (判定は変えない)
