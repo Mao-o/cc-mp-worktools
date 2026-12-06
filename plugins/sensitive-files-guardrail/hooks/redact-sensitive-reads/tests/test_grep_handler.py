@@ -936,6 +936,10 @@ class TestGrepGlobExclusionsOnly(BaseGrep):
         ("!{.env,a}", None),
         ("!x.secret,a", None),
         ("rsa !x.key", None),
+        # 除外の片が 2 つ以上で、単独で当たるのがそのうちの 1 つだけでも読み直す (any)。
+        # 先頭の除外の片 (``!node_modules``) は単独では当たらない
+        ("a.txt,!node_modules,!.env", None),
+        ("*.py,!node_modules,!sub/.env", "ask"),
         # 片が全部除外なら、除外の片だけの文字列が当たらなくても名前として判定しない
         # (末尾の区切りで ``!*.example`` の除外が外れ、全体は ``*.secret*`` に当たる)
         ("!x.secret,!a.example,", None),
