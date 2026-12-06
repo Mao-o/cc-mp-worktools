@@ -1974,6 +1974,24 @@ hook は `hooks/hooks.json` の `timeout` (20 秒) を超えると Claude Code �
 - コマンド語の前の `>|` リダイレクト (`>|out aws s3 rm s3://b/k`)。`>` の直後の `|` をパイプと読むので、ファイル名の
   `out` をコマンドの語と読み、後ろの `aws` は候補にならず検証されない (空白を挟む `> out aws ...` と `>out aws ...` は
   検証する)
+- 同じコマンドの前段の `export NAME=値` (`export KUBECONFIG=k.yaml && kubectl apply -f x` /
+  `export AWS_PROFILE=prod && aws s3 rm s3://b/k`)。後ろの CLI は、hook が起動した時点の環境変数と、CLI の行頭の代入で
+  照合し、前段で `export` した値は使わない。期待値のファイルが無い世界や固定のある世界では、前段の `export` で固定とみなさなく
+  なるので止める側に倒れる。期待値を登録した service は起動時の値で照合するので、起動時の値が期待どおりなら通り、シェルが
+  実際に CLI へ渡す値 (`export` した値) は見ない。通したい値は行頭の代入で書くと照合される
+  (`KUBECONFIG=k.yaml kubectl apply -f x` / `AWS_PROFILE=prod aws s3 rm s3://b/k`)
+- context を指定する option に貼り付けたリダイレクト (`aws s3 rm s3://b/k --profile>/dev/null dev` /
+  `kubectl apply -f x --context>/dev/null other` / `gcloud run deploy x --project>/dev/null p`) と、コマンド語の後ろの `>|`
+  (`aws s3 rm s3://b/k >| out --profile dev`)。シェルは `--profile>/dev/null dev` を `--profile dev` として走らせるが、
+  hook は `--profile>/dev/null` を 1 語と読んで option を読み落とす。`>|` の `|` はパイプと読むので、後ろの `--profile dev` は
+  別のコマンドの語になり、CLI の option として読まない。kubectl (`--context` / `--kubeconfig`)・gcloud
+  (`--configuration` / `--account` / `--project`) も同じ。読み落とした option は照合に使わず、起動時の値が期待どおりなら通る。
+  リダイレクトを option の手前かコマンド全体の末尾に置き、option と値は空白で区切る (`aws s3 rm s3://b/k --profile dev >/dev/null`)
+  と、option を読んで照合する
+- context option の名前に書いた glob (`aws s3 rm s3://b/k --prof?le dev` / `kubectl apply -f x --contex? other` /
+  `gcloud run deploy x --configuratio? dev`)。作業ディレクトリに option と同じ名前のファイル (`--profile` など) があると、
+  シェルは glob を option の名前に展開して CLI へ渡すが、hook は語を展開せず書かれたまま読むので option として認識せず、
+  照合に使わない。起動時の値が期待どおりなら通る。option の名前は glob を使わず書くと照合される
 - サブシェルの括弧の中に置いた、シェル経由の wrapper の中身 (`(watch 'aws s3 rm s3://b/k')` /
   `(sudo -s 'aws s3 rm s3://b/k')`)。引用符の塊が残り全体でない (閉じの `)` が続く) ので、中身は候補にならず検証されない
   (括弧の無い `watch 'aws s3 rm s3://b/k'` は検証する)。括弧を外すか、クラウド CLI を直接書くと検証される
