@@ -19,10 +19,15 @@
 
 ### Changed
 
-- `scripts/check_skill_allowed_tools.py` の frontmatter の切り出しを、Claude Code の読み方 (`claude plugin validate` の実測) に揃えた。
+- `scripts/check_skill_allowed_tools.py` の frontmatter の切り出しを、Claude Code の読み方 (CLI 2.1.337 の `claude plugin validate` の実測。skill の読み込みも同じ正規表現を使う) に揃えた。
   先頭の `---` から最初に現れる `---` までを frontmatter とし、その `---` が単独の行でない形 (`---x`・`----`・`--- x`・値の途中の `---`) は、
   以前は丸ごと skip されて `allowed-tools` が素通りしていたので、読んだうえでずれとして FAIL にする。
-  `...` で終わる・閉じが無い SKILL.md は Claude Code も frontmatter として読まない (YAML の項目が 1 つも効かない) ので、skip のままにし、理由を docstring に残した。
+  開きの `---` の後ろの空白は JavaScript の `\s` に合わせ (U+FEFF も空白として読む)、先頭の BOM は 1 つだけ落とす
+- 開きの `---` の後ろに `---` が 1 つも無い SKILL.md (`...` で終えて本文にも `---` が無い形・閉じ無し) は、skip せずに FAIL にする。
+  Claude Code は frontmatter として読まないので、name も description も `allowed-tools` も効かない壊れた skill になる。
+  `...` は閉じにならず、本文のどこかに `---` (水平線など) があれば Claude Code はそこまでを frontmatter として読むので、検査も同じ範囲を読む。
+  閉じの候補が無い入力では照合の前に判定し、長い入力で照合が二乗の時間になるのを避ける
+- 行頭に空白がある ` ---` は、Claude Code と同じく開きと読まない (以前は開きと読んでいた)。
   現在の SKILL.md 20 件はすべて通る
 
 ## 2026-12-01

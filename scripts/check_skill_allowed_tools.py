@@ -36,11 +36,18 @@ FAIL にする:
 
 ## frontmatter の切り出し (Claude Code と揃える)
 
-Claude Code の読み方に合わせる (`claude plugin validate` で実測)。先頭の `---` から**最初に
-現れる `---`** までが frontmatter で、その `---` は単独の行でなくてよい。閉じが無いもの
-(`...` で終わる・`---` が無い) は Claude Code も frontmatter として読まないので、
-`allowed-tools` は効かず skip する。閉じの `---` が行頭・単独の行でない形 (`---x`・`  ---`・
-値の途中の `---` など) は、Claude Code が閉じと読んだ位置でずれるので FAIL にする。
+Claude Code の読み方に合わせる (CLI 2.1.337 の `claude plugin validate` で実測)。先頭の `---` から**最初に
+現れる `---`** までが frontmatter で、その `---` は単独の行でなくてよい。
+
+- 開きの `---` の後ろに `---` が 1 つも無いもの (`...` で終えて本文にも `---` が無い形・
+  閉じ無し) は FAIL にする。Claude Code は frontmatter として読まないので、name も
+  description も allowed-tools も効かない (壊れた skill を黙って通さない)
+- `...` で終えていても、本文のどこかに `---` (水平線や表の区切り) があれば、Claude Code は
+  そこまでを frontmatter として読む (`...` は閉じにならない)。検査も同じ範囲を読む
+- 閉じの `---` が単独の行でない形 (`---x`・`----`・`--- x`・値の途中の `---` など) は、
+  Claude Code が閉じと読んだ位置でずれるので FAIL にする。字下げだけの `  ---` は単独の行として扱う
+- 先頭が開きの形でないもの (` ---` のように行頭に空白がある・`---` で始まらない・
+  `---x`・`----`) は、Claude Code も frontmatter なしと読むので skip する
 
 ## 使い方
 
@@ -88,24 +95,45 @@ _BASH_WORD_RE = re.compile(r"\bBash\b")
 _ITEM_RE = re.compile(r"-(?:\s+|$)")
 
 
-# Claude Code が frontmatter を切り出す形 (CLI 2.1.x の `claude plugin validate` で実測)。
-# 先頭 `---` (後ろは空白のみ) + 改行から、**最初に現れる `---` まで**が frontmatter で、
-# その `---` は行頭・単独の行でなくてよい (`---x`・`  ---`・`----`・行の途中の `---` でも閉じる)。
-# 閉じが無い (`...` 終わり・`---` が 1 つも無い) ものは「frontmatter なし」で、
-# YAML の項目は 1 つも読まれない。先頭が `---x`・`----`・空行から始まるものも読まれない
-_FRONTMATTER_RE = re.compile(r"---\s*\n([\s\S]*?)---\s*\n?")
+# Claude Code が frontmatter を切り出す形 (CLI 2.1.337 の `claude plugin validate` で実測。
+# validate も skill の読み込みも同じ正規表現 `^---\s*\n([\s\S]*?)---\s*\n?` を使う)。
+# 先頭の BOM を 1 つだけ落とし、開きの `---` (後ろは空白のみ) + 改行から、**最初に現れる
+# `---` まで**が frontmatter。その `---` は行頭・単独の行でなくてよい (`---x`・`----`・
+# 行の途中の `---` でも閉じる)。`...` は閉じにならない (本文の水平線の `---` があればそこで閉じる)。
+# 開きの後ろに `---` が 1 つも無いものは、Claude Code では「frontmatter なし」で YAML の項目が
+# 1 つも効かない。先頭が `---x`・`----`・空行・空白から始まるものも開きと読まない
+#
+# 空白は JavaScript の `\s` に合わせる。ECMAScript の `\s` は WhiteSpace と LineTerminator:
+#   WhiteSpace     = TAB U+0009, VT U+000B, FF U+000C, ZWNBSP U+FEFF, USP (Unicode の Zs:
+#                    U+0020, U+00A0, U+1680, U+2000-U+200A, U+202F, U+205F, U+3000)
+#   LineTerminator = LF U+000A, CR U+000D, LS U+2028, PS U+2029
+# Python の `\s` とは U+FEFF (JS だけ) と U+001C-U+001F・U+0085 (Python だけ) が違う。
+# 一覧は Unicode 16.0 の Zs と、JS の `/\s/` を全コードポイントに当てた結果の両方と一致した
+_JS_WS = r"[\u0009-\u000d\u0020\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]"
+_OPEN_RE = re.compile(rf"---{_JS_WS}*\n")
+_FRONTMATTER_RE = re.compile(rf"---{_JS_WS}*\n([\s\S]*?)---{_JS_WS}*\n?")
+_UNCLOSED = (
+    "frontmatter が閉じていない (開きの `---` の後ろに `---` が無い。`...` は閉じにならない)。"
+    "Claude Code は frontmatter として読まないので、name も description も allowed-tools も効かない"
+)
 
 
 def _frontmatter_lines(text: str) -> tuple[list[str] | None, list[str]]:
     """Claude Code が読む frontmatter の行と、読み方のずれの理由を返す。
 
-    frontmatter が無い (Claude Code も読まない) ときは (None, [])。Claude Code が閉じと
-    読む `---` が行頭・単独の行でないときは、行単位の読みとずれるので理由を返す。
+    先頭が開きの形でない (Claude Code も frontmatter なしと読む) ときは (None, [])。
+    開きはあるのに後ろに `---` が無いときは (None, [理由])。Claude Code が閉じと読む `---` が
+    単独の行でないときは、行単位の読みとずれるので理由を返す。
     """
-    text = text.lstrip("\ufeff")
-    m = _FRONTMATTER_RE.match(text)
-    if m is None:
+    if text.startswith("\ufeff"):  # Claude Code が落とす BOM は 1 つだけ
+        text = text[1:]
+    if _OPEN_RE.match(text) is None:
         return None, []
+    # 後ろに `---` が無ければ照合しない (Claude Code と同じ早期判定)。閉じの無い長い入力で、
+    # 開きの空白の後戻りごとに本文の末尾まで探す二乗の照合を避ける
+    m = _FRONTMATTER_RE.match(text) if text.find("---", 3) >= 0 else None
+    if m is None:
+        return None, [_UNCLOSED]
     problems: list[str] = []
     close_start = m.end(1)
     line_start = text.rfind("\n", 0, close_start) + 1
@@ -310,6 +338,8 @@ def main() -> int:
             continue
         fm, fm_problems = _frontmatter_lines(text)
         if fm is None:
+            # 開きの形でなければ理由は空 (skip)。閉じていなければ理由を FAIL にする
+            failures.extend(f"{rel}: {p}" for p in fm_problems)
             continue
         entries, problems = parse_allowed_tools(fm)
         failures.extend(f"{rel}: {p}" for p in fm_problems + problems)

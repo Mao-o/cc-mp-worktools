@@ -20,6 +20,17 @@ ALLOWED_REL = "plugins/llms-docs/skills/researching-ai-sdk/SKILL.md"
 ALLOWED_SCOPE = "plugins/llms-docs/skills/"
 CODEX_REL = "plugins/codex-pr-review/skills/iterating-pr-codex-reviews/SKILL.md"
 
+# 見えない文字はコードポイントで書く
+BOM = chr(0xFEFF)  # ZWNBSP。JS の `\s` に入り、Python の `\s` に入らない
+NBSP = chr(0xA0)  # JS と Python の両方の `\s` に入る
+NEL = chr(0x85)  # Python の `\s` に入り、JS の `\s` に入らない
+# JS の `\s` のうち、上の 2 つと LF・CR を除いた残り (TAB VT FF SP、Zs の残り、LS PS)
+OTHER_JS_WS = (
+    0x09, 0x0B, 0x0C, 0x20, 0x1680, 0x2000, 0x200A, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000,
+)
+# Python の `\s` にだけ入る文字 (JS の `\s` に入らない)
+PY_ONLY_WS = (0x1C, 0x1D, 0x1E, 0x1F, 0x85)
+
 try:
     import yaml  # type: ignore[import-untyped]
 except ImportError:  # CI には無い。手元にあるときだけ突き合わせる
@@ -201,10 +212,11 @@ class EmptyAndSkipped(FixtureCase):
 
 
 class FrontmatterBoundary(FixtureCase):
-    """frontmatter の切り出しを Claude Code と揃える (`claude plugin validate` の実測)。
+    """frontmatter の切り出しを Claude Code と揃える (CLI 2.1.337 の `claude plugin validate` の実測)。
 
-    閉じが無い形は Claude Code も frontmatter として読まない (skip で正しい)。閉じと読む形は
-    `---` が単独の行でなくても読まれるので、そこで読み落とさない。
+    先頭が開きの形でないものは Claude Code も frontmatter として読まない (skip で正しい)。
+    開きがあって後ろに `---` が無いものは、Claude Code では skill の項目が 1 つも効かないので
+    FAIL にする。閉じと読む形は `---` が単独の行でなくても読まれるので、そこで読み落とさない。
     """
 
     def write(self, name: str, text: str) -> None:
@@ -214,22 +226,83 @@ class FrontmatterBoundary(FixtureCase):
         path.write_bytes(text.encode("utf-8"))
 
     HEAD = "---\nname: x\nallowed-tools: Bash\n"
+    REST = "name: x\nallowed-tools: Bash\n---\n# body\n"
 
-    def test_unclosed_forms_are_not_frontmatter_and_skipped(self) -> None:
-        # Claude Code が「frontmatter なし」と読む形。allowed-tools も読まれない
+    def assert_reads_bash(self, cases: dict[str, str]) -> None:
+        """Claude Code が allowed-tools を読む形。検査も読んで Bash 単独で FAIL にする。"""
+        for label, text in cases.items():
+            with self.subTest(label):
+                self.setUp()
+                self.write("bad", text)
+                r = _run(self.root)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn("plugins/p/skills/bad/SKILL.md: `Bash` — Bash 単独", r.stderr)
+                self.assertNotIn("閉じが", r.stderr)  # 単独の行の閉じをずれと数えない
+                self.assertNotIn("閉じていない", r.stderr)
+
+    def test_unclosed_forms_fail(self) -> None:
+        # 開きの `---` の後ろに `---` が 1 つも無い (`...` は閉じにならない)。Claude Code は
+        # frontmatter として読まず、name も description も allowed-tools も効かない
         cases = {
             "dots_end": self.HEAD + "...\n\n# body\n",
             "never_closed": self.HEAD + "\n# body\n",
-            "open_four_dashes": "----\nname: x\nallowed-tools: Bash\n---\n# body\n",
-            "open_with_suffix": "---x\nname: x\nallowed-tools: Bash\n---\n# body\n",
-            "open_after_blank": "\n---\nname: x\nallowed-tools: Bash\n---\n# body\n",
+            "open_only": "---\n",
         }
         for label, text in cases.items():
             with self.subTest(label):
                 self.setUp()
                 self.write("bad", text)
                 r = _run(self.root)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn("plugins/p/skills/bad/SKILL.md: frontmatter が閉じていない", r.stderr)
+                self.assertIn("name も description も allowed-tools も効かない", r.stderr)
+                self.assertNotIn("Bash 単独", r.stderr)  # 読まれない項目は検査しない
+
+    def test_non_opening_forms_are_skipped(self) -> None:
+        # 先頭が開きの形でない。Claude Code も「frontmatter なし」と読み、allowed-tools も読まれない
+        cases = {
+            "open_four_dashes": "----\n" + self.REST,
+            "open_with_suffix": "---x\n" + self.REST,
+            "open_after_blank": "\n---\n" + self.REST,
+            # 以前は行の strip で開きと読んで FAIL にしていた。緩む方向の変更なので固定する
+            "open_after_space": " ---\n" + self.REST,
+            "open_after_space_unclosed": " ---\nname: x\nallowed-tools: Bash\n# body\n",
+            # U+0085 は Python の `\s` にあり、JS の `\s` に無い
+            "open_nel": "---" + NEL + "\n" + self.REST,
+            # Claude Code が落とす BOM は 1 つだけ
+            "double_bom": BOM + BOM + "---\n" + self.REST,
+        }
+        # Python の `\s` にだけ入る文字は、JS の `\s` では空白でないので開きにならない
+        cases |= {f"open_U+{cp:04X}": "---" + chr(cp) + "\n" + self.REST for cp in PY_ONLY_WS}
+        for label, text in cases.items():
+            with self.subTest(label):
+                self.setUp()
+                self.write("bad", text)
+                r = _run(self.root)
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_js_whitespace_after_open_is_read(self) -> None:
+        # Claude Code の正規表現の `\s` は JS のもので、U+FEFF も空白 (Python の `\s` には無い)
+        self.assert_reads_bash(
+            {
+                "zwnbsp": "---" + BOM + "\n" + self.REST,
+                "nbsp": "---" + NBSP + "\n" + self.REST,
+            }
+        )
+        # 残りの JS の空白も 1 つずつ (CR は読むときに改行へ変わるので、ここでは試せない)
+        self.assert_reads_bash(
+            {f"U+{cp:04X}": "---" + chr(cp) + "\n" + self.REST for cp in OTHER_JS_WS}
+        )
+
+    def test_unclosed_forms_with_later_dashes_are_read(self) -> None:
+        # `...` は閉じにならない。本文に後で `---` (水平線など) があると、Claude Code はそこまでを
+        # frontmatter として読み、allowed-tools も効く
+        self.assert_reads_bash(
+            {
+                "dots_end_then_hr": self.HEAD + "...\n\n# body\n\n---\n\nmore\n",
+                "never_closed_then_hr": self.HEAD + "\n# body\n\n---\n\nmore\n",
+            }
+        )
 
     def test_not_alone_close_is_read_and_fails(self) -> None:
         # Claude Code が閉じと読む形。以前は skip で、Bash 単独が素通りしていた
@@ -249,11 +322,13 @@ class FrontmatterBoundary(FixtureCase):
                 self.assertIn("`Bash` — Bash 単独", r.stderr)
 
     def test_indented_close_is_read(self) -> None:
-        # 行としては `---` だけ (字下げ付き)。以前から読めていて、Bash 単独として FAIL
+        # 行としては `---` だけ (字下げ付き)。単独の行の閉じとして扱い、ずれとは数えない。
+        # 以前から読めていて、Bash 単独として FAIL
         self.write("bad", self.HEAD + "  ---\n# body\n")
         r = _run(self.root)
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("`Bash` — Bash 単独", r.stderr)
+        self.assertNotIn("閉じが", r.stderr)
 
     def test_dashes_inside_a_value_truncate_like_claude_code(self) -> None:
         # 値の途中の `---` で Claude Code は閉じるので、後ろの allowed-tools は読まれない。
@@ -283,6 +358,36 @@ class FrontmatterBoundary(FixtureCase):
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("`Bash` — Bash 単独", r.stderr)
         self.assertNotIn("閉じが", r.stderr)
+
+
+class UnclosedFastPath(unittest.TestCase):
+    """閉じの候補が無い入力は、frontmatter の正規表現を照合せずに FAIL の理由を返す。
+
+    照合すると、開きの空白の後戻りごとに本文の末尾まで探すので二乗の時間になる
+    (40 万行で 1 時間規模)。早期判定の経路を通ることを、照合の呼び出しの有無で確かめる。
+    """
+
+    def test_long_unclosed_input_skips_the_regex(self) -> None:
+        mod = _load_module()
+        real = mod._FRONTMATTER_RE
+        calls: list[int] = []
+
+        class _Spy:
+            def match(self, text: str):
+                calls.append(len(text))
+                # 長い入力は本物に渡さない (早期判定が外れても二乗の照合で止まらないように)
+                return real.match(text) if len(text) < 1000 else None
+
+        mod._FRONTMATTER_RE = _Spy()
+        fm, problems = mod._frontmatter_lines("---" + "\n" * 400_000 + "x")
+        self.assertEqual(calls, [])
+        self.assertIsNone(fm)
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("frontmatter が閉じていない", problems[0])
+        # 対照: 閉じがあれば照合する (spy が経路に入っていることの確認)
+        fm, problems = mod._frontmatter_lines("---\nname: x\n---\n")
+        self.assertEqual(len(calls), 1)
+        self.assertEqual((fm, problems), (["name: x"], []))
 
 
 class AllowlistScope(FixtureCase):
