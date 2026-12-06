@@ -294,6 +294,16 @@ class FrontmatterBoundary(FixtureCase):
             {f"U+{cp:04X}": "---" + chr(cp) + "\n" + self.REST for cp in OTHER_JS_WS}
         )
 
+    def test_js_whitespace_after_close_is_alone(self) -> None:
+        # 閉じの後ろの U+FEFF も JS の `\s` で、Claude Code は閉じの行として読む (ずれではない)
+        self.assert_reads_bash(
+            {
+                "close_zwnbsp": self.HEAD + "---" + BOM + "\n# body\n",
+                "close_sp_zwnbsp": self.HEAD + "--- " + BOM + "\n# body\n",
+                "open_close_zwnbsp": "---" + BOM + "\n" + "name: x\nallowed-tools: Bash\n---" + BOM + "\n# body\n",
+            }
+        )
+
     def test_unclosed_forms_with_later_dashes_are_read(self) -> None:
         # `...` は閉じにならない。本文に後で `---` (水平線など) があると、Claude Code はそこまでを
         # frontmatter として読み、allowed-tools も効く

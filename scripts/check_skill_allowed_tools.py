@@ -112,6 +112,9 @@ _ITEM_RE = re.compile(r"-(?:\s+|$)")
 _JS_WS = r"[\u0009-\u000d\u0020\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]"
 _OPEN_RE = re.compile(rf"---{_JS_WS}*\n")
 _FRONTMATTER_RE = re.compile(rf"---{_JS_WS}*\n([\s\S]*?)---{_JS_WS}*\n?")
+# 閉じの行が単独の `---` か。後ろの空白は開きと同じく JS の `\s` も認める (U+FEFF は Python の
+# `\s` に無い)。Python の `\s` も残す (後ろの U+0085 なども Claude Code の読みは変えない)
+_CLOSE_LINE_RE = re.compile(r"\s*---[\s\ufeff]*")
 _UNCLOSED = (
     "frontmatter が閉じていない (開きの `---` の後ろに `---` が無い。`...` は閉じにならない)。"
     "Claude Code は frontmatter として読まないので、name も description も allowed-tools も効かない"
@@ -139,7 +142,7 @@ def _frontmatter_lines(text: str) -> tuple[list[str] | None, list[str]]:
     line_start = text.rfind("\n", 0, close_start) + 1
     line_end = text.find("\n", close_start)
     line_end = len(text) if line_end == -1 else line_end
-    if text[line_start:line_end].strip() != "---":
+    if not _CLOSE_LINE_RE.fullmatch(text[line_start:line_end]):
         problems.append(
             "frontmatter の閉じが `---` だけの行ではない (Claude Code は最初に現れる `---` "
             f"で閉じる): `{text[line_start:line_end].strip()}`"
