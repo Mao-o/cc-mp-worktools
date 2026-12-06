@@ -7,6 +7,7 @@
 import os
 import tempfile
 import unittest
+from unittest import mock
 
 import _testutil
 from _testutil import FINDINGS, PLAN, HookTestCase
@@ -28,7 +29,11 @@ class TestReviewerLaunchCwd(HookTestCase):
 
     def test_outside_git_repo_falls_back_to_none(self):
         """git 外 (worktree_root が None) なら cwd を渡さず、レビュアーの既定に委ねる。"""
-        self.exitplan(SESSION, PLAN, FINDINGS, FINDINGS)  # cwd=self.tmpdir (非 git)
+        # TMPDIR が git repo の中にあると、git は self.tmpdir の親へ辿って repo を見つける。
+        # テスト用の一時ディレクトリ (self.tmpdir の親) より上は探させない
+        ceiling = os.path.realpath(os.path.dirname(self.tmpdir))
+        with mock.patch.dict(os.environ, {"GIT_CEILING_DIRECTORIES": ceiling}):
+            self.exitplan(SESSION, PLAN, FINDINGS, FINDINGS)  # cwd=self.tmpdir (非 git)
         self.assertEqual(self.cursor_cwds, [None])
         self.assertEqual(self.codex_cwds, [None])
 

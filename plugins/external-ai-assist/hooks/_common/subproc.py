@@ -104,31 +104,6 @@ def run_captured(
     return subprocess.CompletedProcess(list(argv), proc.returncode, stdout, stderr)
 
 
-def run_for_output(
-    argv: Sequence[str],
-    *,
-    timeout_sec: float,
-    input_text: str | None = None,
-    max_output_chars: int | None = None,
-    cwd: str | None = None,
-) -> str | None:
-    """`run_captured` に「returncode 0 かつ非空 stdout のときだけ本文を返す」を重ねる。
-
-    レビュアー (cursor / codex) の共通契約: timeout・起動失敗・非 0 終了・空出力は
-    いずれも None (= fail-open で「結果なし」扱い)。`max_output_chars` は文字数で切る
-    (0.2.0 からの `MAX_OUTPUT_BYTES` と同じ挙動)。
-    """
-    result = run_captured(argv, timeout_sec=timeout_sec, input_text=input_text, cwd=cwd)
-    if result is None or result.returncode != 0:
-        return None
-    output = (result.stdout or "").strip()
-    if not output:
-        return None
-    if max_output_chars is not None:
-        output = output[:max_output_chars]
-    return output
-
-
 def kill_process_group(
     proc: subprocess.Popen,
     grace_sec: float | None = None,

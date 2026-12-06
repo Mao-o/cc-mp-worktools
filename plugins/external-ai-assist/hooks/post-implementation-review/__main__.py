@@ -1986,11 +1986,13 @@ def _run_review(
     min_lines = settings.count(ENV_MIN_LINES, 0)
     changed_lines = _count_changed_lines(batch.sections)
     if min_lines > 0 and changed_lines < min_lines:
-        # 消費せず pending に戻す (cursor 失敗時と同じ経路。hash も記録しない)
-        if carried:
-            state.record_pending(session_id, carried)
+        # 消費せず pending に戻す (cursor 失敗時と同じ経路。hash も記録しない)。
+        # 送ったパス → 繰り越し (carried) の claim 順で、claim を外すのと同じ 1 回の書き込みで
+        # 戻す。carried を別の書き込みで積むと、その間で kill されたとき carried が pending にも
+        # in-flight にも無くなり、二度とレビューされない (成功の経路は pending に積んでから
+        # claim を外すので、同じ窓は無い)
         state.restore_claim(
-            session_id, claim_id, _as_claimed(root, batch.submitted, claimed_by_rel)
+            session_id, claim_id, _as_claimed(root, batch.submitted, claimed_by_rel) + carried
         )
         notices.insert(
             0,
@@ -2071,10 +2073,9 @@ def _run_review(
     succeeded = [(chunk, outcome) for chunk, outcome in sent if outcome.text]
     if not succeeded:
         log("全 backend がレビュー結果を返さなかった (fail-open、pending に戻す)")
-        if carried:
-            state.record_pending(session_id, carried)
+        # claim 順・1 回の書き込みで戻す (上の MIN_LINES の経路と同じ)
         state.restore_claim(
-            session_id, claim_id, _as_claimed(root, batch.submitted, claimed_by_rel)
+            session_id, claim_id, _as_claimed(root, batch.submitted, claimed_by_rel) + carried
         )
         notices.insert(0, f"{summary} → 結果を取得できず (timeout / 失敗)。次ターンに持ち越し")
         return _with_notices({}, notices)

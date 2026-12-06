@@ -923,15 +923,97 @@ class TestByteBudgetFlow(HookTestCase):
         self.edit(SESSION_A, "b.py", self._content(30, "y"))
         self.stop(SESSION_A, None)  # cursor 失敗
         self.assertEqual(
-            sorted(os.path.basename(p) for p in self.pending(SESSION_A)),
+            [os.path.basename(p) for p in self.pending(SESSION_A)],
             ["a.py", "b.py"],
-            "送ったものも繰り越したものも pending に残る",
+            "送ったものも繰り越したものも pending に残る (claim 順)",
         )
         state_path = os.path.join(
             self.tmpdir, "post-implementation-review", "state", f"{SESSION_A}.json"
         )
         with open(state_path) as f:
             self.assertEqual(json.load(f)["reviewed"], {}, "失敗時は hash を記録しない")
+
+    def test_all_failed_stop_keeps_claim_order_with_overflow(self):
+        """全部失敗した Stop は、送った a / b を上限超過の c より先に pending へ戻す。"""
+        self.entry.MAX_REVIEW_PATHS = 2
+        for rel in ("a.py", "b.py", "c.py"):
+            self.edit(SESSION_A, rel, f"{rel} = 1\n")
+        self.stop(SESSION_A, None)  # cursor 失敗
+        self.assertEqual(
+            [os.path.basename(p) for p in self.pending(SESSION_A)], ["a.py", "b.py", "c.py"]
+        )
+
+    def test_min_lines_skip_keeps_claim_order_with_overflow(self):
+        """MIN_LINES で見送った Stop も、送るはずだった a / b を c より先に戻す。"""
+        os.environ["EXTERNAL_AI_POST_REVIEW_MIN_LINES"] = "100"
+        self.entry.MAX_REVIEW_PATHS = 2
+        for rel in ("a.py", "b.py", "c.py"):
+            self.edit(SESSION_A, rel, f"{rel} = 1\n")
+        self.stop(SESSION_A, "REVIEW_CLEAN")
+        self.assertEqual(self.review_calls, [])
+        self.assertEqual(
+            [os.path.basename(p) for p in self.pending(SESSION_A)], ["a.py", "b.py", "c.py"]
+        )
+
+
+class _Killed(BaseException):
+    """hook のプロセスごと落ちたのと同じ (`except Exception` / `except OSError` を素通りする)。"""
+
+
+class TestFailedStopSurvivesKill(HookTestCase):
+    """全失敗・MIN_LINES 見送りの Stop が state の書き込みのどの直後に kill されても、claim した
+    a / b / c は pending か in-flight に残る (in-flight に残れば、claim の主が居なくなった後の
+    claim が回収する)。claim を外す書き込みと pending へ戻す書き込みが別だと、その間で落ちたときに
+    繰り越し (c) が消える。
+    """
+
+    def _live(self, session_id: str) -> set[str]:
+        path = os.path.join(
+            self.tmpdir, "post-implementation-review", "state", f"{session_id}.json"
+        )
+        with open(path) as f:
+            data = json.load(f)
+        live = set(data["pending"])
+        for entry in data["in_flight"].values():
+            live.update(entry.get("paths") or [])
+        return {os.path.basename(p) for p in live}
+
+    def _stop_killed_after(self, session_id: str, writes: int | None, result: str | None) -> int:
+        real = self.state.flock.rewrite
+        count = [0]
+
+        def rewrite(f, content):
+            real(f, content)
+            count[0] += 1
+            if count[0] == writes:
+                raise _Killed()
+
+        with mock.patch.object(self.state.flock, "rewrite", side_effect=rewrite):
+            try:
+                self.stop(session_id, result)
+            except _Killed:
+                pass
+        return count[0]
+
+    def _assert_no_loss_at_any_kill_point(self, result: str | None) -> None:
+        self.entry.MAX_REVIEW_PATHS = 2
+        for rel in ("a.py", "b.py", "c.py"):
+            self.edit("probe", rel, f"{rel} = 1\n")
+        total = self._stop_killed_after("probe", None, result)
+        for k in range(1, total + 1):
+            session_id = f"{SESSION_A}-{k}"
+            for rel in ("a.py", "b.py", "c.py"):
+                self.edit(session_id, rel, f"{rel} = 1\n")
+            self._stop_killed_after(session_id, k, result)
+            with self.subTest(killed_after_write=k):
+                self.assertEqual(self._live(session_id), {"a.py", "b.py", "c.py"})
+
+    def test_all_failed_stop(self):
+        self._assert_no_loss_at_any_kill_point(None)
+
+    def test_min_lines_skip(self):
+        os.environ["EXTERNAL_AI_POST_REVIEW_MIN_LINES"] = "100"
+        self._assert_no_loss_at_any_kill_point("REVIEW_CLEAN")
 
 
 class TestDisabledOrUnavailableSkipsGitAndState(HookTestCase):
