@@ -720,8 +720,8 @@ class NtpathEmulationTest(unittest.TestCase):
             f"{main};{b};",
             f";;{main};{b}",
             f"{main}; ;\t;{b}",
-            f"/c/Users/other/repo; /c/Users/other/wt-b",  # Git Bash の綴りの先頭の空白
-            f" /c/Users/other/repo;\t/c/Users/other/wt-b ",
+            "/c/Users/other/repo; /c/Users/other/wt-b",  # Git Bash の綴りの先頭の空白
+            " /c/Users/other/repo;\t/c/Users/other/wt-b ",
         )
         for raw in cases:
             with self.subTest(raw=raw), mock.patch.dict(os.environ), mock.patch.object(os, "pathsep", ";"):
@@ -1095,7 +1095,6 @@ class PosixDrivePathTest(unittest.TestCase):
             os.environ["WORKTREE_CWD_GUARD_ALLOW"] = main
             self.assertEqual(_ENTRY._allowed_roots(), {n(main)})
             self.assertIsNone(evaluate(write(main + "/x.py", a)))
-
 
     def test_allow_list_elements_are_stripped_of_surrounding_whitespace(self):
         # `/a: /b` の 2 つ目も空白なしと同じ root になる。空白だけ・空の要素は何も許さない

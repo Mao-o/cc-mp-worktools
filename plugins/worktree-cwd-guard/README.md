@@ -123,7 +123,7 @@ main checkout や repo の外で動く session では何もしません。
 | 環境変数 | 既定 | 内容 |
 |---|---|---|
 | `WORKTREE_CWD_GUARD_MODE` | `enforce` | `warn` = 止めずに伝える / `off` = 何もしない |
-| `WORKTREE_CWD_GUARD_ALLOW` | (空) | 書き込みを許す checkout の root。複数は OS のパス区切り (`:` / Windows は `;`) で並べる。Windows では Git Bash の綴り (`/c/Users/...`。Git Bash の pwd もこの形を返す) も、Git Bash の読みと Windows の読みの両方で読む |
+| `WORKTREE_CWD_GUARD_ALLOW` | (空) | 書き込みを許す checkout の root。複数は OS のパス区切り (`:` / Windows は `;`) で並べる。各要素の前後の空白は無視する。Windows では Git Bash の綴り (`/c/Users/...`。Git Bash の pwd もこの形を返す) も、Git Bash の読みと Windows の読みの両方で読む |
 
 supervisor 役の session が worktree の中から意図して main 側を操作する場合は、
 `WORKTREE_CWD_GUARD_ALLOW` に main checkout の root を入れてください。
