@@ -704,6 +704,51 @@ class NtpathEmulationTest(unittest.TestCase):
         self.assertEqual(decision(self._evaluate(self._file("Write", "/c/proj/x.py"), fam)), "deny")
         self.assertIsNone(self._evaluate(self._file("Write", "/c/proj/x.py")))
 
+    def test_allow_list_elements_are_stripped_of_surrounding_whitespace(self):
+        # `C:\\a; C:\\b` のように区切りの後ろに空白を置いても、2 つ目以降が空白なしと同じ root になる。
+        # 空白が残ると相対パスの一部になり、今の場所の下の別の場所を指して一致しない
+        n = family.norm
+        main, b = self.MAIN, self.B
+        want = {n(main), n(b)}
+        # Git Bash の綴りは Windows の読みと Git Bash の読みの両方 (4 つ) になる。空白なしで読んだ値と一致するはず
+        gitbash = {n(s) for p in ("/c/Users/other/repo", "/c/Users/other/wt-b") for s in family.drive_spellings(p)}
+        self.assertEqual(len(gitbash), 4)
+        cases = (
+            f"{main};{b}",
+            f"{main}; {b}",
+            f" {main} ;\t{b}\t",
+            f"{main};{b};",
+            f";;{main};{b}",
+            f"{main}; ;\t;{b}",
+            f"/c/Users/other/repo; /c/Users/other/wt-b",  # Git Bash の綴りの先頭の空白
+            f" /c/Users/other/repo;\t/c/Users/other/wt-b ",
+        )
+        for raw in cases:
+            with self.subTest(raw=raw), mock.patch.dict(os.environ), mock.patch.object(os, "pathsep", ";"):
+                os.environ["WORKTREE_CWD_GUARD_ALLOW"] = raw
+                expected = want if "/c/" not in raw else gitbash
+                self.assertEqual(_ENTRY._allowed_roots(), expected)
+
+    def test_allow_list_with_only_blank_elements_allows_nothing(self):
+        # 空の要素や空白だけの要素を、今の場所 (`.`) や root と読んで「全部許可」にしない
+        for raw in ("", " ", ";", " ; ", "\t;\t", ";;;", "; ;\t;\u3000"):
+            with self.subTest(raw=raw), mock.patch.dict(os.environ), mock.patch.object(os, "pathsep", ";"):
+                os.environ["WORKTREE_CWD_GUARD_ALLOW"] = raw
+                self.assertEqual(_ENTRY._allowed_roots(), set())
+        for allow in (" ", ";", " ; ", "; ;\t;"):
+            with self.subTest(allow=allow):
+                data = self._file("Write", "C:\\Users\\other\\repo\\x.py")
+                self.assertEqual(decision(self._evaluate(data, allow=allow)), "deny")
+
+    def test_allow_list_with_spaces_lets_each_element_through(self):
+        main_file = self._file("Write", "C:\\Users\\other\\repo\\x.py")
+        b_file = self._file("Write", "C:\\Users\\other\\wt-b\\x.py")
+        for allow in ("C:\\Users\\other\\repo; C:\\Users\\other\\wt-b", " C:\\Users\\other\\repo ;\tC:\\Users\\other\\wt-b "):
+            with self.subTest(allow=allow):
+                self.assertIsNone(self._evaluate(main_file, allow=allow))
+                self.assertIsNone(self._evaluate(b_file, allow=allow))
+        self.assertEqual(decision(self._evaluate(b_file, allow="C:\\Users\\other\\repo; ")), "deny")
+
     def test_file_tool_deny_names_the_file_once(self):
         # 2 つの読みが同じ綴りになる形 (docs の `C:\...`) で、同じ理由を 2 回並べない
         out = self._evaluate(self._file("Write", "C:\\Users\\other\\repo\\x.py"))
@@ -1050,6 +1095,21 @@ class PosixDrivePathTest(unittest.TestCase):
             os.environ["WORKTREE_CWD_GUARD_ALLOW"] = main
             self.assertEqual(_ENTRY._allowed_roots(), {n(main)})
             self.assertIsNone(evaluate(write(main + "/x.py", a)))
+
+
+    def test_allow_list_elements_are_stripped_of_surrounding_whitespace(self):
+        # `/a: /b` の 2 つ目も空白なしと同じ root になる。空白だけ・空の要素は何も許さない
+        n = family.norm
+        a, b = "/tmp/wcg-a", "/tmp/wcg-b"
+        want = {n(a), n(b)}
+        for raw in (f"{a}:{b}", f"{a}: {b}", f" {a} :\t{b}\t", f"{a}:{b}:", f"::{a}:{b}", f"{a}: :\t:{b}"):
+            with self.subTest(raw=raw), mock.patch.dict(os.environ):
+                os.environ["WORKTREE_CWD_GUARD_ALLOW"] = raw
+                self.assertEqual(_ENTRY._allowed_roots(), want)
+        for raw in ("", " ", ":", " : ", "\t:\t", ":::", ": :\t:\u3000"):
+            with self.subTest(raw=raw), mock.patch.dict(os.environ):
+                os.environ["WORKTREE_CWD_GUARD_ALLOW"] = raw
+                self.assertEqual(_ENTRY._allowed_roots(), set())
 
 
 class EntryTest(HermeticGitTestCase):
