@@ -395,6 +395,12 @@ path 形を既定に、basename 形を併記して案内する。
   `!` で始まる片は ripgrep の除外なので、片としては判定しない。Claude Code は片ごとに
   `--glob` を ripgrep に渡し、明示した `--glob` は `.gitignore` を上書きする。gitignore 済みの `.env` は、リポジトリの root の走査では返らないが、
   この形では返っていた
+- 除外の指定だけの `glob` (`!.env`) と、除外の片だけで機密名に当たる `glob`
+  (`a.txt,!.env`) は deny しない (0.36.12。0.36.11 までは全 mode で deny し、除外の案内も
+  `!!.env` を勧めていた)。ripgrep の `--glob '!.env'` は `.env` を検索から外す指定で、
+  `.env` を返さない (rg 16.0.0 で実測)。外したのは deny だけで、ask の形は変えない
+  (`*.py,!.env` / `!*.py` は 0.36.11 と同じ ask)。除外の片を除いても全体の読みが当たる形
+  (`credentials,!x,a.json`) は deny のままで、文面は除いた後の形を名指す
 - 片は ripgrep と同じくバックスラッシュのエスケープを解いた形でも判定する (0.36.10。
   macOS / Linux のみ): ripgrep は `\.npmrc` / `.np\mrc` を `.npmrc` と、`*\.env` を
   `*.env` と読むので、それぞれと同じ deny。ワイルドカード・波括弧・文字クラスの記号の

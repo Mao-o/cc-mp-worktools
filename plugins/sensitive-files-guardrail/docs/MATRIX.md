@@ -680,6 +680,7 @@ handler と、`glob` は **Bash の operand glob と同じ三態** (deny /
 | 片のバックスラッシュのエスケープを解いた形が上の 4 つに当たる (`\.npmrc` / `.np\mrc` / `id_rs\a` / `*\.env` / `\.env*` / `{\.env,x}`。macOS / Linux のみ。0.36.10) | **deny** | **deny** | **deny** | **deny** | **deny** |
 | `glob` がそれ以外の**ワイルドカード**を含む (`*.py` / `*.pem` / `id_rsa*` / `*.{ts,tsx}` / `{a,b}`)、および basename 側が `*` / `**` だけの走査 glob (`*` / `src/**` — 絞り込みではなく走査そのものなので、ディレクトリ走査と同じ露出。deny にするとディレクトリ走査より厳しくなり整合しない) | ask | ask | **allow** | ask | **allow** |
 | `glob` が非機密の **literal** (`README.md` / `src/main.py`) | allow | allow | allow | allow | allow |
+| `glob` が除外の指定 (`!` で始まる片) だけ、または文字列全体の読みが除外の片だけで機密名に当たる (`!.env` / `a.txt,!.env` / `!**/.env` / `!x.pem` / `!.env,!x.pem` / `credentials,!x.json`。0.36.12。0.36.11 までは全 mode で deny)。残りの片が ask の形 (`*.py,!sub/.env`) は ask の行、全体の読みが ask の形 (`!*.py` / `!.env*`) は ask のまま | allow | allow | allow | allow | allow |
 | `glob` のブレースが閉じていない / 分岐が上限超 (`{.env,x` / `{a,b}`×9) | ask | ask | **allow** | ask | **allow** |
 | `patterns.txt` 読込失敗 | ask + stderr | ask | ask | ask | **deny** + stderr |
 | `path` の normalize 失敗 / handler 内例外 | ask | ask | ask | ask | **deny** |
@@ -721,7 +722,22 @@ handler と、`glob` は **Bash の operand glob と同じ三態** (deny /
 > 実測。リポジトリの root を走査する Grep は gitignore 済みの `.env` を返さなかった
 > ので、この形はディレクトリ走査より露出が大きい)。文字列全体を 1 つの glob とした
 > ときの deny と ask も和に入れる (`credentials,a.json` は片では当たらないが deny の
-> まま、`!.env` 単独も deny のまま) ので、0.36.8 の deny と ask は外れない。
+> まま) ので、0.36.8 の deny と ask は外れない。ただし除外の片だけで当たった deny は
+> 除く (次の段落)。
+>
+> **除外の片だけで当たる全体の読みは deny にしない** (0.36.12): 0.36.11 までは、文字列
+> 全体の読みが `!.env` を `*.env` に当たる名前と読み、`!.env` 単独・`a.txt,!.env`・
+> `!**/.env`・`!x.pem` が全 mode で deny、除外の案内も `!!.env` を勧めていた。ripgrep の
+> `--glob '!x'` は x を検索から外す指定で、検索対象を足さない。全体の読みが deny のときは、
+> 除外の片をその直前の区切りと一緒に除いた文字列 (`a.txt,!.env` → `a.txt`) で全体の読みを
+> やり直し、空なら名前として判定しない。除いても当たる形 (`credentials,!x,a.json` →
+> `credentials,a.json`) は deny のままで、文面と除外の案内は除いた後の形を名指す (`!` で
+> 始まらないので `!!` を勧めない)。全体の読みが ask の形 (`!*.py` / `a.txt,!*.py`) は
+> 0.36.11 と同じ ask (外したのは deny だけ)。rg 16.0.0 の実測: 0.36.11 で deny・0.36.12 で
+> deny でなくなる 8,174 の glob を、`--hidden` の有無と `.gitignore` の有無の 4 通りで流し、
+> どれも「除外の片を除いた文字列の片だけで検索したとき」に返るファイルの部分集合だった
+> (除いた後が空なら `--glob` の無い走査 = ディレクトリ走査と同じ。`!.env` と `a.txt,!.env`
+> は `.env` を返さない)。
 >
 > **片は ripgrep と同じくエスケープを解いた形でも読む** (0.36.10): ripgrep は
 > macOS / Linux で `\x` を「x そのもの」と読む (rg 16.0.0 実測: `--glob '\.npmrc'` /
@@ -781,7 +797,8 @@ handler と、`glob` は **Bash の operand glob と同じ三態** (deny /
 > テスト: `tests/test_grep_handler.py` (判定。`TestGrepPath` /
 > `TestGrepPathAsCliExpands` /
 > `TestGrepGlob::test_wildcard_glob_is_ask_or_allow` /
-> `TestGrepGlobBraces` / `TestGrepGlobSplitLikeCli` / `TestGrepGlobEscapes`) / `tests/test_e2e.py::TestE2EGrepHandler`
+> `TestGrepGlobBraces` / `TestGrepGlobSplitLikeCli` / `TestGrepGlobExclusionsOnly` /
+> `TestGrepGlobEscapes`) / `tests/test_e2e.py::TestE2EGrepHandler`
 > (`__main__` dispatch と `hooks.json` の matcher 登録)。
 
 ## Stop handler

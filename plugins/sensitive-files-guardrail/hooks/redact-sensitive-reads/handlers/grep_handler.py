@@ -29,6 +29,9 @@ Grep が実際に呼ばれるのは Windows 既定 / ``--tools`` ``--allowedTool
   同じ deny)
 - 片は ripgrep と同じくバックスラッシュのエスケープを解いた形でも判定する (0.36.10。
   POSIX のみ。``"\\.npmrc"`` は ``.npmrc`` と、``"*\\.env"`` は ``*.env`` と同じ deny)
+- ``!`` で始まる片は ripgrep の除外で検索対象を足さないので判定しない。文字列全体の
+  読みの deny も、除外の片を除くと当たらないものは外す (0.36.12。``"!.env"`` /
+  ``"a.txt,!.env"`` は allow)
 - 内部例外は ``__main__`` の catch-all が ``ask_or_deny`` に倒す
 
 **``ask`` を作らないのはディレクトリ走査だけ** (0.34.0 のマージ前レビュー
@@ -109,6 +112,8 @@ from core.safepath import _JS_TRIM_CHARS, classify, expand_like_cli, normalize
 # code point を総当たりして一致を確かめた)。Python の ``\s`` は集合が違う
 # (U+FEFF を含まず、U+001C〜U+001F / U+0085 を含む) ので使わない
 _CLI_GLOB_SPACE_RE = re.compile("[" + re.escape(_JS_TRIM_CHARS) + "]+")
+# 片と片の間に来うる文字 (空白とカンマ)。除外の片を除いた文字列の前後を落とすのに使う
+_CLI_GLOB_SEPARATORS = _JS_TRIM_CHARS + ","
 
 # 波括弧を含む片をカンマで分けるときの走査 (CLI 2.1.334 の Grep 本体の正規表現を
 # そのまま写した)。1 つの一致を 1 単位として読み、``{`` / ``}`` / ``,`` の単独の
@@ -261,6 +266,34 @@ def _unescape_like_rg(piece: str, *, windows: bool = os.name == "nt") -> str:
     return "".join(out)
 
 
+def _without_exclusions(
+    glob: str, *, windows: bool = os.name == "nt"
+) -> str | None:
+    """``glob`` から除外の片 (``!`` で始まる片) を除いた文字列 (0.36.12)。
+
+    除外の片が無ければ ``None``。除外の片は、その直前の区切り (空白とカンマ) と
+    一緒に除き、最後に前後の区切りを落とす (``"a.txt,!.env"`` → ``"a.txt"``、
+    ``"!.env,credentials,a.json"`` → ``"credentials,a.json"``、``"!.env"`` → ``""``)。
+    残りの片の間の区切りは書いたまま残す (片をまたいで当たる利用者の rule の読みを
+    変えないため)。
+
+    片は ``_split_like_cli`` の片をそのまま使い、位置は前から順に探す。片と片の間は
+    区切り (空白とカンマ) だけで、片は区切りの文字で始まらないので、前の片の終わり
+    から探した最初の一致が、その片の位置になる。
+    """
+    pieces = _split_like_cli(glob, windows=windows)
+    if not any(p.startswith("!") for p in pieces):
+        return None
+    out: list[str] = []
+    pos = 0
+    for piece in pieces:
+        start = glob.index(piece, pos)
+        if not piece.startswith("!"):
+            out.append(glob[pos : start + len(piece)])
+        pos = start + len(piece)
+    return "".join(out).strip(_CLI_GLOB_SEPARATORS)
+
+
 def _glob_verdict(
     glob: str, rules: list[tuple[str, bool]]
 ) -> tuple[str, str]:
@@ -277,8 +310,14 @@ def _glob_verdict(
     検索されないが、旧版の deny を外さないために deny のまま残す。
 
     ``!`` で始まる片は ripgrep の除外 (``--glob '!x'``) で検索対象を足さないので、
-    片としては判定せず、全体の読みだけが見る (``"*.py,!.env"`` は 0.36.8 と同じ
-    ask、``"!.env"`` 単独は 0.36.8 と同じ deny)。
+    片としては判定しない (``"*.py,!.env"`` は 0.36.8 と同じ ask)。全体の読みの
+    deny も、除外の片だけで当たったものは外す (0.36.12)。全体の読みが deny のときは、
+    除外の片を除いた文字列 (``_without_exclusions``) で全体の読みをやり直し、その
+    結論を採る。``"!.env"`` / ``"a.txt,!.env"`` は除外の片を除くと ``""`` /
+    ``"a.txt"`` で当たらないので allow、``"credentials,!x,a.json"`` は
+    ``"credentials,a.json"`` が当たるので deny のまま (文面は除いた後の形を名指す。
+    除いた後の形は ``!`` で始まらないので、除外の案内が ``!!`` を勧めない)。
+    全体の読みが pause のとき・除外の片が無いときは 0.36.11 と同じ読み。
 
     片は ripgrep がエスケープを解いた形 (``_unescape_like_rg``) でも判定する
     (0.36.10。``\\.npmrc`` は ``.npmrc`` と同じ deny)。解く前の形の判定 (0.36.9) も
@@ -300,8 +339,16 @@ def _glob_verdict(
             if v == "pause":
                 verdict = "pause"
     whole = _one_glob_verdict(glob, rules)
+    whole_target = glob
     if whole == "deny":
-        return "deny", glob
+        # 除外の片だけで当たった deny は外す (0.36.12)。除外の片を除いた文字列で
+        # 全体の読みをやり直す。空なら名前として判定しない
+        rest = _without_exclusions(glob)
+        if rest is not None:
+            whole = _one_glob_verdict(rest, rules) if rest else "allow"
+            whole_target = rest
+    if whole == "deny":
+        return "deny", whole_target
     if whole == "pause":
         verdict = "pause"
     return verdict, glob
