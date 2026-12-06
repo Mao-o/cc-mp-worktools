@@ -223,6 +223,11 @@ details.ansgrp > summary.hasfail, details.ansgrp > summary.hasfail h2.sec, detai
 details.snz > summary.hasfail, details.snz > summary.hasfail h2.sec, details.ni > summary.hasfail, details.ni > summary.hasfail h2.sec { color: var(--warn); }
 .snz .head .pj, .ni .head .pj { display: block; }
 .empty { color: var(--muted); padding: 24px 0; text-align: center; }
+.emptyinfo { color: var(--muted); text-align: center; font-size: 14px; padding-bottom: 24px; overflow-wrap: anywhere; }
+.emptyinfo .projlist { list-style: none; margin: 0 0 12px; padding: 0; display: grid; gap: 4px; }
+.emptyinfo .mark { margin-left: 8px; font-size: 13px; }
+.emptyinfo .mark.bad { color: var(--warn); }
+.emptyinfo .howto { margin: 0; }
 .banner { background: var(--panel); border: 1px solid var(--warn); color: var(--warn); border-radius: var(--radius); padding: 10px 14px; margin-top: 14px; overflow-wrap: anywhere; }
 /* 消える: 高さを畳みながら薄くして横へ。現れる: 高さを 0 から広げながら上から下りてくる。
    畳みかけのカードが戻るときは、同じ遷移を逆向きに辿る。失敗で戻ったカードは .failed の枠が残り、一瞬 .flash で光る */
@@ -241,7 +246,10 @@ details.snz > summary.hasfail, details.snz > summary.hasfail h2.sec, details.ni 
   background: var(--toast-bg); color: var(--ink); border: 1px solid var(--toast-line); border-left: 4px solid var(--warn); border-radius: 8px;
   padding: 10px 8px 10px 14px; box-shadow: 0 6px 20px var(--toast-shadow); font-size: 14px; animation: toast-in .25s ease-out; }
 .toast.ok { border-left-color: var(--rec); }
-.toast .toast-msg { flex: 1; min-width: 0; }
+/* 同時に 3 つ (TOAST_MAX) 出ても画面の高さに収まるよう、1 つの文の高さを (画面の高さ - 上下の余白と隙間 48px) / 3 - トーストの枠と余白 22px に抑える。
+   長い文は中でスクロールし、「取り消す」「閉じる」のボタンは常に画面の中に残る。画面が低すぎても 1 行分は残す */
+.toast .toast-msg { flex: 1; min-width: 0; max-height: max(1.5em, calc((100vh - 48px) / 3 - 22px)); overflow-y: auto; }
+@supports (height: 100dvh) { .toast .toast-msg { max-height: max(1.5em, calc((100dvh - 48px) / 3 - 22px)); } }
 .toast .toast-act { flex: none; align-self: center; background: none; color: var(--accent); border: 1px solid var(--toast-line); border-radius: 6px;
   font: inherit; font-size: 13px; font-weight: 700; padding: 2px 10px; cursor: pointer; }
 .toast .toast-x { flex: none; background: none; border: 0; color: var(--muted); font: inherit; font-size: 18px; line-height: 1; padding: 0 6px; cursor: pointer; }
@@ -1315,6 +1323,27 @@ filterBox.addEventListener("submit", e => e.preventDefault());   // 検索欄で
 // 読めなかったプロジェクトのバナーの文 (全体の表示では、頭にプロジェクトの名前を付ける)
 const bannerText = p => `読めませんでした (${p.okAt ? `最後に読めたのは ${hhmm(p.okAt)}。` : ""}自動で読み直します): ${p.error}`;
 
+// 判断待ちも回答済みも無いときの案内: 登録したプロジェクトの名前 (読めない・書き込めないものには印) と、判断待ちの出し方の 1 行。
+// 同じ内容なら作り直さない (15 秒ごとの読み直しで要素を入れ替えない)
+let emptyInfoEl = null, emptyInfoSig = "";
+function syncEmptyInfo() {
+  const projs = lastData.projects.map(p => ({ path: p.path, name: p.name, ok: p.ok, writable: p.writable !== false }));
+  const sig = JSON.stringify(projs);
+  if (!emptyInfoEl) emptyInfoEl = el("div", { class: "emptyinfo" });
+  if (sig !== emptyInfoSig) {
+    emptyInfoSig = sig;
+    const ul = el("ul", { class: "projlist", "aria-label": "登録したプロジェクト" });
+    for (const p of projs) {
+      const li = el("li", { title: p.path }, el("span", { class: "pn" }, p.name));
+      if (!p.ok) li.append(el("span", { class: "mark bad" }, "読めませんでした"));
+      else if (!p.writable) li.append(el("span", { class: "mark ro" }, "読み取りのみ (画面からは回答できません)"));
+      ul.append(li);
+    }
+    emptyInfoEl.replaceChildren(ul, el("p", { class: "howto" }, "チケットに human ラベルを付けると、ここに出ます (問いの書き方は README の「問いの書き方」)"));
+  }
+  return emptyInfoEl;
+}
+
 function render() {
   if (!lastData) return false;
   const main = document.getElementById("main");
@@ -1489,7 +1518,9 @@ function render() {
   emptyNote.textContent = filterActive() && anyItems ? "絞り込みに合うものはありません (解除すると全件に戻ります)" : `判断待ちはありません (登録 ${lastData.projects.length} プロジェクト)`;
   idleNote.textContent = `ほか ${idle} プロジェクトは判断待ちなし`;
   const busy = projEls.length > 0;
-  place(main, [busy ? null : emptyNote, ...projEls, busy && idle && !filterActive() ? idleNote : null, niEls ? niBox.el : null,
+  // 判断待ちも回答済みも出していない (絞り込みなし) ときは、見ているプロジェクトと次の一手を出す
+  const emptyInfo = shownProjects === 0 && !filterActive() && lastData.projects.length ? syncEmptyInfo() : null;
+  place(main, [busy ? null : emptyNote, ...projEls, emptyInfo, busy && idle && !filterActive() ? idleNote : null, niEls ? niBox.el : null,
     snzEls ? snzBox.el : null]);
   syncFilterBar(total, visible);
   // 目次の帯: 判断待ち・回答済みが無くなった (送信中を除いて)・データから消えたプロジェクトのチップは、見出しを畳み終わるのを待たずに外す。
@@ -1804,7 +1835,7 @@ function normalize(raw, prev) {
       return x;
     };
     const keep = !p.ok && old;
-    return { path: p.path, name, ok: !!p.ok, error: p.error,
+    return { path: p.path, name, ok: !!p.ok, error: p.error, writable,
       okAt: p.ok ? Date.now() : (old && old.okAt) || null,         // このプロジェクトを最後に読めた時刻 (一度も読めていなければ null)
       human: keep ? old.human : p.human.map(conv(sigQ)), answered: keep ? old.answered : p.answered.map(conv(sigA)),
       snoozed: keep ? old.snoozed : (p.snoozed || []).map(conv(sigS)),

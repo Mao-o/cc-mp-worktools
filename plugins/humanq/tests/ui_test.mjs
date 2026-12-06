@@ -608,6 +608,76 @@ test("押した直後に h3 の件数・空の見出し・「判断待ちはあ�
   });
 });
 
+// ---- 5b. 判断待ちが 0 件のときの案内 ----------------------------------------------------------
+
+const infoItems = page => page.locator(".emptyinfo .projlist li");
+
+test("判断待ちも回答済みも 0 件なら、登録したプロジェクトの名前を並べ、読めないもの・書き込めないものに印を付け、human ラベルの案内を出す", async () => {
+  const s = new Script([proj(P1, []), proj(P2, [], [], false), { ...proj("/work/gamma", []), writable: false }]);
+  await withPage(s, async page => {
+    assert.equal(await infoItems(page).count(), 3);
+    const rows = await infoItems(page).allInnerTexts();
+    assert.equal(rows.length, 3);
+    assert.equal(rows[0].trim(), "alpha", "読めて書き込めるものに印が付いた");
+    assert.match(rows[1], /^beta\s*読めませんでした$/, "ok:false に印が無い");
+    assert.match(rows[2], /^gamma\s*読み取りのみ/, "writable:false に印が無い");
+    assert.equal(await infoItems(page).nth(1).locator(".mark.bad").count(), 1);
+    assert.equal(await page.locator(".emptyinfo .howto").innerText(),
+      "チケットに human ラベルを付けると、ここに出ます (問いの書き方は README の「問いの書き方」)");
+    // 同じデータの読み直しで、要素を入れ替えない
+    const h = await infoItems(page).nth(1).elementHandle();
+    const itemsBefore = s.itemsCount;
+    await page.evaluate(() => load());
+    await waitFor(() => s.itemsCount > itemsBefore, 3000, "読み直し");
+    await page.waitForTimeout(150);
+    assert.ok(await h.evaluate(e => e.isConnected), "読み直しで一覧が作り直された");
+  });
+});
+
+test("読めないプロジェクトだけのときも、プロジェクトの名前と印と案内が出る (バナーの見出しとは別に)", async () => {
+  const s = new Script([proj(P1, [], [], false)]);
+  await withPage(s, async page => {
+    assert.equal(await infoItems(page).count(), 1);
+    assert.match(await infoItems(page).first().innerText(), /^alpha\s*読めませんでした$/);
+    assert.equal(await page.locator(".emptyinfo .howto").count(), 1);
+  });
+});
+
+test("判断待ちか回答済みが 1 件でもあれば、プロジェクトの一覧と案内は出ず、「ほか N プロジェクトは判断待ちなし」は今のまま", async () => {
+  const s = new Script([proj(P1, [item("t-A1")]), proj(P2, [])]);
+  await withPage(s, async page => {
+    assert.equal(await page.locator(".emptyinfo").count(), 0, "1 件あるのに一覧が出ている");
+    assert.equal(await page.locator(".empty").textContent(), "ほか 1 プロジェクトは判断待ちなし");
+  });
+  // 回答済みだけでも出ない
+  const s2 = new Script([proj(P1, [], [answeredItem("t-A1")]), proj(P2, [])]);
+  await withPage(s2, async page => {
+    assert.equal(await page.locator(".emptyinfo").count(), 0, "回答済みがあるのに一覧が出ている");
+  });
+});
+
+test("絞り込みで全部隠れたときは「絞り込みに合うものはありません」だけで、プロジェクトの一覧と案内は出ない", async () => {
+  const s = manyScript();
+  await withPage(s, async page => {
+    await page.fill("#fq", "zzz-none");
+    assert.match(await page.locator("#main .empty").innerText(), /絞り込みに合う/);
+    assert.equal(await page.locator(".emptyinfo").count(), 0, "絞り込みで隠れただけなのに案内が出ている");
+  });
+});
+
+test("最後の判断待ちに答えると案内が出て、判断待ちが戻ると消える。登録が 0 件なら出さない", async () => {
+  const s = new Script([proj(P1, [item("t-A1")], [])]);
+  await withPage(s, async page => {
+    assert.equal(await page.locator(".emptyinfo").count(), 0);
+    s.hold("answer");
+    await answerFirst(page, "t-A1");
+    await waitFor(async () => (await page.locator(".emptyinfo").count()) === 1, 3000, "案内が出る");
+  });
+  await withPage(new Script([]), async page => {
+    assert.equal(await page.locator(".emptyinfo").count(), 0, "登録が無いのに一覧が出ている");
+  });
+});
+
 // ---- 6. サーバーの入れ替え ----------------------------------------------------------------------
 
 test("403 token で再読み込みの案内が出て、下書きが再読み込みの後も残る", async () => {
@@ -1548,6 +1618,40 @@ test("幅 641・高さ 500・スクロールバー 15px で最長の知らせを
     assert.equal(await page.locator("#toasts .toast").count(), 3, "残ったトーストが 3 つでない");
     assert.equal(await okToasts(page).count(), 3, "残ったのが新しい成功の知らせ 3 つでない");
   }, { viewport: { width: 641, height: 500 } }, null, sbBrowser);
+});
+
+test("最長の失敗の知らせを 3 つ出しても、低い画面 (高さ 400〜200・幅 641〜700・375) でトーストのボタンが全部画面の中にあり、長い文は中でスクロールする", async () => {
+  // 失敗の知らせの最長: 題 24 字 + 長い ID + 取り消しの失敗の文面 (STALE_MSG) と、120 字に切った原因 + 「カードを戻しました」
+  const s = new Script([]);
+  await withPage(s, async page => {
+    await page.evaluate(() => Object.defineProperty(document, "hidden", { configurable: true, get: () => true }));   // 表示時間で消さない
+    const cases = [[641, 400], [669, 400], [700, 300], [641, 250], [641, 200], [375, 400], [375, 250]];
+    let clipped = 0;
+    for (const [w, h] of cases) {
+      await page.setViewportSize({ width: w, height: h });
+      await page.evaluate(([stale, k]) => {
+        for (const t of document.querySelectorAll("#toasts .toast .toast-x")) t.click();
+        const label = id => `「${"あ".repeat(23)}…」(bd_092a232e-${id})`;
+        toast(`${label("aaaaaaa" + k)}: ${stale}`);
+        for (const id of ["bbbbbbb", "ccccccc"]) toast(`${label(id + k)}: ${"い".repeat(119)}…。カードを戻しました`);
+      }, [STALE_MSG, `${w}x${h}`]);
+      await waitFor(async () => (await page.locator("#toasts .toast:not(.out)").count()) === 3, 3000, `${w}x${h}: 3 つ出る`);
+      await waitFor(async () => (await page.locator("#toasts .toast.out").count()) === 0, 3000, "閉じたトーストが外れる");
+      const cw = await page.evaluate(() => document.documentElement.clientWidth);
+      const btns = await page.locator("#toasts .toast button").all();
+      assert.equal(btns.length, 3, `${w}x${h}: 3 つの閉じる`);
+      for (const b of btns) {
+        const r = await b.boundingBox();
+        assert.ok(r.x >= 0 && r.y >= 0 && r.x + r.width <= cw && r.y + r.height <= h, `${w}x${h}: トーストのボタン ${JSON.stringify(r)} が画面の外にある`);
+      }
+      // 文は切り捨てず、中でスクロールできる (内容は全部 DOM に残る)
+      assert.deepEqual(await page.locator("#toasts .toast-msg").evaluateAll(es => es.map(e => getComputedStyle(e).overflowY)), ["auto", "auto", "auto"],
+        `${w}x${h}: 長い文が中でスクロールできない (はみ出す)`);
+      clipped += await page.locator("#toasts .toast-msg").evaluateAll(es => es.filter(e => e.scrollHeight > e.clientHeight + 1).length);
+      assert.equal((await page.locator("#toasts .toast-msg").first().innerText()).includes("ほかで答え直されています"), true);
+    }
+    assert.ok(clipped > 0, "どの画面でも文が収まっていて、高さの制限を試せていない (台本の確かめ)");
+  }, { viewport: { width: 641, height: 400 } }, null, sbBrowser);
 });
 
 // ---- 0.7.0: 取り消しの照合 (回答の署名 asig) ------------------------------------------------------------
