@@ -956,6 +956,66 @@ class TestByteBudgetFlow(HookTestCase):
         )
 
 
+class _Killed(BaseException):
+    """hook のプロセスごと落ちたのと同じ (`except Exception` / `except OSError` を素通りする)。"""
+
+
+class TestFailedStopSurvivesKill(HookTestCase):
+    """全失敗・MIN_LINES 見送りの Stop が state の書き込みのどの直後に kill されても、claim した
+    a / b / c は pending か in-flight に残る (in-flight に残れば、claim の主が居なくなった後の
+    claim が回収する)。claim を外す書き込みと pending へ戻す書き込みが別だと、その間で落ちたときに
+    繰り越し (c) が消える。
+    """
+
+    def _live(self, session_id: str) -> set[str]:
+        path = os.path.join(
+            self.tmpdir, "post-implementation-review", "state", f"{session_id}.json"
+        )
+        with open(path) as f:
+            data = json.load(f)
+        live = set(data["pending"])
+        for entry in data["in_flight"].values():
+            live.update(entry.get("paths") or [])
+        return {os.path.basename(p) for p in live}
+
+    def _stop_killed_after(self, session_id: str, writes: int | None, result: str | None) -> int:
+        real = self.state.flock.rewrite
+        count = [0]
+
+        def rewrite(f, content):
+            real(f, content)
+            count[0] += 1
+            if count[0] == writes:
+                raise _Killed()
+
+        with mock.patch.object(self.state.flock, "rewrite", side_effect=rewrite):
+            try:
+                self.stop(session_id, result)
+            except _Killed:
+                pass
+        return count[0]
+
+    def _assert_no_loss_at_any_kill_point(self, result: str | None) -> None:
+        self.entry.MAX_REVIEW_PATHS = 2
+        for rel in ("a.py", "b.py", "c.py"):
+            self.edit("probe", rel, f"{rel} = 1\n")
+        total = self._stop_killed_after("probe", None, result)
+        for k in range(1, total + 1):
+            session_id = f"{SESSION_A}-{k}"
+            for rel in ("a.py", "b.py", "c.py"):
+                self.edit(session_id, rel, f"{rel} = 1\n")
+            self._stop_killed_after(session_id, k, result)
+            with self.subTest(killed_after_write=k):
+                self.assertEqual(self._live(session_id), {"a.py", "b.py", "c.py"})
+
+    def test_all_failed_stop(self):
+        self._assert_no_loss_at_any_kill_point(None)
+
+    def test_min_lines_skip(self):
+        os.environ["EXTERNAL_AI_POST_REVIEW_MIN_LINES"] = "100"
+        self._assert_no_loss_at_any_kill_point("REVIEW_CLEAN")
+
+
 class TestDisabledOrUnavailableSkipsGitAndState(HookTestCase):
     """無効化 / cursor 不在なら pre-tool・post-tool の先頭で
     即 return し、git status も state 書込も一切行わない。"""

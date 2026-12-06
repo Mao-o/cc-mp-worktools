@@ -11,7 +11,7 @@ version 据え置きで main に入った後続 commit はその version の節�
 
 ### 修正
 
-- `post-implementation-review`: 全部失敗した Stop と `EXTERNAL_AI_POST_REVIEW_MIN_LINES` で見送った Stop が、pending を claim 順と逆に戻していた。`MAX_REVIEW_PATHS=2` で a.py / b.py / c.py を編集すると、pending が `c.py, a.py, b.py` になっていた。上限超過分 (carried) を `restore_claim` より先に積んでいたため、`restore_claim` の `setdefault` で送ったパスが末尾に付いた。2 か所とも `restore_claim` を先に呼び、carried をその後ろに積む形にした (成功の経路と同じ `a.py, b.py, c.py` の順)。次の Stop で送るファイルの顔ぶれが入れ替わるだけで、データの欠損や繰り越しの取りこぼしは無かった
+- `post-implementation-review`: 全部失敗した Stop と `EXTERNAL_AI_POST_REVIEW_MIN_LINES` で見送った Stop が、pending を claim 順と逆に戻していた。`MAX_REVIEW_PATHS=2` で a.py / b.py / c.py を編集すると、pending が `c.py, a.py, b.py` になっていた。上限超過分 (carried) を `restore_claim` より先に積んでいたため、`restore_claim` の `setdefault` で送ったパスが末尾に付いた。2 か所とも、送ったパスと carried を claim 順に並べて 1 回の `restore_claim` で戻す形にした (成功の経路と同じ `a.py, b.py, c.py` の順)。claim を外す書き込みと pending へ戻す書き込みを分けないので、その間で kill されて繰り越しが消えることもない。次の Stop で送るファイルの顔ぶれが入れ替わるだけで、データの欠損や繰り越しの取りこぼしは無かった
 
 ### 削除
 
@@ -19,7 +19,7 @@ version 据え置きで main に入った後続 commit はその version の節�
 
 ### テスト
 
-- `post-implementation-review/tests/test_stop_flow.py`: 全失敗・MIN_LINES 見送りの 2 経路について、claim 順を保つことを確かめるテストを足した。既存の `test_cursor_failure_keeps_deferred_and_submitted_pending` は `sorted()` で比べていて順序の逆転を検出できなかったので、順序つきの比較にした
+- `post-implementation-review/tests/test_stop_flow.py`: 全失敗・MIN_LINES 見送りの 2 経路について、上限超過の繰り越しがあるときに claim 順を保つことを確かめるテストを足した (順序の逆転はこの 2 件が検出する)。既存の `test_cursor_failure_keeps_deferred_and_submitted_pending` も `sorted()` をやめて順序つきの比較にした (このテストは 2 ファイルとも送る形で carried が無いので、逆転はこのテストでは起きない)。全失敗・MIN_LINES 見送りの Stop が state のどの書き込みの直後に kill されても、claim したパスが pending か in-flight に残ることを確かめるテスト (`TestFailedStopSurvivesKill`) も足した
 - `post-implementation-review/tests/test_gitscan.py::TestWorktreeRoot::test_outside_repo_returns_none` と `exitplan-review/tests/test_cwd_flow.py::test_outside_git_repo_falls_back_to_none`: `TMPDIR` が git repo の中にあると、git が一時ディレクトリの親へ辿って repo を見つけ、「repo の外」の前提が崩れて落ちていた。一時ディレクトリを `GIT_CEILING_DIRECTORIES` に指定して、それより上を探させないようにした
 
 ## 0.18.5
