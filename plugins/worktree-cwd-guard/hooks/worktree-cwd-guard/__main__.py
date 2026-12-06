@@ -4,7 +4,7 @@
 
 対象:
 - Bash: 別 checkout を対象にした git の書き込み操作 (checkout / commit / reset など)
-- Write / Edit / NotebookEdit: 別 checkout 配下のファイルへの書き込み
+- Write / Edit / MultiEdit / NotebookEdit: 別 checkout 配下のファイルへの書き込み
 
 作業ディレクトリが main checkout や repo の外なら何もしない。行き先を静的に解決できない
 操作は止めずに注意だけ出す。
@@ -36,8 +36,10 @@ def _mode() -> str:
 def _allowed_roots() -> set[str]:
     # Windows では `/c/x` を Git Bash の読み (`C:\x`) でも読む。Bash の行き先を読むのと同じ和 (family.drive_spellings) で、
     # deny の行き先と同じ綴りで書いた root が一致しないことを防ぐ
+    # 要素の前後の空白 (`/a: /b` のように区切りの後ろに空白を置いた書き方) は落としてから読む。落とさないと
+    # 先頭の空白が相対パスの一部になり、今の場所の下の別の場所を指す。空白だけの要素は空と同じで、読まない
     raw = os.environ.get(ALLOW_ENV, "")
-    return {norm(s) for p in raw.split(os.pathsep) if p.strip() for s in drive_spellings(p)}
+    return {norm(s) for p in (e.strip() for e in raw.split(os.pathsep)) if p for s in drive_spellings(p)}
 
 
 def _out(decision: str | None, text: str) -> dict:
