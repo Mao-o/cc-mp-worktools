@@ -40,7 +40,13 @@ def walk(reading: Reading | List, into=INTO_ALL) -> list[Visit]:
     """
     out: list[Visit] = []
     tree = reading.tree if isinstance(reading, Reading) else reading
-    _list(tree, (), frozenset(into), out)
+    if not isinstance(tree, List):
+        return out
+    try:
+        kinds = frozenset(into)
+    except TypeError:
+        kinds = INTO_ALL
+    _list(tree, (), kinds, out)
     return out
 
 
@@ -84,13 +90,14 @@ def _pipeline(p: Pipeline, op: str | None, bg: bool, path: tuple[str, ...], into
 
 
 def _compound(c: Compound, path: tuple[str, ...], into: frozenset, out: list[Visit]) -> None:
+    # 複合コマンドでは、リダイレクトの先の置換が最初に実行される (`for x in $(a); do b; done >$(c)` は c → a → b)
+    _redirects(c.redirects, path, into, out)
     for w in c.words:
         _word(w, path, into, out)
     if c.kind in into:
         sub = path + (c.kind,)
         for body in c.body:
             _list(body, sub, into, out)
-    _redirects(c.redirects, path, into, out)
 
 
 def _redirects(redirects: tuple[Redirect, ...], path: tuple[str, ...], into: frozenset,

@@ -1,6 +1,7 @@
 """入口: read / read_all。"""
 from __future__ import annotations
 
+import gc
 from dataclasses import replace
 
 from ._parse import Parser
@@ -25,12 +26,19 @@ def read(command: str, dialect: str = BASH32) -> Reading:
         command = ""
     if dialect not in DIALECTS:
         dialect = BASH32
+    # 木は小さな値を大量に作る。読みの間に循環参照の回収が何度も走ると、長い入力で時間が 2〜3 倍になる
+    # (木に循環は無いので、回収するものも無い)。読みの間だけ止め、止める前の状態に戻す
+    collecting = gc.isenabled()
+    gc.disable()
     try:
         return _parse(command, dialect)
     except RecursionError:
         reason = TOO_DEEP
     except Exception:  # 例外を投げない契約の受け皿。ここに来るのは shellread の誤り
         reason = UNPARSED
+    finally:
+        if collecting:
+            gc.enable()
     return Reading(dialect, (dialect,), List(()), (Mark(reason, Span(0, len(command))),), (), command)
 
 
@@ -40,9 +48,16 @@ def read_all(command: str) -> tuple[Reading, ...]:
     違うときは 2 つを返し、両方に `dialect-split` の印 (最初に違う最上位のコマンドから末尾まで) を付ける。
     和を取るか片方を使うかは呼び側が決める。
     """
-    a = read(command, BASH32)
-    b = read(command, ZSH)
-    if a.tree == b.tree and a.marks == b.marks:
+    collecting = gc.isenabled()
+    gc.disable()   # 2 つ目の読みと木の比較の間も止めておく (read と同じ理由)
+    try:
+        a = read(command, BASH32)
+        b = read(command, ZSH)
+        same = a.tree == b.tree and a.marks == b.marks
+    finally:
+        if collecting:
+            gc.enable()
+    if same:
         return (replace(a, dialects=DIALECTS),)
     start = len(command)
     ia, ib = a.tree.items, b.tree.items

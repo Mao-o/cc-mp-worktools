@@ -24,6 +24,13 @@ usage: python3 check.py [records.jsonl] [--show N]
 - どの型にも当たらない起動は、その名前が「読んでいない範囲」の印の中に現れていれば、印が説明した起動
   として数える (違反ではない)。現れていなければ違反で、上の性質 3 → 2 → 1 の順に分類する
 
+照合が甘くなる箇所 (数えて出す。違反を隠しうるので、件数が増えたら中身を見る):
+
+- コマンド語が静的に決まらない単純コマンドの型は、先頭がどの名前の起動にも当たる
+- 引数が静的に決まらない `eval` のある行は、対応しない起動を全部許す
+- 印が説明したかどうかは名前で見るので、印の範囲に同じ名前があれば、別の場所の同名の起動も許す
+- 値がコードとして評価される形 (zsh の `${(e)x}`、変数の値に添字の置換を入れた算術) は、コーパスに入れていない
+
 違反 0 件は、全部の行に印を付ければ満たせてしまう。そこで、印の付き方も数えて出す (理由ごとの行数、
 印が 1 つも無い行の割合、印が説明した起動の数) ほか、特別な文法の無い行に印が無いこと
 (`plain_marked`) も合格の条件にする。
@@ -246,14 +253,23 @@ def check_row(cmd, shell, result, reading=None):
     nonexec, holes = nonexec_spans(reading)
     static_heads = {p[0] for p in pats if p[0] is not None}
     violations, excused = [], []
-    matched = 0
+    matched = wild = 0
+    joined = "\\\n" in cmd
     for name, argv, _cwd, _env in result["runs"]:
         argv = [a.replace("<W>", WORLD) for a in argv]
-        if any(matches(p, name, argv) for p in pats):
+        hit = [p for p in pats if matches(p, name, argv)]
+        if hit:
             matched += 1
+            wild += all(p[0] is None for p in hit)
             continue
         occ = _occurrences(cmd, name)
-        why = next((r for a, b, r in unread if any(a <= o < b for o in occ)), None)
+        # 名前が行の継続で割れて書かれていることがある (`q\<改行>a`)。印の範囲は、継続を取り除いた文字列でも探す
+        why = next((r for a, b, r in unread if any(a <= o < b for o in occ)
+                    or (joined and _occurrences(cmd[a:b].replace("\\\n", ""), name))), None)
+        if why is None and shell == "zsh" and name in ("cat", "more") and not argv:
+            # zsh はコマンド語の無いリダイレクトで NULLCMD (cat・more) を起動する。名前は文字列に現れないので、
+            # 読んでいない範囲にリダイレクトの記号があれば、その印が説明したものとして数える
+            why = next((r for a, b, r in unread if "<" in cmd[a:b] or ">" in cmd[a:b]), None)
         if why is not None:
             excused.append((why, name, argv))
             continue
@@ -267,7 +283,8 @@ def check_row(cmd, shell, result, reading=None):
         else:
             prop = 1
         violations.append((prop, name, argv))
-    return {"violations": violations, "excused": excused, "matched": matched, "reading": reading,
+    return {"violations": violations, "excused": excused, "matched": matched, "wild": wild,
+            "dynamic_eval": dynamic_eval, "reading": reading,
             "patterns": pats, "extra": _extra(reading, shell, result, pats)}
 
 
@@ -275,6 +292,8 @@ def _extra(reading, shell, result, pats):
     """補助の性質 4: 条件の付かない位置の静的な単純コマンドのうち、起動されなかったもの。"""
     if result["syn"] or result["err"] or result["rc"] != 0 or reading.marks:
         return []   # シェルが何か文句を言った行は、後ろのコマンドを走らせていないことがある
+    if "${" in reading.source:
+        return []   # `${x:-$(cmd)}` などの中の置換は、変数の値しだいで走らない (文法では決まらない)
     visits = sr.walk(reading)
     heads = {v.simple.words[0].value for v in visits if v.simple.words}
     if heads & FLOW_BUILTINS or any(m in heads for m in MODIFIERS[shell]):
@@ -313,7 +332,7 @@ def run(rows, results):
         "rows": len(rows), "refused": 0, "timeout": Counter(), "checked": Counter(), "launches": Counter(),
         "matched": Counter(), "excused": Counter(), "violations": [], "extra": [], "plain_marked": [],
         "marks": Counter(), "unmarked": Counter(), "unread_rows": Counter(), "syntax": Counter(),
-        "plain_rows": 0,
+        "plain_rows": 0, "wild": Counter(), "eval_rows": Counter(),
     }
     for row in rows:
         res = results.get(row["id"])
@@ -333,6 +352,8 @@ def run(rows, results):
             summary["checked"][shell] += 1
             summary["launches"][shell] += len(result["runs"])
             summary["matched"][shell] += got["matched"]
+            summary["wild"][shell] += got["wild"]
+            summary["eval_rows"][shell] += got["dynamic_eval"]
             for why, name, argv in got["excused"]:
                 summary["excused"][(shell, why)] += 1
             for prop, name, argv in got["violations"]:
@@ -365,6 +386,9 @@ def report(summary, show=20):
             f"{summary['unread_rows'][shell]} ({100 * summary['unread_rows'][shell] / max(n, 1):.1f}%)")
     lines.append("印が説明した起動 (シェル, 理由): " + ", ".join(
         f"{s}/{w}={n}" for (s, w), n in sorted(summary["excused"].items())) or "なし")
+    lines.append("照合が甘くなる箇所 (参考): 動的なコマンド語の型にしか当たらなかった起動 " + ", ".join(
+        f"{s}={summary['wild'][s]}" for s in records.SHELL_KEYS) + " / 中身の決まらない eval のある行 " + ", ".join(
+        f"{s}={summary['eval_rows'][s]}" for s in records.SHELL_KEYS))
     lines.append("印のある行数 (シェル, 理由): " + ", ".join(
         f"{s}/{r}={n}" for (s, r), n in sorted(summary["marks"].items())))
     lines.append("読みが止まったか × シェルが構文エラーを出したか: " + ", ".join(

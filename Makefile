@@ -1,4 +1,4 @@
-# 全 plugin の validate/lint/test/clean をローカルから 1 コマンドで実行するための
+# 全 plugin と共有部品 (shared/) の validate/lint/test/clean をローカルから 1 コマンドで実行するための
 # 開発者向けショートカット。test は CI (.github/workflows/validate.yml) と
 # 同じ scripts/test-all.sh を呼ぶため、列挙ロジックの二重管理を避けている。
 .PHONY: validate lint test clean
@@ -16,6 +16,7 @@ validate:
 	python3 scripts/check_codex_manifest_version.py
 	python3 scripts/check_marketplace_entry_sync.py
 	python3 scripts/check_skill_allowed_tools.py
+	python3 scripts/check_shellread_sync.py
 	python3 -m unittest discover -s scripts/tests
 
 lint:

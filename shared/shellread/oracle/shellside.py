@@ -54,14 +54,32 @@ TIMEOUT = 10
 KEEP_FD = 197  # シェルと子に継がせる pipe の書き込み側。背景の起動が書き終わるのを待つのに使う
 
 # 記録に残さない env (シェルが勝手に付けるもの・道具のもの)
-NOISE_ENV = {"_", "SHLVL", "PWD", "OLDPWD", "LOGNAME", "USER", LOG_VAR, "__CF_USER_TEXT_ENCODING"}
+NOISE_ENV = {"_", "SHLVL", "PWD", "OLDPWD", "LOGNAME", "USER", LOG_VAR, "__CF_USER_TEXT_ENCODING", "TMPPREFIX",
+             "TMPDIR"}
+# 走らせた機械の値がそのまま出る env。値が機械のものと同じなら、記録には置き換えた文字列を書く
+# (zsh は `USERNAME=…` の代入を受け付けず、ログイン名を export する。`UID`・`EUID` も同じ)
+MACHINE_ENV = {"USERNAME": "<USER>", "UID": "<UID>", "EUID": "<UID>"}
+
+
+def machine_values() -> dict[str, str]:
+    out = {"UID": str(os.getuid()), "EUID": str(os.geteuid())}
+    try:
+        import pwd
+        out["USERNAME"] = pwd.getpwuid(os.getuid()).pw_name
+    except (ImportError, KeyError):
+        pass
+    return out
+
+
 # 文字列に現れなくても置く名前 (zsh はコマンド語の無いリダイレクトで cat / more を起動する)
 EXTRA_NAMES = ("cat", "more", "sh", "bash", "zsh", "env", "sudo", "xargs", "nohup", "nice")
 NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
 # 走らせない行: プロセスや端末に触る組み込み
 REFUSE_RE = re.compile(r"(?<![\w-])(kill|killall|trap|ulimit|suspend|logout|bg|fg|disown|fc|bindkey|stty|zmodload|"
                        r"enable|limit|sched|vared|zle|ztcp|zsocket|zpty|coproc)(?![\w-])")
-ABS_RE = re.compile(r"(?<![\w.<>/$})~`-])/[A-Za-z0-9_.-]")
+ABS_RE = re.compile(r"(?<![\w.<>/$})~`:*?\]-])/")
+# zsh が `=(…)` で作る一時ファイルの名前 (末尾が乱数)
+ZSH_TMP_RE = re.compile(r"(/tmp/zsh)[A-Za-z0-9]+")
 # リダイレクトの先が、絶対パスか置換で始まる行 (置換が空になると絶対パスになる)
 REDIR_ABS_RE = re.compile(r"[<>][&|!]?[ \t]*[\"']?(?:/|\$\(|`)")
 SYNTAX_RE = re.compile(r"syntax error|parse error|unmatched|unexpected EOF|unexpected end of file")
@@ -123,7 +141,8 @@ class World:
         self.bin = os.path.join(self.root, "bin")
         self.logdir = os.path.join(self.root, "log")
         self.log = os.path.join(self.logdir, "run")
-        for d in (self.project, self.home, self.bin, self.logdir):
+        self.tmp = os.path.join(self.root, "tmp")
+        for d in (self.project, self.home, self.bin, self.logdir, self.tmp):
             os.makedirs(d, exist_ok=True)
         fake = os.path.join(self.bin, "._fake")
         with open(fake, "w", encoding="utf-8") as f:
@@ -165,7 +184,7 @@ class World:
                 pass
 
     def short(self, s):
-        return s.replace(self.root, "<W>")
+        return ZSH_TMP_RE.sub(r"\1*", s.replace(self.root, "<W>"))
 
 
 def _parse_log(text):
@@ -223,11 +242,15 @@ def run_shell(world, shell, cmd, env):
             continue
         name, pwd, args, cenv = _parse_log(text)
         delta = {}
+        mine = machine_values()
         for k in sorted(set(cenv) | set(env)):
             if k in NOISE_ENV:
                 continue
             if cenv.get(k) != env.get(k):
-                delta[k] = world.short(cenv[k]) if k in cenv else None
+                if k in cenv and cenv[k] == mine.get(k):
+                    delta[k] = MACHINE_ENV[k]
+                else:
+                    delta[k] = world.short(cenv[k]) if k in cenv else None
         runs.append([name, [world.short(a) for a in args], world.short(pwd), delta])
     runs.sort(key=lambda x: json.dumps(x, ensure_ascii=True, sort_keys=True))
     text = err.decode("utf-8", errors="replace")
@@ -241,7 +264,8 @@ def run_row(world, row):
     why = refuse(cmd, world.root)
     if why:
         return {"refuse": why}
-    env = {"PATH": world.bin, "HOME": world.home, LOG_VAR: world.log}
+    env = {"PATH": world.bin, "HOME": world.home, LOG_VAR: world.log,
+           "TMPPREFIX": os.path.join(world.tmp, "zsh"), "TMPDIR": world.tmp}
     for key in ("launch", "shellvars"):
         env.update({k: v.replace("{W}", world.root) for k, v in (row.get(key) or {}).items()})
     return {name: run_shell(world, name, cmd, env) for name in SHELLS}

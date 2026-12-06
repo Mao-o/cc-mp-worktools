@@ -63,7 +63,8 @@ class Peeled:
     layers: 剥がした層 (外側から)
     stopped: 剥がすのをやめた理由。None は「wrapper でない語に着いた」
              "dynamic" (語が静的に決まらない) / "stop-option" / "unknown-option" / "no-command"
-             (wrapper の後ろにコマンドが無い) / "shell-string" (文字列として実行する形に着いた) / "limit"
+             (wrapper の後ろにコマンドが無い) / "shell-string" (文字列として実行する形に着いた) / "limit" /
+             "error" (表や引数の形が決まりと違って読めなかった)
     script: shell_string の形で、中身を読み直した木 (位置は中身の文字列の中の添字)。静的に決まらなければ None
     """
     inner: Simple
@@ -73,7 +74,17 @@ class Peeled:
 
 
 def peel(simple: Simple, table: Iterable[Wrapper], dialect: str = BASH32) -> Peeled:
-    """先頭の語が表にある wrapper なら、option を読み飛ばして内側のコマンドを返す。剥がせなくなるまで繰り返す。"""
+    """先頭の語が表にある wrapper なら、option を読み飛ばして内側のコマンドを返す。剥がせなくなるまで繰り返す。
+
+    例外を投げない。表や引数の形が決まりと違って読めなかったときは、何も剥がさず `stopped="error"` を返す。
+    """
+    try:
+        return _peel(simple, table, dialect)
+    except Exception:  # 例外を投げない契約の受け皿 (表の形の誤りか、shellread の誤り)
+        return Peeled(simple, (), "error")
+
+
+def _peel(simple: Simple, table: Iterable[Wrapper], dialect: str) -> Peeled:
     by_first: dict[str, list[Wrapper]] = {}
     for w in table:
         if w.name:

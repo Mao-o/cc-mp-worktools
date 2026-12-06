@@ -48,19 +48,30 @@ _DQ_LIT_RE = re.compile(r"[^\"\\$`]+")
 _HD_LIT_RE = re.compile(r"[^\\$`]+")
 _NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _ASSIGN_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)(\[[^\]\n$`'\"\\ \t()|&;<>]*\])?(\+?=)")
-_ARG_TILDE_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=(?:[^'\"\\$`]*:)?~")
-_FD_VAR_RE = re.compile(r"\{[A-Za-z_][A-Za-z0-9_]*\}(?=[<>])")
+_ARG_TILDE_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=(?:[^'\"\\$`]*:)?~")
+_FD_VAR_RE = re.compile(r"\{[A-Za-z_][A-Za-z0-9_]*\}(?=[ \t]*[<>])")
 _CHILD_RE = re.compile(r"[$`\\]")
 _PARAM_RE = re.compile(r"[{}\\'\"$`]")
+_PARAM_ZSH_RE = re.compile(r"[{}\\'\"$`\[\]]")
 _BT_RE = re.compile(r"[`\\]")
+_BRACKET_RE = re.compile(r"[\[\]]")
 _BASH_DQ_RE = re.compile(r"[\"\\`$]")
 _ANON_FN_RE = re.compile(r"\([ \t]*\)")
+_CONT_RE = re.compile(r"(?:\\\n)+")
+_SUBSCRIPT_RE = re.compile(r"[\[\]\\'\"$`]")
+_NAME_LB_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\[")
+_RB_RE = re.compile(r"[\] \t\n|&;()<>\\'\"$`]")
+_PARAM_HEAD_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*|[0-9]+|[?!$#@*-]")
+_BLANK = frozenset(" \t\n")
+# 行の継続 (バックスラッシュ + 改行) を、空白を挟まずに読み飛ばしてよい前後の文字
+_CONT_PREV = frozenset(";|&(<>`")
+_CONT_NEXT = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_./-\"'$")
 _SPECIAL_PARAMS = frozenset("?!$#@*-")
 _ANSI_SIMPLE = {"n": "\n", "t": "\t", "r": "\r", "\\": "\\", "'": "'", '"': '"', "a": "\a", "b": "\b",
                 "f": "\f", "v": "\v", "e": "\x1b"}
 
 _BASH_REDIR = ("<<<", "<<-", "<<", "<>", "<&", "<", ">>", ">&", ">|", ">", "&>")
-_ZSH_REDIR = ("<<<", "<<-", "<<", "<>", "<&", "<", ">>|", ">>!", ">>", ">&|", ">&!", ">&", ">|", ">!", ">",
+_ZSH_REDIR = ("<<<", "<<-", "<<", "<>", "<&", "<", ">>&|", ">>&!", ">>&", ">>|", ">>!", ">>", ">&|", ">&!", ">&", ">|", ">!", ">",
               "&>>|", "&>>!", "&>>", "&>|", "&>!", "&>")
 _CASE_TERMS = frozenset({";;", ";&", ";;&", ";|"})
 _CLOSERS = frozenset({"then", "elif", "else", "fi", "do", "done", "esac", "}"})
@@ -98,8 +109,12 @@ class Parser:
         self._fn_marked = False
         self._brace: dict[int, bool] = {}
         self._brace_until = 0
-        self._next_meta = -1
         self._next_rb = -1
+        self._rb_until = 0
+        self._rb_verdict = False
+        self._brackets: dict[int, int] | None = None
+        self._zsub = 0   # zsh: いま読んでいる ${…} を囲む添字の括弧 `[` の深さ (外側の ${…} の分も数える)
+        self._scan_depth = 0
 
     # --- 印と停止 -------------------------------------------------------------------------
 
@@ -139,7 +154,8 @@ class Parser:
             if c == " " or c == "\t":
                 self.i += 1
             elif c == "\\" and self.i + 1 < self.n and s[self.i + 1] == "\n":
-                self.i += 2
+                if not self._continuation(False):
+                    return
             elif c == "#":
                 j = s.find("\n", self.i, self.n)
                 if j < 0:
@@ -148,6 +164,31 @@ class Parser:
                 self.i = j
             else:
                 return
+
+    def _continuation(self, in_word: bool) -> bool:
+        """引用の外の行の継続 (バックスラッシュ + 改行の並び) を読み飛ばす。読み飛ばしたら True。
+
+        シェルは字句に切る前にこれを取り除くので、前後の文字がつながって別の字句 (予約語・代入・`&&`・
+        `2>`・`$(` など) になりうる。前か後ろが空白なら何もつながらないので、読み飛ばす (語の途中で
+        後ろが空白なら、語をそこで終える)。空白を挟まない形は、区切りの記号の直後に語の文字が続くとき
+        だけ読み飛ばし、それ以外 (語の途中・記号の途中) は読まずに止まる。
+        """
+        s = self.s
+        i = self.i
+        k = _CONT_RE.match(s, i, self.n).end()
+        nxt = s[k] if k < self.n else " "
+        if in_word:
+            if nxt in _BLANK:
+                return False          # 語はここで終わる。継続は、後ろの空白と一緒に _blanks が読み飛ばす
+            self.stop()
+            return False
+        prev = s[i - 1] if i > 0 else " "
+        if prev in _BLANK or nxt in _BLANK or (
+                prev in _CONT_PREV and nxt in _CONT_NEXT and not (prev == "<" and nxt == "-")):   # `<<` + `-` は `<<-`
+            self.i = k
+            return True
+        self.stop()
+        return False
 
     def _blanks_nl(self) -> None:
         while True:
@@ -169,19 +210,36 @@ class Parser:
             start = self.i
             end = self.n
             closed = False
+            limit = len(h.delimiter) + 1
+            held: tuple[int, str] | None = None   # 行の継続でつながっている途中の行 (先頭の位置, ここまでの中身)
             while self.i < self.n:
                 j = s.find("\n", self.i, self.n)
                 line_end = self.n if j < 0 else j
-                line = s[self.i:line_end]
-                if h.strip_tabs:
-                    line = line.lstrip("\t")
-                if line == h.delimiter:
-                    end = self.i
-                    closed = True
+                line_start = self.i
+                line = s[line_start:line_end]
                 self.i = line_end + 1 if j >= 0 else self.n
-                if closed:
+                if held is not None:
+                    line_start, line = held[0], held[1] + line
+                    held = None
+                elif h.strip_tabs:
+                    line = line.lstrip("\t")   # タブを落とすのは、つないだ行の先頭だけ
+                if not h.quoted and j >= 0 and self._odd_backslashes(line_end):
+                    # 引用の無い heredoc は、行の継続を取り除いてから終端と比べる
+                    held = (line_start, line[:-1][:limit])
+                    continue
+                if line == h.delimiter:
+                    end = line_start
+                    closed = True
                     break
             self._fill_heredoc(h, start, end, closed)
+
+    def _odd_backslashes(self, end: int) -> bool:
+        """位置 end の直前に、バックスラッシュが奇数個並んでいるか。"""
+        s = self.s
+        k = end
+        while k > 0 and s[k - 1] == "\\":
+            k -= 1
+        return (end - k) % 2 == 1
 
     def _fill_heredoc(self, h: Heredoc, start: int, end: int, closed: bool) -> None:
         parts: tuple[Part, ...] = ()
@@ -267,10 +325,18 @@ class Parser:
                         parts.append(Part("literal", Span(self.i - 1, self.i), ""))
                     break
                 nxt = s[self.i + 1]
-                if nxt != "\n":
-                    if not buf:
-                        lit_start = self.i
-                    buf.append(nxt)
+                if nxt == "\n":
+                    if self.i == start and not parts:
+                        # 語の先頭 (代入の値など): 後ろが語の文字なら読み飛ばして、そこから語を始める
+                        k = _CONT_RE.match(s, self.i, self.n).end()
+                        if k < self.n and s[k] in _CONT_NEXT:
+                            self.i = start = lit_start = k
+                            continue
+                    self._continuation(True)
+                    break
+                if not buf:
+                    lit_start = self.i
+                buf.append(nxt)
                 self.i += 2
             elif c == "'":
                 flush(self.i)
@@ -338,17 +404,40 @@ class Parser:
         return Word(Span(start, end), tuple(parts))
 
     def _bracket_ahead(self) -> bool:
-        """`[` の後ろ、語が終わる前に `]` があるか (glob の括弧式になりうるか)。"""
+        """`[` の後ろ、語が終わる前に `]` があるか (glob の括弧式になりうるか)。
+
+        引用符や展開が先に現れたら対応は追わず、後ろのどこかに `]` があれば「なりうる」とする
+        (`[a' 'b]` は 1 つの括弧式)。結果は、走査した範囲のあいだ覚えておく。
+        """
         i = self.i
-        if self._next_rb < i:
-            k = self.s.find("]", i + 1, self.n)
-            self._next_rb = self.n if k < 0 else k
-        if self._next_rb >= self.n:
-            return False
-        if self._next_meta < i:
-            m = _META_RE.search(self.s, i, self.n)
-            self._next_meta = m.start() if m else self.n
-        return self._next_rb < self._next_meta
+        if i < self._rb_until:
+            return self._rb_verdict
+        s = self.s
+        n = self.n
+        j = i + 1
+        verdict = False
+        while j < n:
+            m = _RB_RE.search(s, j, n)
+            if not m:
+                j = n
+                break
+            j = m.start()
+            c = s[j]
+            if c == "]":
+                verdict = True
+                break
+            if c == "\\":
+                j += 2
+                continue
+            if c in "'\"$`":
+                if self._next_rb < j:
+                    k = s.find("]", j, n)
+                    self._next_rb = n if k < 0 else k
+                verdict = self._next_rb < n
+            break
+        self._rb_until = j
+        self._rb_verdict = verdict
+        return verdict
 
     def _brace_ahead(self) -> bool:
         """`{` がブレース展開になりうるか。語の終わりまでを 1 回だけ走査して、対応を覚えておく。"""
@@ -432,6 +521,13 @@ class Parser:
                     self.i += 1
             elif c == "$":
                 at = self.i
+                if self.zsh and not heredoc and s.startswith("\\\n", at + 1) and at + 2 < self.n:
+                    # zsh の二重引用符の中の `$` + 行の継続: 名前が続けば展開になり、`(` が続いても
+                    # 置換にはならない。値を決めず、後ろは文字として読む
+                    flush(at)
+                    parts.append(Part("param", Span(at, at + 1), None, True))
+                    self.i = at + 1
+                    continue
                 got = self._dollar(True)
                 if got is None:
                     if not buf:
@@ -456,31 +552,44 @@ class Parser:
         """`$` で始まる展開を読む。展開でなければ 1 文字進めて None を返す (`$` は literal)。"""
         s = self.s
         i = self.i
-        c = s[i + 1] if i + 1 < self.n else ""
+        j = i + 1
+        if s.startswith("\\\n", j) and j + 1 < self.n:
+            # `$` の直後の行の継続は取り除かれ、後ろの文字とつながって展開になる
+            j = _CONT_RE.match(s, j, self.n).end()
+        c = s[j] if j < self.n else ""
         if c == "(":
-            if i + 2 < self.n and s[i + 2] == "(":
-                end = self._arith_end(i + 3)
+            if j + 1 < self.n and s[j + 1] == "(":
+                end = self._arith_end(j + 2)
                 if end >= 0:
-                    return [self._arith(i, i + 3, end, end + 2, quoted)]
-            return [self._subst("cmdsub", 2, quoted)]
+                    return [self._arith(i, j + 2, end, end + 2, quoted)]
+            return [self._subst("cmdsub", j + 1 - i, quoted)]
         if c == "{":
-            return [self._param(quoted)]
+            return [self._param(quoted, j + 1 - i)]
         if c == "[":
-            end = self._bracket_end(i + 2)
+            end = self._bracket_end(j + 1)
             if end >= 0:
-                return [self._arith(i, i + 2, end, end + 1, quoted)]
+                return [self._arith(i, j + 1, end, end + 1, quoted)]
         elif c == "'" and not quoted:
-            return [self._ansi_c()]
+            return [self._ansi_c(j + 1 - i)]
         elif c == '"' and not quoted and not self.zsh:
             # bash の `$"…"` は二重引用符と同じ値になる。zsh は `$` を literal にする
-            self.i += 1
+            self.i = j
             return self._dquote()
-        m = _NAME_RE.match(s, i + 1, self.n)
+        m = _NAME_RE.match(s, j, self.n)
         if m:
             self.i = m.end()
+            if self.zsh and self.i < self.n and s[self.i] == "[":
+                # zsh の `$name[添字]`: 添字は算術として読まれ、中の `'…'` は引用にならない (中の置換は実行される)
+                end = self._bracket_end(self.i + 1)
+                if end >= 0:
+                    parts = self._children(self.i + 1, end)
+                    if not self.stopped:
+                        self.i = end + 1
+                    return [Part("param", Span(i, min(self.i, self.N)), None, quoted, None, parts)]
             return [Part("param", Span(i, self.i), None, quoted)]
-        if c and ("0" <= c <= "9" or c in _SPECIAL_PARAMS):
-            self.i = i + 2
+        if c and ("0" <= c <= "9" or c in _SPECIAL_PARAMS or (self.zsh and c in "=~^+")):
+            # zsh の `$=name`・`$~name`・`$^name`・`$+name` は、後ろの名前の展開の仕方を変える印
+            self.i = j + 1
             return [Part("param", Span(i, self.i), None, quoted)]
         self.i = i + 1
         return None
@@ -508,20 +617,18 @@ class Parser:
         return -1
 
     def _bracket_end(self, j: int) -> int:
-        s = self.s
-        depth = 0
-        while j < self.n:
-            c = s[j]
-            if c == "[":
-                depth += 1
-            elif c == "]":
-                if depth == 0:
-                    return j
-                depth -= 1
-            elif c == "\n":
-                return -1
-            j += 1
-        return -1
+        """`$[` の `[` (位置 j - 1) に対応する `]` の位置。無ければ -1。対応は入力全体で 1 回だけ数える。"""
+        if self._brackets is None:
+            pairs: dict[int, int] = {}
+            stack: list[int] = []
+            for m in _BRACKET_RE.finditer(self.s):
+                if m.group() == "[":
+                    stack.append(m.start())
+                elif stack:
+                    pairs[stack.pop()] = m.start()
+            self._brackets = pairs
+        end = self._brackets.get(j - 1, -1)
+        return end if end < self.n else -1
 
     def _arith(self, start: int, a: int, b: int, end: int, quoted: bool) -> Part:
         parts = self._children(a, b)
@@ -556,17 +663,38 @@ class Parser:
             self.i, self.n = save_i, save_n
         return tuple(out)
 
-    def _param(self, quoted: bool) -> Part:
+    def _param(self, quoted: bool, open_len: int = 2) -> Part:
         start = self.i
         if not self._enter():
             return Part("param", Span(start, self.N), None, quoted)
         s = self.s
-        self.i += 2
+        self.i += open_len
+        # ${…} の中の `'` は、「閉じの `}` を探すときに対にして数えるか」と「対の中が静的か」が別に決まる。
+        #
+        # - zsh の二重引用符の中 (と heredoc の本文): 対にしない。`'` はただの文字で、後ろの置換は実行される
+        # - bash 3.2 の二重引用符の中: 対にして数える。対の中が静的なのは、前後を削る演算子 (`#`・`%`) の
+        #   pattern の中だけ。ほかの演算子 (`:-`・`/` など) は対の中の置換も実行する
+        #   (`"${x:-'$(cmd)'}"`・`"${x/a/'$(cmd)'}"`・`"${x:-'}"'$(cmd)'"'}"` は cmd を実行する)
+        # - 引用の外: 対にして数える。対の中は静的。ただし算術として読まれる場所は置換が実行される:
+        #   部分文字列の offset と length (`${x:1:'$(cmd)'}`)、zsh の添字と param flag (`${x['$(cmd)']}`)
+        # - zsh の添字の括弧の中 (`${(@)x[…]}`・`${x[1][…]}`・`${${x}[…]}` も。外側の ${…} の添字の中も含む):
+        #   引用の外なら、対の中の置換を読む。二重引用符の中なら、添字の中の引用符で閉じの探し方が変わる
+        #   (`"${x['}"'$(cmd)'"']}"` は cmd を実行する) ので、読まない
+        #
+        # 演算子を見分けられない形は、対の中も読む (中の置換を読み落とさない側)
+        plain_squote = quoted and self.zsh
+        if quoted:
+            squote_static = self._pattern_operator(self.i)
+        else:
+            squote_static = not (self._substring_operator(self.i)
+                                 or (self.zsh and self._has_subscript_or_flags(self.i)))
+        scan = _PARAM_ZSH_RE if self.zsh else _PARAM_RE
         children: list[Part] = []
         closed = False
         braces = 0
+        sub = 0   # この ${…} の中で開いた添字の括弧の数 (zsh だけ数える)
         while self.i < self.n:
-            m = _PARAM_RE.search(s, self.i, self.n)
+            m = scan.search(s, self.i, self.n)
             if not m:
                 self.i = self.n
                 break
@@ -577,6 +705,11 @@ class Parser:
                 if braces:
                     braces -= 1
                     continue
+                if sub:
+                    # zsh: 添字の括弧が開いたままの `}`。zsh は `]` まで添字として読むことがあり、閉じの位置が
+                    # 決まらない (`"${x[}"'$(cmd)'"]}"` は cmd を実行する)。読まない
+                    self.stop()
+                    break
                 closed = True
                 break
             if c == "{":
@@ -584,17 +717,33 @@ class Parser:
                 self.i += 1
                 if self.zsh:
                     braces += 1
+            elif c == "[":
+                self.i += 1
+                sub += 1
+                self._zsub += 1
+            elif c == "]":
+                self.i += 1
+                if sub:
+                    sub -= 1
+                    self._zsub -= 1
             elif c == "\\":
                 self.i = min(self.i + 2, self.n)
+            elif c in "'\"" and quoted and self._zsub:
+                self.stop()
+                break
             elif c == "'":
-                if quoted and self.zsh:
-                    self.i += 1   # zsh: 二重引用符の中の ${…} では `'` は引用にならない
+                if plain_squote:
+                    self.i += 1
                 else:
                     k = s.find("'", self.i + 1, self.n)
                     if k < 0:
                         self.mark(UNCLOSED_QUOTE, self.i)
                         self.i = self.n
                         break
+                    if not squote_static or self._zsub:
+                        children.extend(self._children(self.i + 1, k))
+                        if self.stopped:
+                            break
                     self.i = k + 1
             elif c == '"':
                 children.extend(p for p in self._dquote() if p.kind not in STATIC_KINDS)
@@ -604,15 +753,64 @@ class Parser:
                     children.extend(got)
             elif c == "`":
                 children.append(self._backtick(quoted))
+        self._zsub -= sub
         self.depth -= 1
         if not closed and not self.stopped:
             self.mark(UNCLOSED_CONSTRUCT, start)
         return Part("param", Span(start, min(self.i, self.N)), None, quoted, None, tuple(children))
 
-    def _ansi_c(self) -> Part:
+    def _pattern_operator(self, i: int) -> bool:
+        """位置 i から `名前`・`!名前`・`名前[添字]` が続き、その直後が前後を削る演算子 (`#`・`%`) か。"""
+        s = self.s
+        n = self.n
+        if i < n and s[i] == "!":
+            i += 1
+        m = _PARAM_HEAD_RE.match(s, i, n)
+        if not m:
+            return False
+        j = m.end()
+        if j < n and s[j] == "[":
+            j = self._bracket_end(j + 1) + 1   # 対応は入力全体で 1 回だけ数えてある (1 つの `${` ごとに走査しない)
+            if j <= 0:
+                return False
+        return j < n and s[j] in "#%"
+
+    def _after_name(self, i: int) -> int:
+        """位置 i からの `名前`・`!名前`・`名前[添字]` の直後の位置。名前が無ければ -1。"""
+        s = self.s
+        n = self.n
+        if i < n and s[i] == "!":
+            i += 1
+        m = _PARAM_HEAD_RE.match(s, i, n)
+        if not m:
+            return -1
+        j = m.end()
+        if j < n and s[j] == "[":
+            j = self._bracket_end(j + 1) + 1
+            if j <= 0:
+                return -1
+        return j
+
+    def _substring_operator(self, i: int) -> bool:
+        """名前の直後が `:` で、その次が既定値の演算子 (`-`・`=`・`?`・`+`) でないか (部分文字列の形)。"""
+        j = self._after_name(i)
+        return 0 <= j < self.n - 1 and self.s[j] == ":" and self.s[j + 1] not in "-=?+"
+
+    def _has_subscript_or_flags(self, i: int) -> bool:
+        """zsh の `${(flags)…}` か、名前の直後に添字 `[` がある形か。"""
+        s = self.s
+        n = self.n
+        if i < n and s[i] == "(":
+            return True
+        while i < n and s[i] in "#!^=~+":
+            i += 1
+        m = _PARAM_HEAD_RE.match(s, i, n)
+        return m is not None and m.end() < n and s[m.end()] == "["
+
+    def _ansi_c(self, open_len: int = 2) -> Part:
         s = self.s
         start = self.i
-        j = start + 2
+        j = start + open_len
         buf: list[str] = []
         static = True
         while j < self.n:
@@ -651,9 +849,10 @@ class Parser:
                 self.stop(UNCLOSED_CONSTRUCT)
         else:
             # bash 3.2 は、先に括弧と引用符を数えて閉じを決め、その中身を後から読む
+            self._scan_depth = 0
             end = self._bash_subst_end(self.i + open_len)
             if end < 0:
-                self.stop(UNCLOSED_CONSTRUCT)
+                self.stop(TOO_DEEP if self._scan_depth > MAX_DEPTH else UNCLOSED_CONSTRUCT)
                 body = None
             else:
                 save_n = self.n
@@ -745,9 +944,13 @@ class Parser:
                 if j < 0:
                     return -1
             elif s.startswith("$(", j):
+                self._scan_depth += 1
+                if self._scan_depth > MAX_DEPTH:
+                    return -1   # 入れ子が深すぎる (数えた深さは戻さず、呼び側が too-deep にする)
                 k = self._bash_subst_end(j + 2)
                 if k < 0:
                     return -1
+                self._scan_depth -= 1
                 j = k + 1
             else:
                 j += 1
@@ -891,10 +1094,13 @@ class Parser:
 
     def _at_closer(self, stop: frozenset) -> bool:
         """いまの位置の語が、リストを閉じる予約語か。閉じてはいけない予約語なら止まる。"""
-        if self.zsh and self.s[self.i] == "}":
+        c = self.s[self.i]
+        if self.zsh and c == "}":
             if "}" not in stop:
                 self.stop()
             return True
+        if c not in "tefd}":
+            return False   # 閉じの予約語 (then・elif・else・esac・fi・do・done・`}`) の頭文字ではない
         w = self._peek_word()
         if self.stopped:
             return True
@@ -951,11 +1157,14 @@ class Parser:
         negated = timed = False
         while not self.stopped:
             self._blanks()
-            if self._op() is not None:
+            if self._op() is not None or self.s[self.i] not in "!t":
                 break
             w = self._peek_word()
             t = w.bare if w is not None else None
-            if t == "!" and not negated:
+            if t == "!":
+                if negated:
+                    self.stop()   # `! !` はどちらのシェルも構文エラーにする
+                    break
                 self._take_word()
                 negated = True
             elif t == "time" and not timed and (self.zsh or not negated):
@@ -989,6 +1198,19 @@ class Parser:
                 break
             self.i += len(op)
             self._blanks_nl()
+            if self.zsh and not timed and self.i < self.n and self.s[self.i] == "t" and self._op() is None:
+                # zsh はパイプラインの途中でも `time` を予約語として読む。ただし 1 つのパイプラインに 1 回だけで、
+                # 2 つ目からはコマンド語になる (`time a | time b` は外部コマンドの time を起動する)
+                w = self._peek_word()
+                if self.stopped:
+                    break
+                if w is not None and w.bare == "time":
+                    self._take_word()
+                    timed = True
+                    self._blanks()
+                    if self.i >= self.n or self._op() is not None:
+                        self.stop()
+                        break
             c = self._command(stop, False)
             if c is None:
                 self.stop()
@@ -1018,22 +1240,11 @@ class Parser:
         if op is None:
             if self.zsh and s[self.i] == "{" and not _FD_VAR_RE.match(s, self.i, self.n):
                 return self._group()
-            if not _ASSIGN_RE.match(s, self.i, self.n):
+            if not _ASSIGN_RE.match(s, self.i, self.n) and (self.zsh or not _NAME_LB_RE.match(s, self.i, self.n)):
                 w = self._peek_word()
                 if self.stopped:
                     return None
                 t = w.bare if w is not None else None
-                if t == "time" and self.zsh:
-                    # zsh はパイプラインの途中でも `time` を予約語として読む
-                    while t == "time":
-                        self._take_word()
-                        self._blanks()
-                        if self.i >= self.n or self._op() is not None:
-                            self.stop()
-                            return None
-                        w = self._peek_word()
-                        t = w.bare if w is not None else None
-                    return self._command(stop, first)
                 if t == "!" and not first:
                     self.stop()   # `!` はパイプラインの先頭にしか置けない
                     return None
@@ -1370,7 +1581,10 @@ class Parser:
             if self.i >= self.n:
                 self.stop(UNCLOSED_CONSTRUCT)
                 break
-            if s[self.i] in "()&|<>;":
+            c = s[self.i]
+            if c in "()&|<>;" and not (
+                    not self.zsh and (c == "<" or c == ">") and s.startswith("(", self.i + 1)):
+                # bash は `[[ ]]` の中でも `<(…)`・`>(…)` をプロセス置換として実行する (zsh は構文エラー)
                 self.i += 1
                 continue
             w = self._take_word()
@@ -1424,9 +1638,27 @@ class Parser:
             if not words:
                 m = _ASSIGN_RE.match(s, self.i, self.n)
                 if m:
-                    assigns.append(self._assignment(m))
+                    assigns.append(self._assignment(self.i, m.group(1), m.group(2) is not None, m.group(3), m.end()))
                     end = min(self.i, self.N)
                     continue
+                if self.zsh:
+                    if _NAME_LB_RE.match(s, self.i, self.n):
+                        # zsh の `名前[…]=値` で、添字に引用符・空白・置換がある形。添字は算術として読まれ、
+                        # `'…'` の中の置換も実行される (`x['$(cmd)']=1`)。この形は読まない
+                        self.stop()
+                        break
+                else:
+                    m = _NAME_LB_RE.match(s, self.i, self.n)
+                    if m:
+                        got = self._bash_subscript(m)
+                        if got is None:
+                            break
+                        if isinstance(got, Assignment):
+                            assigns.append(got)
+                        else:
+                            words.append(got)
+                        end = min(self.i, self.N)
+                        continue
             if self.zsh and s[self.i] == "}" and (self.i + 1 >= self.n or s[self.i + 1] in _META):
                 if not self.groups:
                     self.stop()   # zsh は対応する `{` の無い `}` を構文エラーにする
@@ -1482,6 +1714,9 @@ class Parser:
             if k < n and (s[k] == "<" or s[k] == ">") and (not self.zsh or k - j == 1):
                 fd = s[j:k]
                 j = k
+            elif self.zsh and k - j == 1 and s.startswith("&>", k):
+                fd = s[j:k]   # zsh は 1 桁の数字 + `&>` も、数字を fd として読む (bash は引数にする)
+                j = k
             else:
                 return None
         elif c == "{" and self.zsh:
@@ -1493,9 +1728,11 @@ class Parser:
                 return None
             fd = m.group()
             j = m.end()
+            while s[j] == " " or s[j] == "\t":
+                j += 1   # zsh は `{name}` とリダイレクトの間の空白を許す
         c = s[j]
         if c == "&":
-            if fd is not None or not s.startswith("&>", j):
+            if not s.startswith("&>", j) or (fd is not None and not (self.zsh and len(fd) == 1)):
                 return None
         elif c != "<" and c != ">":
             return None
@@ -1511,7 +1748,13 @@ class Parser:
             return None
         self.i = j + len(op)
         self._blanks()
-        target = self._take_word() if self.i < n and self._op() is None else None
+        if not self.zsh and (op == ">&" or op == "<&") and self.i < n and s[self.i] == "-":
+            # bash は `>&`・`<&` の後ろの `-` を 1 字の字句にする (fd を閉じる)。続く文字は次の語になる
+            # (`cmd >&---opt` の引数は `--opt`)
+            target = Word(Span(self.i, self.i + 1), (Part("literal", Span(self.i, self.i + 1), "-"),))
+            self.i += 1
+        else:
+            target = self._take_word() if self.i < n and self._op() is None else None
         if target is None:
             self.stop()
             return None
@@ -1523,22 +1766,109 @@ class Parser:
             self.heredocs.append(heredoc)
         return Redirect(fd, op, target, heredoc, Span(i, min(self.i, self.N)))
 
-    def _assignment(self, m: re.Match) -> Assignment:
+    def _bash_subscript(self, m: re.Match) -> Assignment | Word | None:
+        """bash 3.2 の、コマンド語より前の `名前[` で始まる語。代入か、1 つの語を返す。読めなければ止まって None。
+
+        bash はこの位置で `[` に対応する `]` までを、空白・記号・改行を含めて 1 つの語として読む
+        (引用符と置換は飛ばして対応を取る)。その後、引用符を見ずに数えた対応の `]` の直後が `=` か `+=` なら
+        代入になる。2 つの数え方が食い違う形 (`X['a]'b]=1`) は読まない。
+        """
+        s = self.s
+        n = self.n
         start = self.i
-        name, indexed, op = m.group(1), m.group(2) is not None, m.group(3)
-        self.i = m.end()
+        lb = m.end() - 1
+        depth = 1
+        extra = 0          # 飛ばした範囲 (引用符・置換・エスケープ) の中の `[` と `]` の差し引き
+        mismatch = False
+        j = lb + 1
+        while True:
+            mm = _SUBSCRIPT_RE.search(s, j, n)
+            if not mm:
+                self.stop(UNCLOSED_CONSTRUCT)
+                return None
+            j = mm.start()
+            c = s[j]
+            if c == "[":
+                depth += 1
+                j += 1
+                continue
+            if c == "]":
+                depth -= 1
+                if depth == 0:
+                    break
+                if depth + extra <= 0:
+                    mismatch = True
+                j += 1
+                continue
+            if c == "\\":
+                k = min(j + 2, n)
+            elif c == "'":
+                k = s.find("'", j + 1, n)
+                k = k + 1 if k >= 0 else -1
+            elif c == '"':
+                k = self._bash_dq_end(j + 1)
+            elif c == "`":
+                k = self._bash_bt_end(j + 1)
+            elif s.startswith("$(", j):
+                self._scan_depth = 0
+                k = self._bash_subst_end(j + 2)
+                k = k + 1 if k >= 0 else -1
+            elif s.startswith("${", j):
+                k = s.find("}", j + 2, n)
+                k = k + 1 if k >= 0 else -1
+            else:
+                k = j + 1
+            if k < 0:
+                self.stop(UNCLOSED_CONSTRUCT)
+                return None
+            if "]" in s[j:k] or "[" in s[j:k]:
+                for q in range(j, k):
+                    if s[q] == "[":
+                        extra += 1
+                    elif s[q] == "]":
+                        extra -= 1
+                        if depth + extra <= 0:
+                            mismatch = True
+            j = k
+        if mismatch or extra:
+            self.stop()   # 引用符を見る数え方と見ない数え方が食い違う
+            return None
+        parts = self._children(lb + 1, j)
+        if self.stopped:
+            return None
+        sub = Part("arith", Span(lb, j + 1), None, False, None, parts)
+        self.i = j + 1
+        op = "+=" if s.startswith("+=", self.i) else "=" if s.startswith("=", self.i) else None
+        if op is not None and self.i + len(op) <= n:
+            return self._assignment(start, m.group()[:-1], True, op, self.i + len(op), sub if parts else None)
+        # 代入ではない: `名前[…]` と、それに続く文字が 1 つのコマンド語になる
+        rest = self._word() if self.i < n and s[self.i] not in _META else None
+        if self.stopped:
+            return None
+        end = min(self.i, self.N)
+        head = Part("glob", Span(start, j + 1), None, False, None, parts)
+        return Word(Span(start, end), (head,) + (rest.parts if rest is not None else ()))
+
+    def _assignment(self, start: int, name: str, indexed: bool, op: str, after: int,
+                    subscript: Part | None = None) -> Assignment:
+        self.i = after
         if self.i < self.n and self.s[self.i] == "(":
             elements = self._array_elements()
             if not self.zsh and self.i < self.n and self.s[self.i] not in _META:
                 self._word()   # bash は `)` に続く文字を同じ語として読む (`a=(1 2)#` の `#` は comment にならない)
             end = min(self.i, self.N)
+            if subscript is not None:
+                elements = (Word(subscript.span, (subscript,)),) + elements
             self.marks.append(Mark(DYNAMIC_WORD, Span(start, end)))
             return Assignment(name, op, indexed, None, elements, Span(start, end))
         w = self._word(True)
         end = min(self.i, self.N)
         if w is None:
             w = Word(Span(end, end), ())
-        elif w.value is None:
+        if subscript is not None:
+            # 添字の中の置換をたどれるように、値の語の先頭に添字の部品を置く (値は静的に決まらない扱いになる)
+            w = Word(Span(subscript.span.start, end), (subscript,) + w.parts)
+        if w.parts and w.value is None:
             self.marks.append(Mark(DYNAMIC_WORD, Span(start, end)))
         return Assignment(name, op, indexed, w, (), Span(start, end))
 
