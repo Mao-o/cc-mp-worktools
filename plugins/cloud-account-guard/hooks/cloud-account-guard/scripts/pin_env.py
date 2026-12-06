@@ -30,7 +30,7 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from core import paths, shell_word
+from core import cli_config, paths, shell_word
 from services import aws, firebase, gcloud
 
 # 固定を提案する service (accounts.local.json のキー名)。
@@ -435,7 +435,12 @@ def settings_env(path: Path | None) -> tuple[dict[str, str], str | None]:
     if not os.path.isfile(path):
         return {}, None
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(cli_config.read_bounded_text(path))
+    except cli_config.FileTooLargeError:
+        # parse の前に弾く (Python 3.9 は桁の多い整数の parse が桁数の二乗の時間で止まる)。
+        return {}, (
+            f"大きすぎます ({cli_config.MAX_FILE_BYTES // 1024} KiB を超えています。手で直してから書き足してください)"
+        )
     except (ValueError, OSError, RecursionError):
         # ValueError は不正な JSON・UTF-8 でない (UnicodeDecodeError)、RecursionError は
         # 入れ子が深すぎるファイル。

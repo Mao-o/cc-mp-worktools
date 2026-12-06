@@ -341,6 +341,65 @@ class TestUnregisteredButPinned(_Base):
         for value in ("prod-p", "x@example.com", "a@example.com"):
             self.assertNotIn(value, reason)
 
+    def test_pin_hint_names_prefix_assignment_and_preceding_export(self):
+        """固定の案内に、前置きの代入が固定と違う値を指すときと前段の export は固定とみなされないことを足した (v0.37.4)。
+
+        文面は静的で、判定は変えない。固定のある世界 (期待値は未登録) で、3 service それぞれ、前置きの代入と
+        前段の export で固定が外れて deny したときの文面を読む。3 service を並べた最長の形も 8192 バイトに収まり、
+        値は出さない。
+        """
+        self._write_accounts({"github": "me"})
+        self._env(AWS_PROFILE="dev", CLOUDSDK_CORE_ACCOUNT="a@example.com")
+        store = Path(os.environ["XDG_CONFIG_HOME"]) / "configstore"
+        store.mkdir(parents=True, exist_ok=True)
+        (store / "firebase-tools.json").write_text(
+            json.dumps({"activeProjects": {str(self.project_dir.resolve()): "my-proj"}}),
+            encoding="utf-8",
+        )
+        # 固定のままの対照 (同じ値の前置きの代入) は通る
+        with mock.patch("subprocess.run", side_effect=FileNotFoundError):
+            self.assertIsNone(dispatch("AWS_PROFILE=dev aws s3 rm s3://b/k", str(self.project_dir)))
+        expected = {
+            "AWS_PROFILE=prod aws s3 rm s3://b/k": "コマンドの前に書いた代入 (AWS_PROFILE=<値>) が固定と違う値を指すとき",
+            "export AWS_PROFILE=prod; aws s3 rm s3://b/k": "同じコマンドの前段の export AWS_PROFILE があるとき",
+            "CLOUDSDK_CORE_ACCOUNT=x@example.com gcloud run deploy": (
+                "コマンドの前に書いた代入 (CLOUDSDK_CORE_ACCOUNT=<値>) が固定と違う値を指すとき"
+            ),
+            "export CLOUDSDK_CORE_ACCOUNT=x@example.com; gcloud run deploy": (
+                "同じコマンドの前段の export CLOUDSDK_CORE_ACCOUNT (固定に使う環境変数) があるとき"
+            ),
+            "XDG_CONFIG_HOME=/tmp/x firebase deploy": (
+                "記録を探す場所の環境変数 (XDG_CONFIG_HOME / HOME) をコマンドの前に代入して固定と違う値を指すとき"
+            ),
+            "export XDG_CONFIG_HOME=/tmp/x; firebase deploy": "同じコマンドの前段のその環境変数の export があるとき",
+        }
+        for command, sentence in expected.items():
+            with self.subTest(command=command), mock.patch("subprocess.run", side_effect=FileNotFoundError):
+                result = dispatch(command, str(self.project_dir))
+                self.assertEqual(_decision(result), "deny")
+                reason = _reason(result)
+                self.assertEqual(reason.count(sentence), 1, reason)
+                self.assertEqual(reason.count("代入は固定と同じ値にし、export は外して行頭の代入で書いてください"), 1, reason)
+        longest = (
+            "AWS_PROFILE=prod aws s3 rm s3://b/k; CLOUDSDK_CORE_ACCOUNT=x@example.com gcloud run deploy; "
+            "XDG_CONFIG_HOME=/tmp/x firebase deploy"
+        )
+        with mock.patch("subprocess.run", side_effect=FileNotFoundError):
+            reason = _reason(dispatch(longest, str(self.project_dir)))
+        self.assertEqual(reason.count("代入は固定と同じ値にし、export は外して行頭の代入で書いてください"), 3, reason)
+        self.assertLess(len(reason.encode("utf-8")), 8192)
+        # 固定の値は出さない (起動時の env の値)
+        self.assertNotIn("a@example.com", reason)
+
+    def test_skill_lists_the_causes_the_hint_names(self):
+        """project-accounts skill の「固定したのに deny される」が、案内の挙げる 3 つの原因を載せている (v0.37.4)。"""
+        skill = (Path(__file__).resolve().parents[3] / "skills" / "project-accounts" / "SKILL.md").read_text(encoding="utf-8")
+        start = skill.index("**固定したのに deny される**")
+        section = skill[start:start + 1500]
+        for cause in ("context option", "前置きの代入", "前段の `export"):
+            with self.subTest(cause=cause):
+                self.assertIn(cause, section)
+
     def test_gh_has_no_pinning_and_still_requires_a_key(self):
         self._write_accounts({"aws": "123456789012"})
         result = dispatch("gh pr create", str(self.project_dir))

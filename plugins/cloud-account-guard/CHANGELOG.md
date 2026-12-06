@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.37.4
+
+### Fixed / Docs: 固定の案内に前置きの代入・前段の export を足した、README の置換の記述を判定に合わせた、builder の JSON 読みに上限を付けた、`AWS_CONFIG_FILE` の `$VAR` を展開する (判定は変えない)
+
+- 固定の案内 (期待値が未登録の deny の文面。aws / gcloud / firebase の `PIN_HINT`) に、固定済みでも、前置きの代入
+  (`AWS_PROFILE=<値> aws ...`) が固定と違う値を指すときと、同じコマンドの前段の `export` があるときは固定とみなされず、代入は
+  固定と同じ値に、export は外して行頭の代入で書けばよいことを足した (これまでは option の場合だけで、代入と export で外れた
+  deny も「固定するには…設定してください」とだけ出ていた)。静的な文で値は出さない。3 service を並べた最長の文面は 8192 バイト
+  未満。project-accounts skill の「固定したのに deny される」の原因の一覧に、context option・前置きの代入・前段の export を足した
+- README: 「`$(` を含む代入は置換の中の CLI を検出する」を実際の判定に合わせた。検出するのは置換の中のコマンド語がパス付きの形
+  (`X=$(/usr/bin/firebase deploy)`) だけで、素の名前の形 (`X=$(firebase deploy)` / `X=$(aws s3 rm s3://b/k)`) とコマンド語のある行の
+  引数の置換 (`echo $(/usr/bin/aws ...)`) は検出しない。「守らない範囲」の記述と矛盾しない形にした
+- builder 系 CLI の JSON 読み 3 か所 (`accounts_builder._global_default_keys` / `_load_existing`、`pin_env.settings_env`) を
+  `cli_config.read_bounded_text` (256 KiB) に通した。上限を超えるファイルは `json.loads` に渡さず、「大きすぎます」と案内する
+  (Python 3.9 で巨大整数を含む JSON を読むと数十秒止まっていた。`_global_default_keys` は読めないものと同じく空)
+- `aws._aws_config_path` が `AWS_CONFIG_FILE` の `$VAR` / `${VAR}` を、`~` の前に渡された env で展開する (AWS CLI の botocore と同じ順)。
+  deny の案内に出す profile 名が、CLI の読む config と食い違っていた (判定には効かない)
+- テスト: 上の各項に回帰テストを足した (固定の案内 2、builder の上限 3、`$VAR` の展開 1、置換の特性 4)。変異は全件が assertion で落ちる
+
 ## 0.37.3
 
 ### Docs: README の守らない範囲に、前段の export・option に貼り付けたリダイレクトと >|・option 名の glob を足した (判定は変えない)

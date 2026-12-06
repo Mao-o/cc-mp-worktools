@@ -541,6 +541,9 @@ PIN_HINT = (
     "(/cloud-account-guard:project-accounts)。"
     "固定済みでも、コマンドの --account / --configuration / --project が固定と違う値を指すと"
     "固定とみなされません。その option を外すか、固定と同じ値にしてください。"
+    "コマンドの前に書いた代入 (CLOUDSDK_CORE_ACCOUNT=<値>) が固定と違う値を指すときと、同じコマンドの前段の "
+    "export CLOUDSDK_CORE_ACCOUNT (固定に使う環境変数) があるときも固定とみなされません。"
+    "代入は固定と同じ値にし、export は外して行頭の代入で書いてください。"
     "sudo の後ろでは、sudo が既定で環境変数を消すので、sudo -E か sudo --preserve-env=<固定に使う環境変数の名前> を"
     "付けるか、sudo の引数でその環境変数を渡さないと固定とみなされません。"
 )

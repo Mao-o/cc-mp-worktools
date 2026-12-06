@@ -157,6 +157,9 @@ PIN_HINT = (
     "ツールで設定してください (/cloud-account-guard:project-accounts)。"
     "固定済みでも、コマンドの --profile が固定と違う値を指すと固定とみなされません。"
     "その option を外すか、固定と同じ値にしてください。"
+    "コマンドの前に書いた代入 (AWS_PROFILE=<値>) が固定と違う値を指すときと、同じコマンドの前段の "
+    "export AWS_PROFILE があるときも固定とみなされません。"
+    "代入は固定と同じ値にし、export は外して行頭の代入で書いてください。"
     "sudo の後ろでは、sudo が既定で環境変数を消すので、sudo -E か sudo --preserve-env=AWS_PROFILE を"
     "付けるか、sudo の引数で AWS_PROFILE=<固定の値> を渡さないと固定とみなされません。"
 )
@@ -228,6 +231,25 @@ def _run_sts_get_caller_identity(env=None, profile=None) -> tuple[str | None, st
     return current, None, ""
 
 
+_VAR_REF = re.compile(r"\$(\w+|\{[^}]*\})", re.ASCII)
+
+
+def _expandvars(value: str, src) -> str:
+    """`os.path.expandvars` (POSIX) と同じ展開を、`os.environ` ではなく渡された環境 `src` で行う。
+
+    `$NAME` / `${NAME}` を src の値に置き換え、src に無い名前はそのまま残す。
+    """
+
+    def repl(m):
+        name = m.group(1)
+        if name.startswith("{"):
+            name = name[1:-1]
+        found = src.get(name)
+        return m.group(0) if found is None else found
+
+    return _VAR_REF.sub(repl, value)
+
+
 def _aws_config_path(env=None) -> Path | None:
     """AWS CLI の共有 config ファイル (`$AWS_CONFIG_FILE` または `~/.aws/config`)。
 
@@ -244,6 +266,8 @@ def _aws_config_path(env=None) -> Path | None:
             home = None
     explicit = src.get("AWS_CONFIG_FILE")
     if explicit:
+        # botocore (configloader.raw_config_parse) は `~` の前に `$VAR` / `${VAR}` を展開する
+        explicit = _expandvars(explicit, src)
         # CLI と同じく `~` を展開する。展開元の HOME は渡された env 側を使う
         # (`~user/...` は pwd で解決するため env 非依存)。
         if explicit == "~" or explicit.startswith("~/"):

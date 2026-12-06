@@ -1872,6 +1872,27 @@ class TestAwsProfileScan(unittest.TestCase):
             aws.profiles_for_account("123456789012", {"AWS_CONFIG_FILE": str(cfg)}), ["prod"]
         )
 
+    def test_config_file_value_expands_variables_like_botocore(self):
+        """`AWS_CONFIG_FILE` の `$VAR` / `${VAR}` は、`~` の前に渡された env で展開する (botocore と同じ順)。"""
+        cfg = self._cfg("[profile prod]\nsso_account_id = 123456789012\n")
+        base = str(cfg.parent)
+        for value in ("$CFG_DIR/config", "${CFG_DIR}/config"):
+            with self.subTest(value=value):
+                env = {"AWS_CONFIG_FILE": value, "CFG_DIR": base}
+                self.assertEqual(aws.profiles_for_account("123456789012", env), ["prod"])
+        # `~` も、展開した後で HOME から解く
+        env = {"AWS_CONFIG_FILE": "$H/config", "H": "~", "HOME": base}
+        self.assertEqual(aws.profiles_for_account("123456789012", env), ["prod"])
+        # 無い名前は展開せずそのまま残す (os.path.expandvars と同じ。`$NO_SUCH_VAR` という名前のファイルを読む)
+        literal = Path(base) / "$NO_SUCH_VAR"
+        literal.write_text("[profile lit]\nsso_account_id = 123456789012\n", encoding="utf-8")
+        env = {"AWS_CONFIG_FILE": f"{base}/$NO_SUCH_VAR", "HOME": base}
+        self.assertEqual(aws.profiles_for_account("123456789012", env), ["lit"])
+        # os.environ ではなく渡された env だけを見る
+        with mock.patch.dict(os.environ, {"CFG_DIR": base}):
+            env = {"AWS_CONFIG_FILE": "$CFG_DIR/config", "HOME": "/nonexistent-home"}
+            self.assertEqual(aws.profiles_for_account("123456789012", env), [])
+
     def test_missing_or_undecodable_file(self):
         self.assertEqual(
             aws.profiles_for_account("123456789012", {"AWS_CONFIG_FILE": "/nonexistent/x"}), []

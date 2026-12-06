@@ -714,5 +714,47 @@ class GlobbedOptionNameTests(_Worlds):
                 self.assertIn(name, self.contexts[0], plain)
 
 
+class SubstitutionInAssignmentTests(_Worlds):
+    """17. 代入の値の置換の中のクラウド CLI。コマンド語がパス付きの形だけ検出し、素の名前の形は検出しない。"""
+
+    PATH_FORMS = (
+        ("X=$(/usr/bin/firebase deploy)", "firebase"),
+        (f"X=$(/usr/bin/{AWS})", "aws"),
+        (f"X=`/usr/bin/{AWS}`", "aws"),
+        ("X=$(/usr/bin/kubectl delete po x)", "kubectl"),
+    )
+    BARE_FORMS = (
+        "X=$(firebase deploy)",
+        f"X=$({AWS})",
+        f"X=`{AWS}`",
+        "X=$(kubectl delete po x)",
+        f"echo $(/usr/bin/{AWS})",
+        f"echo $({AWS})",
+    )
+
+    def test_readme_has_the_item(self):
+        self.assertDocumented("X=$(/usr/bin/firebase deploy)", "X=$(firebase deploy)", f"X=$({AWS})",
+                              f"echo $(/usr/bin/{AWS})")
+
+    def test_path_forms_are_detected(self):
+        self.registered()
+        for command, cli in self.PATH_FORMS:
+            with self.subTest(command=command):
+                self.assertEqual(self.run_hook(command), ("allow", [(cli, LAUNCH)]))
+
+    def test_bare_name_forms_are_not_detected(self):
+        for world in (self.registered, self.pinned, self.nofile):
+            world()
+            for command in self.BARE_FORMS:
+                with self.subTest(world=world.__name__, command=command):
+                    self.assertUnverified(command)
+
+    def test_following_command_is_still_verified(self):
+        self.registered()
+        decision, seen = self.run_hook(f"X=$(/usr/bin/firebase deploy) {AWS}")
+        self.assertEqual((decision, sorted(seen)), ("allow", [("aws", LAUNCH), ("firebase", LAUNCH)]))
+        self.assertEqual(self.run_hook(f"X=$({AWS}) {AWS}"), ("allow", [("aws", LAUNCH)]))
+
+
 if __name__ == "__main__":
     unittest.main()
