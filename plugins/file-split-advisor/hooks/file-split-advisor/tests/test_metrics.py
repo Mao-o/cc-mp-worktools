@@ -540,7 +540,7 @@ class TestImportExtractionExtended(unittest.TestCase):
         self.assertEqual(self._cats(text, "python", "foo.py"), set())
 
     def test_import_block_closed_by_paren_with_a_trailing_comment(self):
-        # 閉じ括弧の後に行末コメントがある形 (`    beta)  # noqa`)。旧版は
+        # 閉じ括弧の後に行末コメントがある形 (`    beta)  # コメント`)。旧版は
         # `endswith(")")` を満たさずブロックが閉じないまま、後続の最大 100 行を
         # import 行として分類していた (マージ前レビューの指摘)。
         lines = [
