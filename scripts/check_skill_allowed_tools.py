@@ -34,6 +34,14 @@ FAIL にする:
 - 閉じていない flow list
 - キーの値の生テキストに `Bash` があるのに、Bash の付与を 1 つも読み取れなかった
 
+## frontmatter の切り出し (Claude Code と揃える)
+
+Claude Code の読み方に合わせる (`claude plugin validate` で実測)。先頭の `---` から**最初に
+現れる `---`** までが frontmatter で、その `---` は単独の行でなくてよい。閉じが無いもの
+(`...` で終わる・`---` が無い) は Claude Code も frontmatter として読まないので、
+`allowed-tools` は効かず skip する。閉じの `---` が行頭・単独の行でない形 (`---x`・`  ---`・
+値の途中の `---` など) は、Claude Code が閉じと読んだ位置でずれるので FAIL にする。
+
 ## 使い方
 
     python3 scripts/check_skill_allowed_tools.py [--root <repo root>]
@@ -80,15 +88,35 @@ _BASH_WORD_RE = re.compile(r"\bBash\b")
 _ITEM_RE = re.compile(r"-(?:\s+|$)")
 
 
-def _frontmatter_lines(text: str) -> list[str] | None:
-    """先頭の `---` で囲まれた frontmatter の行を返す。無ければ None。"""
-    lines = text.lstrip("\ufeff").splitlines()
-    if not lines or lines[0].strip() != "---":
-        return None
-    for i in range(1, len(lines)):
-        if lines[i].strip() == "---":
-            return lines[1:i]
-    return None
+# Claude Code が frontmatter を切り出す形 (CLI 2.1.x の `claude plugin validate` で実測)。
+# 先頭 `---` (後ろは空白のみ) + 改行から、**最初に現れる `---` まで**が frontmatter で、
+# その `---` は行頭・単独の行でなくてよい (`---x`・`  ---`・`----`・行の途中の `---` でも閉じる)。
+# 閉じが無い (`...` 終わり・`---` が 1 つも無い) ものは「frontmatter なし」で、
+# YAML の項目は 1 つも読まれない。先頭が `---x`・`----`・空行から始まるものも読まれない
+_FRONTMATTER_RE = re.compile(r"---\s*\n([\s\S]*?)---\s*\n?")
+
+
+def _frontmatter_lines(text: str) -> tuple[list[str] | None, list[str]]:
+    """Claude Code が読む frontmatter の行と、読み方のずれの理由を返す。
+
+    frontmatter が無い (Claude Code も読まない) ときは (None, [])。Claude Code が閉じと
+    読む `---` が行頭・単独の行でないときは、行単位の読みとずれるので理由を返す。
+    """
+    text = text.lstrip("\ufeff")
+    m = _FRONTMATTER_RE.match(text)
+    if m is None:
+        return None, []
+    problems: list[str] = []
+    close_start = m.end(1)
+    line_start = text.rfind("\n", 0, close_start) + 1
+    line_end = text.find("\n", close_start)
+    line_end = len(text) if line_end == -1 else line_end
+    if text[line_start:line_end].strip() != "---":
+        problems.append(
+            "frontmatter の閉じが `---` だけの行ではない (Claude Code は最初に現れる `---` "
+            f"で閉じる): `{text[line_start:line_end].strip()}`"
+        )
+    return m.group(1).splitlines(), problems
 
 
 def _strip_comment(line: str) -> str:
@@ -280,11 +308,11 @@ def main() -> int:
         except (OSError, UnicodeDecodeError) as exc:
             failures.append(f"{rel}: 読み取れません ({exc})")
             continue
-        fm = _frontmatter_lines(text)
+        fm, fm_problems = _frontmatter_lines(text)
         if fm is None:
             continue
         entries, problems = parse_allowed_tools(fm)
-        failures.extend(f"{rel}: {p}" for p in problems)
+        failures.extend(f"{rel}: {p}" for p in fm_problems + problems)
         for entry in entries:
             reason = violation(entry)
             if reason is None:

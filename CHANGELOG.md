@@ -15,6 +15,16 @@
 (更新判定のキーは各 plugin の `plugin.json` の `version`)、semver を振ると
 「plugin のバージョン」と混同されるため採っていません。
 
+## 2026-12-07
+
+### Changed
+
+- `scripts/check_skill_allowed_tools.py` の frontmatter の切り出しを、Claude Code の読み方 (`claude plugin validate` の実測) に揃えた。
+  先頭の `---` から最初に現れる `---` までを frontmatter とし、その `---` が単独の行でない形 (`---x`・`----`・`--- x`・値の途中の `---`) は、
+  以前は丸ごと skip されて `allowed-tools` が素通りしていたので、読んだうえでずれとして FAIL にする。
+  `...` で終わる・閉じが無い SKILL.md は Claude Code も frontmatter として読まない (YAML の項目が 1 つも効かない) ので、skip のままにし、理由を docstring に残した。
+  現在の SKILL.md 20 件はすべて通る
+
 ## 2026-12-01
 
 ### Added

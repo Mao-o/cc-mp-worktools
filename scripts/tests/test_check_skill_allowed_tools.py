@@ -200,6 +200,91 @@ class EmptyAndSkipped(FixtureCase):
         self.assertEqual(r.returncode, 0, r.stderr)
 
 
+class FrontmatterBoundary(FixtureCase):
+    """frontmatter の切り出しを Claude Code と揃える (`claude plugin validate` の実測)。
+
+    閉じが無い形は Claude Code も frontmatter として読まない (skip で正しい)。閉じと読む形は
+    `---` が単独の行でなくても読まれるので、そこで読み落とさない。
+    """
+
+    def write(self, name: str, text: str) -> None:
+        self.ok_skill()
+        path = self.root / f"plugins/p/skills/{name}/SKILL.md"
+        path.parent.mkdir(parents=True)
+        path.write_bytes(text.encode("utf-8"))
+
+    HEAD = "---\nname: x\nallowed-tools: Bash\n"
+
+    def test_unclosed_forms_are_not_frontmatter_and_skipped(self) -> None:
+        # Claude Code が「frontmatter なし」と読む形。allowed-tools も読まれない
+        cases = {
+            "dots_end": self.HEAD + "...\n\n# body\n",
+            "never_closed": self.HEAD + "\n# body\n",
+            "open_four_dashes": "----\nname: x\nallowed-tools: Bash\n---\n# body\n",
+            "open_with_suffix": "---x\nname: x\nallowed-tools: Bash\n---\n# body\n",
+            "open_after_blank": "\n---\nname: x\nallowed-tools: Bash\n---\n# body\n",
+        }
+        for label, text in cases.items():
+            with self.subTest(label):
+                self.setUp()
+                self.write("bad", text)
+                r = _run(self.root)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_not_alone_close_is_read_and_fails(self) -> None:
+        # Claude Code が閉じと読む形。以前は skip で、Bash 単独が素通りしていた
+        cases = {
+            "suffix": self.HEAD + "---x\n\n# body\n",
+            "four_dashes": self.HEAD + "----\n# body\n",
+            "trailing_text": self.HEAD + "--- x\n# body\n",
+        }
+        for label, text in cases.items():
+            with self.subTest(label):
+                self.setUp()
+                self.write("bad", text)
+                r = _run(self.root)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn("plugins/p/skills/bad/SKILL.md", r.stderr)
+                self.assertIn("閉じが `---` だけの行ではない", r.stderr)
+                self.assertIn("`Bash` — Bash 単独", r.stderr)
+
+    def test_indented_close_is_read(self) -> None:
+        # 行としては `---` だけ (字下げ付き)。以前から読めていて、Bash 単独として FAIL
+        self.write("bad", self.HEAD + "  ---\n# body\n")
+        r = _run(self.root)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("`Bash` — Bash 単独", r.stderr)
+
+    def test_dashes_inside_a_value_truncate_like_claude_code(self) -> None:
+        # 値の途中の `---` で Claude Code は閉じるので、後ろの allowed-tools は読まれない。
+        # 読み方がずれる形なので FAIL にする
+        self.write("bad", "---\nname: x\ndescription: a --- b\nallowed-tools: Read\n---\n")
+        r = _run(self.root)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("閉じが `---` だけの行ではない", r.stderr)
+
+    def test_crlf_and_trailing_space_delimiters_are_read(self) -> None:
+        crlf = "---\r\nname: x\r\nallowed-tools: Bash\r\n---\r\n# body\r\n"
+        self.write("crlf", crlf)
+        r = _run(self.root)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("`Bash` — Bash 単独", r.stderr)
+        self.assertNotIn("閉じが", r.stderr)  # 正常な閉じをずれと数えない
+        self.setUp()
+        self.write("sp", "---\t \nname: x\nallowed-tools: Bash\n---  \n# body\n")
+        r = _run(self.root)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("`Bash` — Bash 単独", r.stderr)
+        self.assertNotIn("閉じが", r.stderr)
+
+    def test_close_at_eof_without_newline_is_read(self) -> None:
+        self.write("eof", self.HEAD + "---")
+        r = _run(self.root)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("`Bash` — Bash 単独", r.stderr)
+        self.assertNotIn("閉じが", r.stderr)
+
+
 class AllowlistScope(FixtureCase):
     def test_allowlisted_exact_entry_passes(self) -> None:
         self.skill(ALLOWED_REL, "allowed-tools:\n  - Read\n  - Bash\n")
