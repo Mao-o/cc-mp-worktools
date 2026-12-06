@@ -61,7 +61,9 @@ NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
 # 走らせない行: プロセスや端末に触る組み込み
 REFUSE_RE = re.compile(r"(?<![\w-])(kill|killall|trap|ulimit|suspend|logout|bg|fg|disown|fc|bindkey|stty|zmodload|"
                        r"enable|limit|sched|vared|zle|ztcp|zsocket|zpty|coproc)(?![\w-])")
-ABS_RE = re.compile(r"(?<![\w.<>/$}-])/[A-Za-z0-9_.-]")
+ABS_RE = re.compile(r"(?<![\w.<>/$})~`-])/[A-Za-z0-9_.-]")
+# リダイレクトの先が、絶対パスか置換で始まる行 (置換が空になると絶対パスになる)
+REDIR_ABS_RE = re.compile(r"[<>][&|!]?[ \t]*[\"']?(?:/|\$\(|`)")
 SYNTAX_RE = re.compile(r"syntax error|parse error|unmatched|unexpected EOF|unexpected end of file")
 
 
@@ -96,6 +98,11 @@ def refuse(cmd, w):
         if rest.startswith(w + "/") or rest == w or rest.startswith("/dev/null"):
             continue
         return "abs-path"
+    for m in REDIR_ABS_RE.finditer(cmd):
+        rest = cmd[m.end() - 1:]
+        if rest.startswith(w + "/") or rest.startswith("/dev/null") or cmd[m.start():m.start() + 2] in ("<(", ">("):
+            continue
+        return "redirect-abs-path"
     return None
 
 
@@ -173,7 +180,7 @@ def _parse_log(text):
 
 
 def run_shell(world, shell, cmd, env):
-    """1 つのシェルで 1 行を走らせる。{"runs": [[name, argv, cwd, env の差], ...], "rc", "syn"} か "timeout"。"""
+    """1 つのシェルで 1 行を走らせる。{"runs": [[name, argv, cwd, env の差], ...], "rc", "syn", "err"} か "timeout"。"""
     world.reset()
     r, w = os.pipe()
     keep = fcntl.fcntl(w, fcntl.F_DUPFD, KEEP_FD)
@@ -224,7 +231,8 @@ def run_shell(world, shell, cmd, env):
         runs.append([name, [world.short(a) for a in args], world.short(pwd), delta])
     runs.sort(key=lambda x: json.dumps(x, ensure_ascii=True, sort_keys=True))
     text = err.decode("utf-8", errors="replace")
-    return {"runs": runs, "rc": proc.returncode, "syn": bool(SYNTAX_RE.search(text)), "_err": text}
+    return {"runs": runs, "rc": proc.returncode, "syn": bool(SYNTAX_RE.search(text)), "err": bool(text.strip()),
+            "_err": text}
 
 
 def run_row(world, row):

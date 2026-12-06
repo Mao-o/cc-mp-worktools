@@ -51,7 +51,7 @@ _ASSIGN_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)(\[[^\]\n$`'\"\\ \t()|&;<>]*\]
 _ARG_TILDE_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=(?:[^'\"\\$`]*:)?~")
 _FD_VAR_RE = re.compile(r"\{[A-Za-z_][A-Za-z0-9_]*\}(?=[<>])")
 _CHILD_RE = re.compile(r"[$`\\]")
-_PARAM_RE = re.compile(r"[}\\'\"$`]")
+_PARAM_RE = re.compile(r"[{}\\'\"$`]")
 _BT_RE = re.compile(r"[`\\]")
 _BASH_DQ_RE = re.compile(r"[\"\\`$]")
 _ANON_FN_RE = re.compile(r"\([ \t]*\)")
@@ -564,6 +564,7 @@ class Parser:
         self.i += 2
         children: list[Part] = []
         closed = False
+        braces = 0
         while self.i < self.n:
             m = _PARAM_RE.search(s, self.i, self.n)
             if not m:
@@ -573,9 +574,17 @@ class Parser:
             c = s[self.i]
             if c == "}":
                 self.i += 1
+                if braces:
+                    braces -= 1
+                    continue
                 closed = True
                 break
-            if c == "\\":
+            if c == "{":
+                # zsh は ${…} の中の `{` と `}` の対応を数える。bash は最初の `}` で閉じる
+                self.i += 1
+                if self.zsh:
+                    braces += 1
+            elif c == "\\":
                 self.i = min(self.i + 2, self.n)
             elif c == "'":
                 if quoted and self.zsh:
@@ -593,7 +602,7 @@ class Parser:
                 got = self._dollar(quoted)
                 if got:
                     children.extend(got)
-            else:
+            elif c == "`":
                 children.append(self._backtick(quoted))
         self.depth -= 1
         if not closed and not self.stopped:
@@ -1432,8 +1441,10 @@ class Parser:
                         w.bare in _COMPOUND or w.bare in _CLOSERS or w.bare == "{"):
                     self.stop()   # zsh は代入の後ろの予約語を構文エラーにする
                     break
-            elif not self.zsh and w.value is not None and _ARG_TILDE_RE.match(s, w.span.start, w.span.end):
-                # bash は引数でも、代入の形をした語の `=` や `:` の後ろの `~` を展開する
+            elif (w.value is not None and (not self.zsh or words[0].value in _DECL)
+                  and _ARG_TILDE_RE.match(s, w.span.start, w.span.end)):
+                # bash は引数でも、代入の形をした語の `=` や `:` の後ろの `~` を展開する。
+                # zsh が展開するのは、export などの宣言の引数だけ
                 w = Word(w.span, w.parts + (Part("tilde", Span(w.span.end, w.span.end)),))
             words.append(w)
             end = min(self.i, self.N)
@@ -1518,6 +1529,8 @@ class Parser:
         self.i = m.end()
         if self.i < self.n and self.s[self.i] == "(":
             elements = self._array_elements()
+            if not self.zsh and self.i < self.n and self.s[self.i] not in _META:
+                self._word()   # bash は `)` に続く文字を同じ語として読む (`a=(1 2)#` の `#` は comment にならない)
             end = min(self.i, self.N)
             self.marks.append(Mark(DYNAMIC_WORD, Span(start, end)))
             return Assignment(name, op, indexed, None, elements, Span(start, end))

@@ -48,6 +48,8 @@ import records  # noqa: E402
 import shellread as sr  # noqa: E402
 
 DIALECT = {"bash": sr.BASH32, "zsh": sr.ZSH}
+# 記録の中の一時ディレクトリ (`<W>`) を、読むときに置き換える文字列。シェルの特別な文字を含まない
+WORLD = "/W"
 MODIFIERS = {"bash": {"command": "-p", "exec": "-cl"}, "zsh": {"command": "-p", "exec": "-cl", "noglob": "",
                                                                "nocorrect": "", "-": ""}}
 # 性質 4 で「起動されるはず」と言ってよいコマンド語 (シェルの組み込みと重ならない名前だけ)
@@ -246,6 +248,7 @@ def check_row(cmd, shell, result, reading=None):
     violations, excused = [], []
     matched = 0
     for name, argv, _cwd, _env in result["runs"]:
+        argv = [a.replace("<W>", WORLD) for a in argv]
         if any(matches(p, name, argv) for p in pats):
             matched += 1
             continue
@@ -270,13 +273,13 @@ def check_row(cmd, shell, result, reading=None):
 
 def _extra(reading, shell, result, pats):
     """補助の性質 4: 条件の付かない位置の静的な単純コマンドのうち、起動されなかったもの。"""
-    if result["syn"] or result["rc"] != 0 or reading.marks:
-        return []
+    if result["syn"] or result["err"] or result["rc"] != 0 or reading.marks:
+        return []   # シェルが何か文句を言った行は、後ろのコマンドを走らせていないことがある
     visits = sr.walk(reading)
     heads = {v.simple.words[0].value for v in visits if v.simple.words}
     if heads & FLOW_BUILTINS or any(m in heads for m in MODIFIERS[shell]):
         return []
-    runs = [(name, argv) for name, argv, _c, _e in result["runs"]]
+    runs = [(name, [a.replace("<W>", WORLD) for a in argv]) for name, argv, _c, _e in result["runs"]]
     out = []
     for v in visits:
         s = v.simple
@@ -317,7 +320,7 @@ def run(rows, results):
         if res is None or "refuse" in res:
             summary["refused"] += 1
             continue
-        cmd = row["cmd"].replace("{W}", "<W>")
+        cmd = row["cmd"].replace("{W}", WORLD)
         plain = is_plain(cmd)
         summary["plain_rows"] += plain
         for shell in records.SHELL_KEYS:

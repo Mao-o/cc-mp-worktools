@@ -5,8 +5,8 @@
   {"id", "both": 結果}                 両方のシェルで同じ結果
   {"id", "bash": 結果, "zsh": 結果}
   {"id", "refuse": 理由}               走らせなかった行
-結果: {"runs": [[名前, argv, 作業ディレクトリ, env の差], ...], "rc": 終了コード, "syn": 構文エラーを出したか}
-      か "timeout"
+結果: {"runs": [[名前, argv, 作業ディレクトリ, env の差], ...], "rc": 終了コード, "syn": 構文エラーを出したか,
+       "err": 標準エラーに何か出したか} か "timeout"
 作業ディレクトリは `.` が走らせた場所。env の差は、シェルに渡した env から増えた・変わった変数
 (消えた変数は null)。一時ディレクトリのパスは `<W>` に置き換えてある。
 """
@@ -35,7 +35,7 @@ def _compact(result):
         elif cwd.startswith("<W>/project/"):
             cwd = "./" + cwd[len("<W>/project/"):]
         runs.append([name, argv, cwd, delta])
-    return {"runs": runs, "rc": result["rc"], "syn": result["syn"]}
+    return {"runs": runs, "rc": result["rc"], "syn": result["syn"], "err": result["err"]}
 
 
 def write(path: str, rows: list[dict], results: dict, versions: dict) -> None:
