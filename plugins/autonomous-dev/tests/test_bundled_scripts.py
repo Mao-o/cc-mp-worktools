@@ -17,6 +17,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 import types
 import unittest
 
@@ -492,6 +493,117 @@ class LoopctlGuards(LoopctlIntegrateLaneName):
         self._assert_nothing_integrated(r, 5, "2 回拒否された", main_before)
         self.assertTrue(attempts.exists(), "origin の hook が走っていない (空の検査にしない)")
         self.assertEqual(attempts.read_text(encoding="utf-8").splitlines(), ["x", "x"])  # 1 回で諦めず、3 回も試さない
+
+    # ---- 終わらない検査・git は期限で止め、ロックを外して非 0 で終える
+
+    def _ctl_run_bounded(self, *args: str) -> subprocess.CompletedProcess[str]:
+        """期限が効かないと integrate は 300 秒待つ。それを suite の timeout (検出ではない) にせず、FAIL に数える。"""
+        try:
+            return subprocess.run([sys.executable, "-B", str(self.ctl), *args], cwd=str(self.proj), env=GIT_ENV,
+                                  capture_output=True, text=True, timeout=90)
+        except subprocess.TimeoutExpired:
+            self.fail("期限を過ぎても integrate が終わらない (期限が効いていない)")
+
+    def _short_timeout(self, name: str, seconds: int) -> None:
+        """写した loopctl.py の期限の定数を縮める (本物の値は分単位で、テストが待てない)。"""
+        text = self.ctl.read_text(encoding="utf-8")
+        old = next(line for line in text.splitlines() if line.startswith(f"{name} = "))
+        self.assertEqual(text.count(old + "\n"), 1)
+        self.ctl.write_text(text.replace(old + "\n", f"{name} = {seconds}\n"), encoding="utf-8")
+
+    def _hang_hook(self, hook: pathlib.Path) -> pathlib.Path:
+        """呼ばれた回数を記録してから、終わらずに待つ git hook を置く。回数の記録先を返す。"""
+        calls = self.proj.parent / f"{hook.name}-calls.txt"
+        hook.parent.mkdir(parents=True, exist_ok=True)
+        hook.write_text(f"#!/bin/sh\necho x >> {shlex.quote(str(calls))}\nsleep 300\n", encoding="utf-8")
+        hook.chmod(0o755)
+        return calls
+
+    def _assert_pid_gone(self, pid_file: pathlib.Path) -> None:
+        self.assertTrue(pid_file.exists(), "孫 process が起動していない (空の検査にしない)")
+        pid = int(pid_file.read_text(encoding="utf-8"))
+        for _ in range(50):
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return
+            time.sleep(0.1)
+        os.kill(pid, signal.SIGKILL)
+        self.fail("期限で止めたのに、検査が起こした孫 process が残っている")
+
+    @unittest.skipIf(fcntl is None, "fcntl が無い (Windows は対象外)")
+    def test_integrate_stops_a_hanging_check_at_its_deadline_and_the_next_one_is_not_busy(self) -> None:
+        """終わらない検査は期限で止まり (孫 process ごと)、integrate は exit 4 でロックを外す。次の integrate は BUSY にならない。"""
+        self._short_timeout("CHECK_TIMEOUT", 2)
+        pid_file = self.proj.parent / "grandchild.pid"
+        hang = ("import subprocess, sys, time\n"
+                "g = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(300)'])\n"
+                f"open({str(pid_file)!r}, 'w').write(str(g.pid))\n"
+                "time.sleep(300)\n")
+        ok = "import sys\nsys.exit(0)\n"
+        args = self._integrate_ready()
+        self._push_to_main({"scripts/check_marketplace_entry_sync.py": hang,
+                            "scripts/check_codex_manifest_version.py": ok})
+        main_before = self._origin_main()
+        r = self._ctl_run_bounded(*args)
+        self._assert_nothing_integrated(r, 4, "main 取り込み後の検査が落ちた", main_before)
+        self.assertIn("TIMEOUT", r.stderr + r.stdout)
+        self._assert_pid_gone(pid_file)
+        self._push_to_main({"scripts/check_marketplace_entry_sync.py": ok})
+        r = self._ctl_run_bounded(*args)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)  # 6 (BUSY) ではない
+        self.assertIn("MERGED", r.stdout)
+
+    @unittest.skipIf(fcntl is None, "fcntl が無い (Windows は対象外)")
+    def test_integrate_stops_a_hanging_plugin_test_suite_at_its_deadline(self) -> None:
+        """plugin の tests が終わらないときも、期限で止まって exit 4 (検査 script の期限とは別の呼び出し)。"""
+        self._short_timeout("CHECK_TIMEOUT", 2)
+        ok = "import sys\nsys.exit(0)\n"
+        args = list(self._integrate_ready())
+        args[args.index("--scope") + 1] = "pl"
+        self._push_to_main({
+            "plugins/pl/tests/test_hang.py": ("import time, unittest\n\n\nclass T(unittest.TestCase):\n"
+                                              "    def test_hang(self):\n        time.sleep(300)\n"),
+            "scripts/check_marketplace_entry_sync.py": ok,
+            "scripts/check_codex_manifest_version.py": ok,
+        })
+        main_before = self._origin_main()
+        r = self._ctl_run_bounded(*args)
+        self._assert_nothing_integrated(r, 4, "main 取り込み後の検査が落ちた", main_before)
+        self.assertIn("TIMEOUT", r.stdout + r.stderr)
+        self.assertIn("[plugins/pl] exit 124", r.stdout)
+
+    @unittest.skipIf(fcntl is None, "fcntl が無い (Windows は対象外)")
+    def test_integrate_stops_a_hanging_main_push_without_retrying(self) -> None:
+        """push が終わらないときは期限で止め、exit 5。届いたか分からないので、2 回目を試さない。"""
+        self._short_timeout("GIT_TIMEOUT", 3)
+        args = self._integrate_ready()
+        calls = self._hang_hook(self.proj.parent / "origin.git/hooks/pre-receive")
+        main_before = self._origin_main()
+        r = self._ctl_run_bounded(*args)
+        self._assert_nothing_integrated(r, 5, "期限内に終わらなかった", main_before)
+        self.assertEqual(calls.read_text(encoding="utf-8").splitlines(), ["x"])
+
+    @unittest.skipIf(fcntl is None, "fcntl が無い (Windows は対象外)")
+    def test_integrate_stops_a_hanging_git_call_with_exit_2(self) -> None:
+        """終了コードを見ずに流す git でない呼び出し (worktree add) も、既定の期限で止まる (exit 2)。"""
+        self._short_timeout("GIT_TIMEOUT", 3)
+        args = self._integrate_ready()
+        self._hang_hook(self.proj / ".git/hooks/post-checkout")
+        main_before = self._origin_main()
+        r = self._ctl_run_bounded(*args)
+        self._assert_nothing_integrated(r, 2, "TIMEOUT", main_before)
+
+    @unittest.skipIf(fcntl is None, "fcntl が無い (Windows は対象外)")
+    def test_integrate_stops_a_hanging_merge_instead_of_calling_it_a_conflict(self) -> None:
+        """merge が終わらないとき、衝突 (exit 3) とは別に、期限切れとして止まる。"""
+        self._short_timeout("GIT_TIMEOUT", 3)
+        args = self._integrate_ready()
+        self._hang_hook(self.proj / ".git/hooks/pre-merge-commit")
+        main_before = self._origin_main()
+        r = self._ctl_run_bounded(*args)
+        self._assert_nothing_integrated(r, 2, "git merge が期限内に終わらなかった", main_before)
+        self.assertNotIn("CONFLICT: origin/main", r.stderr)
 
 
 @unittest.skipIf(fcntl is None, "fcntl が無い (Windows は対象外)")

@@ -17,6 +17,8 @@
                         前提 (ロックはこの loopctl.py を置いた checkout の merge.lock なので、別の clone から回す
                         brain どうしは排他されない。ネットワーク FS 上の repo・複数の機械・複数の clone で回すなら、
                         共有できるロックに差し替える)
+  - 期限              : GIT_TIMEOUT / CHECK_TIMEOUT。ロックを持ったまま流す git と検査が終わらないと以後の integrate が
+                        BUSY を返し続けるので、期限で止めて失敗で終える。検査の期限は自分の suite の最長に合わせる
 統合経路を「PR + bot」や「直接 push」にするなら ci-start / ci-wait / integrate を差し替える。
 
 brain (main セッション) だけが使う。サブエージェントには使わせない。
@@ -65,6 +67,13 @@ WORKFLOW = "validate.yml"
 BRANCH_PREFIX = "loop/"
 # gh の active account の期待値。None なら origin の owner を使う (org の repo では明示する)
 EXPECTED_GH_LOGIN: str | None = None
+# 外部コマンドの期限 (秒)。integrate は merge.lock を持ったまま git と検査を流すので、どれかが終わらないと
+# 以後の integrate が BUSY を返し続ける。期限を過ぎたら止めて失敗で終え (ロックは finally で外れる)、次の tick で再試行できるようにする。
+#   GIT_TIMEOUT   : git 1 回あたり (fetch / push / worktree / merge)。通信と checkout が主で、数分あれば足りる
+#   CHECK_TIMEOUT : _lane_checks の unittest と検査 script の 1 本あたり。suite の最長に余裕を足した値にする
+TIMEOUT_RC = 124
+GIT_TIMEOUT = 300
+CHECK_TIMEOUT = 1800
 # lane 名は tmp の下のディレクトリ名に使う。/ や .. を通すと tmp の外を指せるので、形を限る
 LANE_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
@@ -114,18 +123,45 @@ def die(msg: str, code: int = 2) -> None:
     sys.exit(code)
 
 
+def _kill_tree(proc: subprocess.Popen[str]) -> None:
+    """子とその子孫を止める。sh() は子を新しい process group に入れているので、group ごと送る
+    (子だけを kill すると、孫が pipe を持ったまま残り、読み取りが終わらない)。"""
+    try:
+        if hasattr(os, "killpg"):
+            os.killpg(proc.pid, 9)
+        else:
+            proc.kill()
+    except OSError:
+        pass
+
+
 def sh(args: list[str], cwd: Path | None = None, check: bool = True,
-       env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
-    p = subprocess.run(args, cwd=str(cwd) if cwd else None, capture_output=True,
-                       text=True, stdin=subprocess.DEVNULL,
-                       env={**os.environ, **env} if env else None)
+       env: dict[str, str] | None = None, timeout: float | None = None) -> subprocess.CompletedProcess[str]:
+    """外部コマンドを流す。timeout (秒) を過ぎたら子の process group を止め、終了コード TIMEOUT_RC で返す
+    (check=True なら die)。timeout=None は待ち続ける (ci-wait の `gh run watch` のように、長さが決まらないものだけ)。"""
+    proc = subprocess.Popen(args, cwd=str(cwd) if cwd else None, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            text=True, stdin=subprocess.DEVNULL, start_new_session=True,
+                            env={**os.environ, **env} if env else None)
+    try:
+        out, err = proc.communicate(timeout=timeout)
+        p = subprocess.CompletedProcess(args, proc.returncode, out, err)
+    except subprocess.TimeoutExpired:
+        _kill_tree(proc)
+        try:
+            out, err = proc.communicate(timeout=10)
+        except subprocess.TimeoutExpired:
+            out, err = "", ""
+        p = subprocess.CompletedProcess(
+            args, TIMEOUT_RC, out or "", f"{err or ''}TIMEOUT: {timeout:g} 秒で終わらず止めた: {' '.join(args[:4])} …\n")
     if check and p.returncode != 0:
         die(f"{' '.join(args[:4])} … (exit {p.returncode})\n{p.stdout}{p.stderr}".rstrip(), 2)
     return p
 
 
-def git(*args: str, cwd: Path = REPO, check: bool = True) -> subprocess.CompletedProcess[str]:
-    return sh(["git", "-C", str(cwd), *args], check=check)
+def git(*args: str, cwd: Path = REPO, check: bool = True,
+        timeout: float = GIT_TIMEOUT) -> subprocess.CompletedProcess[str]:
+    """timeout の既定は GIT_TIMEOUT (秒)。"""
+    return sh(["git", "-C", str(cwd), *args], check=check, timeout=timeout)
 
 
 def load_events() -> list[dict]:
@@ -414,13 +450,14 @@ def _lane_checks(work: Path, scope: str) -> tuple[bool, str]:
             if not tdir.is_dir() or "__pycache__" in tdir.parts:
                 continue
             p = sh([sys.executable, "-m", "unittest", "discover", "tests"],
-                   cwd=tdir.parent, check=False, env=env)
+                   cwd=tdir.parent, check=False, env=env, timeout=CHECK_TIMEOUT)
             logs.append(f"[{tdir.parent.relative_to(work)}] exit {p.returncode}\n{p.stderr[-800:]}")
             if p.returncode != 0:
                 return False, "\n".join(logs)
     for script in ("check_marketplace_entry_sync.py", "check_codex_manifest_version.py"):
-        p = sh([sys.executable, str(work / "scripts" / script)], cwd=work, check=False, env=env)
-        logs.append(f"[{script}] exit {p.returncode}")
+        p = sh([sys.executable, str(work / "scripts" / script)], cwd=work, check=False, env=env,
+               timeout=CHECK_TIMEOUT)
+        logs.append(f"[{script}] exit {p.returncode}" + (" TIMEOUT (期限内に終わらず止めた)" if p.returncode == TIMEOUT_RC else ""))
         if p.returncode != 0:
             return False, "\n".join(logs) + "\n" + p.stdout[-800:]
     return True, "\n".join(logs)
@@ -459,6 +496,9 @@ def cmd_integrate(a: argparse.Namespace) -> None:
             git("worktree", "add", "-q", "--detach", str(work), "origin/main")
             base = git("rev-parse", "HEAD", cwd=work).stdout.strip()
             mg = git("merge", "--no-ff", "-q", "-F", str(msg), a.sha, cwd=work, check=False)
+            if mg.returncode == TIMEOUT_RC:
+                git("merge", "--abort", cwd=work, check=False)
+                die(f"git merge が期限内に終わらなかった (push しない)\n{mg.stderr}", 2)
             if mg.returncode != 0:
                 git("merge", "--abort", cwd=work, check=False)
                 print(f"CONFLICT: origin/main ({base[:10]}) と衝突。レーンに main を取り込ませる\n"
@@ -479,6 +519,9 @@ def cmd_integrate(a: argparse.Namespace) -> None:
             push = git("push", "-q", "origin", "HEAD:refs/heads/main", cwd=work, check=False)
             if push.returncode == 0:
                 break
+            if push.returncode == TIMEOUT_RC:  # 届いたか分からない。再試行せず、次の tick が origin/main から見直す
+                print(f"FAIL: main への push が期限内に終わらなかった\n{push.stderr}", file=sys.stderr)
+                sys.exit(5)
             if attempt == 2:
                 print(f"FAIL: main への push が 2 回拒否された\n{push.stderr}", file=sys.stderr)
                 sys.exit(5)

@@ -100,7 +100,14 @@ stateDiagram-v2
   shell の `exec 9>merge.lock` は継ぐので、background に残った子が持ち続け、親を kill しても外れない)。
   pid を書いたファイルでは、空や壊れたファイル・別の process に再利用された pid が残ると
   再試行が永久に続き、死んだ pid を 2 つが同時に取り直すと両方が持てる。flock のファイルは
-  解放しても消さない (消すと、消す前に開いた側と作り直した側が別のファイルに flock を取る)
+  解放しても消さない (消すと、消す前に開いた側と作り直した側が別のファイルに flock を取る)。
+  BUSY が続くときの持ち主は `lsof <merge.lock のパス>` で分かる (書き込みで開いたロックも、読み取りで開き直したロックも、
+  持ち主の pid が出る)。持ち主が終わるのを待ち、ファイルは消さない (持たれている間に消すと、2 つの integrate が同時に持てる)
+- **検査も git も期限を付ける**: ロックを持ったまま流すもの (git の fetch / push / merge、検査の unittest と script) のどれかが
+  終わらないと、ロックが外れず、以後の integrate が BUSY を返し続ける。外部コマンドには期限を付け、過ぎたら子の process group ごと止めて
+  失敗で終える (ロックは終了で外れる)。ひな形の `loopctl.py` は git 1 回あたり 300 秒 (`GIT_TIMEOUT`)、検査 1 本あたり 1800 秒
+  (`CHECK_TIMEOUT`)。検査は suite の最長に余裕を足した値に直す。main への push が期限を過ぎたときは届いたか分からないので、
+  再試行せず exit 5 で終え、次の tick が origin/main を見直す
 - **未公開かどうかは git で判定する**: 「最後の公開イベント以降の merge」とイベントの
   順序で数えると、検査中に入った merge が次の一覧から落ちる。merge の SHA が公開済みの
   main に含まれるか (`merge-base --is-ancestor`) で判定する
