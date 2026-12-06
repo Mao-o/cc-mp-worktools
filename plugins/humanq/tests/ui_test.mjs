@@ -1631,7 +1631,7 @@ test("最長の失敗の知らせを 3 つ出しても、低い画面 (高さ 40
       await page.setViewportSize({ width: w, height: h });
       await page.evaluate(([stale, k]) => {
         for (const t of document.querySelectorAll("#toasts .toast .toast-x")) t.click();
-        const label = id => `「${"あ".repeat(23)}…」(bd_092a232e-${id})`;
+        const label = id => `「${"あ".repeat(23)}…」(bd_00000000-${id})`;
         toast(`${label("aaaaaaa" + k)}: ${stale}`);
         for (const id of ["bbbbbbb", "ccccccc"]) toast(`${label(id + k)}: ${"い".repeat(119)}…。カードを戻しました`);
       }, [STALE_MSG, `${w}x${h}`]);
