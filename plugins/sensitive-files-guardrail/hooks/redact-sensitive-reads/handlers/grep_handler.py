@@ -30,8 +30,9 @@ Grep が実際に呼ばれるのは Windows 既定 / ``--tools`` ``--allowedTool
 - 片は ripgrep と同じくバックスラッシュのエスケープを解いた形でも判定する (0.36.10。
   POSIX のみ。``"\\.npmrc"`` は ``.npmrc`` と、``"*\\.env"`` は ``*.env`` と同じ deny)
 - ``!`` で始まる片は ripgrep の除外で検索対象を足さないので判定しない。文字列全体の
-  読みの deny も、除外の片を除くと当たらないものは外す (0.36.12。``"!.env"`` /
-  ``"a.txt,!.env"`` は allow)
+  読みの deny も、片が全部除外のときと除外の片だけで当たるときは、除外の片を除いた
+  文字列で読み直す (0.36.12。``"!.env"`` / ``"a.txt,!.env"`` は allow。除外でない片
+  との連結でだけ当たる ``"credentials,!x.json"`` は 0.36.11 と同じ deny)
 - 内部例外は ``__main__`` の catch-all が ``ask_or_deny`` に倒す
 
 **``ask`` を作らないのはディレクトリ走査だけ** (0.34.0 のマージ前レビュー
@@ -266,32 +267,35 @@ def _unescape_like_rg(piece: str, *, windows: bool = os.name == "nt") -> str:
     return "".join(out)
 
 
-def _without_exclusions(
-    glob: str, *, windows: bool = os.name == "nt"
-) -> str | None:
-    """``glob`` から除外の片 (``!`` で始まる片) を除いた文字列 (0.36.12)。
+def _exclusion_parts(glob: str, pieces: list[str]) -> tuple[str, str] | None:
+    """``glob`` を、除外の片 (``!`` で始まる片) を除いた文字列と、除外の片だけを
+    残した文字列に分ける (0.36.12)。
 
-    除外の片が無ければ ``None``。除外の片は、その直前の区切り (空白とカンマ) と
-    一緒に除き、最後に前後の区切りを落とす (``"a.txt,!.env"`` → ``"a.txt"``、
-    ``"!.env,credentials,a.json"`` → ``"credentials,a.json"``、``"!.env"`` → ``""``)。
-    残りの片の間の区切りは書いたまま残す (片をまたいで当たる利用者の rule の読みを
-    変えないため)。
+    ``pieces`` は ``glob`` を ``_split_like_cli`` で分けた片 (``_glob_verdict`` の
+    片の判定と同じ分け方)。除外の片が無ければ ``None``。どちらの文字列も、片を
+    その直前の区切り (空白とカンマ) と一緒に振り分け、最後に前後の区切りを落とす
+    (``"a.txt,!.env"`` → ``("a.txt", "!.env")``、``"!.env,credentials,a.json"`` →
+    ``("credentials,a.json", "!.env")``、``"!.env"`` → ``("", "!.env")``)。片の間の
+    区切りは書いたまま残す (片をまたいで当たる利用者の rule の読みを変えないため)。
 
-    片は ``_split_like_cli`` の片をそのまま使い、位置は前から順に探す。片と片の間は
-    区切り (空白とカンマ) だけで、片は区切りの文字で始まらないので、前の片の終わり
-    から探した最初の一致が、その片の位置になる。
+    位置は前から順に探す。片と片の間は区切り (空白とカンマ) だけで、片は区切りの
+    文字で始まらないので、前の片の終わりから探した最初の一致が、その片の位置になる。
     """
-    pieces = _split_like_cli(glob, windows=windows)
     if not any(p.startswith("!") for p in pieces):
         return None
-    out: list[str] = []
+    rest: list[str] = []
+    excluded: list[str] = []
     pos = 0
     for piece in pieces:
         start = glob.index(piece, pos)
-        if not piece.startswith("!"):
-            out.append(glob[pos : start + len(piece)])
+        (excluded if piece.startswith("!") else rest).append(
+            glob[pos : start + len(piece)]
+        )
         pos = start + len(piece)
-    return "".join(out).strip(_CLI_GLOB_SEPARATORS)
+    return (
+        "".join(rest).strip(_CLI_GLOB_SEPARATORS),
+        "".join(excluded).strip(_CLI_GLOB_SEPARATORS),
+    )
 
 
 def _glob_verdict(
@@ -311,13 +315,23 @@ def _glob_verdict(
 
     ``!`` で始まる片は ripgrep の除外 (``--glob '!x'``) で検索対象を足さないので、
     片としては判定しない (``"*.py,!.env"`` は 0.36.8 と同じ ask)。全体の読みの
-    deny も、除外の片だけで当たったものは外す (0.36.12)。全体の読みが deny のときは、
-    除外の片を除いた文字列 (``_without_exclusions``) で全体の読みをやり直し、その
-    結論を採る。``"!.env"`` / ``"a.txt,!.env"`` は除外の片を除くと ``""`` /
-    ``"a.txt"`` で当たらないので allow、``"credentials,!x,a.json"`` は
-    ``"credentials,a.json"`` が当たるので deny のまま (文面は除いた後の形を名指す。
-    除いた後の形は ``!`` で始まらないので、除外の案内が ``!!`` を勧めない)。
-    全体の読みが pause のとき・除外の片が無いときは 0.36.11 と同じ読み。
+    deny も、除外の片だけで当たったものは外す (0.36.12)。全体の読みが deny で、
+    片が全部除外のとき、または除外の片だけで当たるとき (除外の片のどれかが単独で
+    当たり、除外の片だけを残した文字列でも全体の読みが当たる) は、除外の片を除いた
+    文字列 (``_exclusion_parts``) で全体の読みをやり直し、その結論を採る:
+
+    - ``"!.env"`` / ``"a.txt,!.env"`` は除外の片を除くと ``""`` / ``"a.txt"`` で
+      当たらないので allow
+    - ``"!x.secret,credentials,a.json"`` は ``"credentials,a.json"`` が当たるので
+      deny のまま (文面は除いた後の形を名指す。``!`` で始まらないので、除外の案内が
+      ``!!`` を勧めない)
+    - 除外の片を単独で読んでも当たらず、除外でない片との連結でだけ当たる形
+      (``"credentials,!x.json"`` が ``credentials*.json`` に、``".env.example,!node_modules"``
+      が ``.env.*`` に当たる) と、機密名の除外の片があっても除外の片だけの文字列では
+      当たらない形 (``"credentials,!x.pem,!x.json"``) は読み直さない。判定も文面も
+      0.36.11 と同じ deny
+
+    全体の読みが pause のとき・除外の片が無いときも 0.36.11 と同じ読み。
 
     片は ripgrep がエスケープを解いた形 (``_unescape_like_rg``) でも判定する
     (0.36.10。``\\.npmrc`` は ``.npmrc`` と同じ deny)。解く前の形の判定 (0.36.9) も
@@ -326,7 +340,9 @@ def _glob_verdict(
     形でも当たる片は、解いた形の除外を足しても、解く前の形を名指す deny が続く)。
     """
     verdict = "allow"
-    for piece in _split_like_cli(glob):
+    # 下の読み直しも同じ片を使う (分け方を片の判定と揃える)
+    pieces = _split_like_cli(glob)
+    for piece in pieces:
         if piece.startswith("!"):
             # ripgrep の除外 (``--glob '!x'``)。検索対象を足さないので片としては
             # 判定しない (0.36.8 までの読みは下の全体の判定が残す)
@@ -341,12 +357,22 @@ def _glob_verdict(
     whole = _one_glob_verdict(glob, rules)
     whole_target = glob
     if whole == "deny":
-        # 除外の片だけで当たった deny は外す (0.36.12)。除外の片を除いた文字列で
-        # 全体の読みをやり直す。空なら名前として判定しない
-        rest = _without_exclusions(glob)
-        if rest is not None:
-            whole = _one_glob_verdict(rest, rules) if rest else "allow"
-            whole_target = rest
+        # 除外の片だけで当たった deny は外す (0.36.12)。片が全部除外のとき、または
+        # 除外の片だけで当たるときだけ、除外の片を除いた文字列で全体の読みをやり直す
+        # (空なら名前として判定しない)。除外でない片との連結でだけ当たる形は 0.36.11 と同じ
+        parts = _exclusion_parts(glob, pieces)
+        if parts is not None:
+            rest, excluded = parts
+            if not rest or (
+                any(
+                    _one_glob_verdict(p, rules) == "deny"
+                    for p in pieces
+                    if p.startswith("!")
+                )
+                and _one_glob_verdict(excluded, rules) == "deny"
+            ):
+                whole = _one_glob_verdict(rest, rules) if rest else "allow"
+                whole_target = rest
     if whole == "deny":
         return "deny", whole_target
     if whole == "pause":

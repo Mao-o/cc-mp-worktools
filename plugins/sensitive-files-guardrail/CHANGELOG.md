@@ -41,28 +41,45 @@ commit 52113a1 で完了)。
   片としては判定していなかったが、0.36.8 の読みを残すために和に入れている「文字列全体を 1 つの名前として読む判定」が
   `!.env` を `*.env` に当たる名前と読み、`!.env` 単独・`a.txt,!.env`・`!**/.env`・`!x.pem` を全 mode で deny に
   していた。deny の文面は文字列全体を名指すので、除外の案内は `!!.env` を勧めていた。0.34.0 からあり、退行ではない
-- 全体の読みが deny のときは、除外の片をその直前の区切りと一緒に除いた文字列 (`a.txt,!.env` → `a.txt`、
-  `!.env` → 空) で全体の読みをやり直し、その結論を採る。空なら名前として判定しない:
-  - 除いても当たる形 (`credentials,!x,a.json` → `credentials,a.json` が `credentials*.json` に当たる) は deny の
-    ままで、deny の文面と除外の案内は除いた後の形を名指す。除いた後の形は `!` で始まらないので、案内が `!!` を
+- 全体の読みが deny で、片が全部除外のとき、または除外の片だけで当たるとき (除外の片のどれかが単独で機密名に
+  当たり、除外の片だけを並べた文字列 (`a.txt,!.env` → `!.env`) でも全体の読みが当たる) は、除外の片をその直前の
+  区切りと一緒に除いた文字列 (`a.txt,!.env` → `a.txt`、`!.env` → 空) で全体の読みをやり直し、その結論を採る。
+  空なら名前として判定しない:
+  - 除いても当たる形 (`credentials,!x.pem,a.json` → `credentials,a.json` が `credentials*.json` に当たる) は deny
+    のままで、deny の文面と除外の案内は除いた後の形を名指す。除いた後の形は `!` で始まらないので、案内が `!!` を
     勧めない (`!x.secret,credentials,a.json` は 0.36.11 で `!!x.secret,credentials,a.json` を勧めていた)
+  - それ以外の deny は読み直さず、判定も文面も 0.36.11 と同じ。除外の片を単独で読んでも当たらず、除外でない片
+    との連結でだけ当たる形 (`credentials,!x.json` が `credentials*.json` に、`.env.example,!node_modules` が末尾の
+    `.example` を失って `.env.*` に当たる。除外の片の無い `credentials,x.json` / `.env.example,a.txt` と同じ
+    deny) と、機密名の除外の片はあっても除外の片だけの文字列では当たらない形 (`credentials,!x.pem,!x.json`。
+    全体の deny は上と同じ連結で起きている)。この形で glob が `!` で始まるもの (`!{.env, }`) は、0.36.11 と同じく
+    文面が glob 全体を名指し、案内が `!!` を勧める
   - 外すのは deny だけ。全体の読みが ask の形 (`!*.py` / `a.txt,!*.py` / `!.env*`) と、除外の片を含まない glob の
     判定・文面は 0.36.11 と同じ
 - 0.36.11 と判定が変わる入力: `!` で始まる片 42 種とそれ以外の片 45 種を空白・カンマの組み合わせで 1〜4 個並べた形と、
   `!`・区切り・波括弧を多めに含む文字のランダム列の計 123,437 の glob を旧版と新版に流した:
-  - 旧 deny → 新 allow が 7,542 件、旧 deny → 新 ask (auto では allow) が 632 件 (`*.py,!sub/.env` のように、
-    残りの片が ask の形)。どれも除外の片を含み、片が全部除外の形が 4,063 件、除外の片を除いた残りが
-    全体の読みで当たらない形が 4,111 件
+  - 旧 deny → 新 allow が 7,386 件、旧 deny → 新 ask (auto では allow) が 632 件 (`*.py,!sub/.env` のように、
+    残りの片が ask の形)。片が全部除外の形が 4,063 件、除外の片が単独で機密名に当たる形が 3,955 件で、
+    どちらでもない形は 0 件
+  - 利用者の patterns.local.txt (`.env` の除外を含む) を置いても同じく、片が全部除外 4,027 件・除外の片が単独で
+    機密名 3,727 件・どちらでもない 0 件
   - 判定が強くなる向き (旧 allow → 新 ask / deny、旧 ask → 新 deny) は 0 件。handler の例外は旧新とも 0 件
-  - 判定が同じで文面が変わったのは 44 件で、どれも除外の片を含み deny のままの形 (文面が除いた後の形を名指す)。
-    開示 note の有無の差は 0 件
-- rg 16.0.0 の実測: 旧 deny → 新 deny でない 8,174 の glob を、Claude Code と同じく片ごとの `--glob` で
+  - 判定が同じで文面が変わったのは 25 件で、どれも除外の片だけで当たり、除いても deny のままの形 (文面が除いた
+    後の形を名指す)。開示 note の有無の差は 0 件
+  - `path` が機密名の symlink・特殊ファイルなどで判定できない (`path` 単独で ask。bypassPermissions は deny)
+    とき、`glob` が除外の片だけで当たる形 (`!.env` / `a.txt,!.env`) は、0.36.11 の deny から `path` 単独と同じ
+    判定になる。ripgrep は明示したファイルに `--glob` の除外を当てない (rg 16.0.0 で実測) ので、0.36.11 の deny
+    は除外の片を名前として読んだ結果だった。連結でだけ当たる形 (`credentials,!x.json`) は 0.36.11 と同じ deny
+- rg 16.0.0 の実測: 旧 deny → 新 deny でない 8,018 の glob を、Claude Code と同じく片ごとの `--glob` で
   `--hidden` の有無と `.gitignore` (`.env` と `*.pem`) の有無の 4 通りで流し、返るファイルがどれも「除外の片を
   除いた文字列の片だけで検索したとき」の部分集合だった (除いた後が空なら `--glob` の無い走査、つまり
-  ディレクトリ走査と同じ。ディレクトリ走査は 0.34.0 から allow)。`!.env` と `a.txt,!.env` は 4 通りとも `.env` を
-  返さない。fixture は機密の名前の一式と、各 glob・片・片から `!` を外した形を名前にしたファイル
-- テスト: `tests/test_grep_handler.py::TestGrepGlobExclusionsOnly` (8 件)。`TestGrepGlobSplitLikeCli::
-  test_exclusion_pieces_do_not_deny` の `!.env` / `a.txt,!.env` の期待を deny から allow に変えた
+  ディレクトリ走査から除外した名前を引いたもので、`.env.local` / `credentials.json` などの機密名のファイルは
+  ディレクトリ走査と同じく返る。ディレクトリ走査は 0.34.0 から allow)。`!.env` と `a.txt,!.env` は 4 通りとも
+  `.env` を返さない。fixture は機密の名前の一式と、各 glob・片・片から `!` を外した形を名前にしたファイル
+- テスト: `tests/test_grep_handler.py::TestGrepGlobExclusionsOnly` (11 件。読み直しの片が片の判定と同じ分け方で
+  あること、連結でだけ当たる形が 0.36.11 と同じ deny であること、`path` が判定できないときの判定を含む)。
+  `TestGrepGlobSplitLikeCli::test_exclusion_pieces_do_not_deny` の `!.env` / `a.txt,!.env` の期待を deny から
+  allow に変え、`credentials,!x.json` を deny の期待に足した
 
 ## 0.36.11
 

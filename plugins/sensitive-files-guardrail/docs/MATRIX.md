@@ -680,7 +680,7 @@ handler と、`glob` は **Bash の operand glob と同じ三態** (deny /
 | 片のバックスラッシュのエスケープを解いた形が上の 4 つに当たる (`\.npmrc` / `.np\mrc` / `id_rs\a` / `*\.env` / `\.env*` / `{\.env,x}`。macOS / Linux のみ。0.36.10) | **deny** | **deny** | **deny** | **deny** | **deny** |
 | `glob` がそれ以外の**ワイルドカード**を含む (`*.py` / `*.pem` / `id_rsa*` / `*.{ts,tsx}` / `{a,b}`)、および basename 側が `*` / `**` だけの走査 glob (`*` / `src/**` — 絞り込みではなく走査そのものなので、ディレクトリ走査と同じ露出。deny にするとディレクトリ走査より厳しくなり整合しない) | ask | ask | **allow** | ask | **allow** |
 | `glob` が非機密の **literal** (`README.md` / `src/main.py`) | allow | allow | allow | allow | allow |
-| `glob` が除外の指定 (`!` で始まる片) だけ、または文字列全体の読みが除外の片だけで機密名に当たる (`!.env` / `a.txt,!.env` / `!**/.env` / `!x.pem` / `!.env,!x.pem` / `credentials,!x.json`。0.36.12。0.36.11 までは全 mode で deny)。残りの片が ask の形 (`*.py,!sub/.env`) は ask の行、全体の読みが ask の形 (`!*.py` / `!.env*`) は ask のまま | allow | allow | allow | allow | allow |
+| `glob` が除外の指定 (`!` で始まる片) だけ、または文字列全体の読みが除外の片だけで機密名に当たる (除外の片のどれかが単独で機密名に当たり、除外の片だけを並べた文字列でも当たる。`!.env` / `a.txt,!.env` / `!**/.env` / `!x.pem` / `!.env,!x.pem` / `rsa !x.key`。0.36.12。0.36.11 までは全 mode で deny)。残りの片が ask の形 (`*.py,!sub/.env`) は ask の行、全体の読みが ask の形 (`!*.py` / `!.env*`) は ask のまま。除外でない片との連結でだけ当たる形 (`credentials,!x.json` / `.env.example,!node_modules` / `credentials,!x.pem,!x.json`) は 0.36.11 と同じ deny | allow | allow | allow | allow | allow |
 | `glob` のブレースが閉じていない / 分岐が上限超 (`{.env,x` / `{a,b}`×9) | ask | ask | **allow** | ask | **allow** |
 | `patterns.txt` 読込失敗 | ask + stderr | ask | ask | ask | **deny** + stderr |
 | `path` の normalize 失敗 / handler 内例外 | ask | ask | ask | ask | **deny** |
@@ -728,16 +728,24 @@ handler と、`glob` は **Bash の operand glob と同じ三態** (deny /
 > **除外の片だけで当たる全体の読みは deny にしない** (0.36.12): 0.36.11 までは、文字列
 > 全体の読みが `!.env` を `*.env` に当たる名前と読み、`!.env` 単独・`a.txt,!.env`・
 > `!**/.env`・`!x.pem` が全 mode で deny、除外の案内も `!!.env` を勧めていた。ripgrep の
-> `--glob '!x'` は x を検索から外す指定で、検索対象を足さない。全体の読みが deny のときは、
-> 除外の片をその直前の区切りと一緒に除いた文字列 (`a.txt,!.env` → `a.txt`) で全体の読みを
-> やり直し、空なら名前として判定しない。除いても当たる形 (`credentials,!x,a.json` →
-> `credentials,a.json`) は deny のままで、文面と除外の案内は除いた後の形を名指す (`!` で
-> 始まらないので `!!` を勧めない)。全体の読みが ask の形 (`!*.py` / `a.txt,!*.py`) は
-> 0.36.11 と同じ ask (外したのは deny だけ)。rg 16.0.0 の実測: 0.36.11 で deny・0.36.12 で
-> deny でなくなる 8,174 の glob を、`--hidden` の有無と `.gitignore` の有無の 4 通りで流し、
-> どれも「除外の片を除いた文字列の片だけで検索したとき」に返るファイルの部分集合だった
-> (除いた後が空なら `--glob` の無い走査 = ディレクトリ走査と同じ。`!.env` と `a.txt,!.env`
-> は `.env` を返さない)。
+> `--glob '!x'` は x を検索から外す指定で、検索対象を足さない。全体の読みが deny で、
+> 片が全部除外のとき、または除外の片だけで当たるとき (除外の片のどれかが単独で機密名に
+> 当たり、除外の片だけを並べた文字列 (`a.txt,!.env` → `!.env`) でも全体の読みが当たる)
+> は、除外の片をその直前の区切りと一緒に除いた文字列 (`a.txt,!.env` → `a.txt`) で全体の
+> 読みをやり直し、空なら名前として判定しない。除いても当たる形 (`credentials,!x.pem,a.json`
+> → `credentials,a.json`) は deny のままで、文面と除外の案内は除いた後の形を名指す (`!` で
+> 始まらないので `!!` を勧めない)。それ以外の deny は読み直さず、判定も文面も 0.36.11 と
+> 同じ: 除外の片を単独で読んでも当たらず、除外でない片との連結でだけ当たる形
+> (`credentials,!x.json` が `credentials*.json` に、`.env.example,!node_modules` が末尾の
+> `.example` を失って `.env.*` に当たる。除外の片の無い `credentials,x.json` /
+> `.env.example,a.txt` と同じ deny) と、機密名の除外の片はあっても除外の片だけの文字列では
+> 当たらない形 (`credentials,!x.pem,!x.json`)。全体の読みが ask の形 (`!*.py` /
+> `a.txt,!*.py`) は 0.36.11 と同じ ask (外したのは deny だけ)。rg 16.0.0 の実測: 0.36.11 で
+> deny・0.36.12 で deny でなくなる 8,018 の glob を、`--hidden` の有無と `.gitignore` の有無の
+> 4 通りで流し、どれも「除外の片を除いた文字列の片だけで検索したとき」に返るファイルの
+> 部分集合だった (除いた後が空なら `--glob` の無い走査 = ディレクトリ走査と同じで、除外した
+> 名前以外の機密名のファイル (`.env.local` / `credentials.json` など) は返る。`!.env` と
+> `a.txt,!.env` は `.env` を返さない)。
 >
 > **片は ripgrep と同じくエスケープを解いた形でも読む** (0.36.10): ripgrep は
 > macOS / Linux で `\x` を「x そのもの」と読む (rg 16.0.0 実測: `--glob '\.npmrc'` /
