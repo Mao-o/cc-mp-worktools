@@ -34,6 +34,21 @@ FAIL にする:
 - 閉じていない flow list
 - キーの値の生テキストに `Bash` があるのに、Bash の付与を 1 つも読み取れなかった
 
+## frontmatter の切り出し (Claude Code と揃える)
+
+Claude Code の読み方に合わせる (CLI 2.1.337 の `claude plugin validate` で実測)。先頭の `---` から**最初に
+現れる `---`** までが frontmatter で、その `---` は単独の行でなくてよい。
+
+- 開きの `---` の後ろに `---` が 1 つも無いもの (`...` で終えて本文にも `---` が無い形・
+  閉じ無し) は FAIL にする。Claude Code は frontmatter として読まないので、name も
+  description も allowed-tools も効かない (壊れた skill を黙って通さない)
+- `...` で終えていても、本文のどこかに `---` (水平線や表の区切り) があれば、Claude Code は
+  そこまでを frontmatter として読む (`...` は閉じにならない)。検査も同じ範囲を読む
+- 閉じの `---` が単独の行でない形 (`---x`・`----`・`--- x`・値の途中の `---` など) は、
+  Claude Code が閉じと読んだ位置でずれるので FAIL にする。字下げだけの `  ---` は単独の行として扱う
+- 先頭が開きの形でないもの (` ---` のように行頭に空白がある・`---` で始まらない・
+  `---x`・`----`) は、Claude Code も frontmatter なしと読むので skip する
+
 ## 使い方
 
     python3 scripts/check_skill_allowed_tools.py [--root <repo root>]
@@ -80,15 +95,59 @@ _BASH_WORD_RE = re.compile(r"\bBash\b")
 _ITEM_RE = re.compile(r"-(?:\s+|$)")
 
 
-def _frontmatter_lines(text: str) -> list[str] | None:
-    """先頭の `---` で囲まれた frontmatter の行を返す。無ければ None。"""
-    lines = text.lstrip("\ufeff").splitlines()
-    if not lines or lines[0].strip() != "---":
-        return None
-    for i in range(1, len(lines)):
-        if lines[i].strip() == "---":
-            return lines[1:i]
-    return None
+# Claude Code が frontmatter を切り出す形 (CLI 2.1.337 の `claude plugin validate` で実測。
+# validate も skill の読み込みも同じ正規表現 `^---\s*\n([\s\S]*?)---\s*\n?` を使う)。
+# 先頭の BOM を 1 つだけ落とし、開きの `---` (後ろは空白のみ) + 改行から、**最初に現れる
+# `---` まで**が frontmatter。その `---` は行頭・単独の行でなくてよい (`---x`・`----`・
+# 行の途中の `---` でも閉じる)。`...` は閉じにならない (本文の水平線の `---` があればそこで閉じる)。
+# 開きの後ろに `---` が 1 つも無いものは、Claude Code では「frontmatter なし」で YAML の項目が
+# 1 つも効かない。先頭が `---x`・`----`・空行・空白から始まるものも開きと読まない
+#
+# 空白は JavaScript の `\s` に合わせる。ECMAScript の `\s` は WhiteSpace と LineTerminator:
+#   WhiteSpace     = TAB U+0009, VT U+000B, FF U+000C, ZWNBSP U+FEFF, USP (Unicode の Zs:
+#                    U+0020, U+00A0, U+1680, U+2000-U+200A, U+202F, U+205F, U+3000)
+#   LineTerminator = LF U+000A, CR U+000D, LS U+2028, PS U+2029
+# Python の `\s` とは U+FEFF (JS だけ) と U+001C-U+001F・U+0085 (Python だけ) が違う。
+# 一覧は Unicode 16.0 の Zs と、JS の `/\s/` を全コードポイントに当てた結果の両方と一致した
+_JS_WS = r"[\u0009-\u000d\u0020\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000\ufeff]"
+_OPEN_RE = re.compile(rf"---{_JS_WS}*\n")
+_FRONTMATTER_RE = re.compile(rf"---{_JS_WS}*\n([\s\S]*?)---{_JS_WS}*\n?")
+# 閉じの行が単独の `---` か。後ろの空白は開きと同じく JS の `\s` も認める (U+FEFF は Python の
+# `\s` に無い)。Python の `\s` も残す (後ろの U+0085 なども Claude Code の読みは変えない)
+_CLOSE_LINE_RE = re.compile(r"\s*---[\s\ufeff]*")
+_UNCLOSED = (
+    "frontmatter が閉じていない (開きの `---` の後ろに `---` が無い。`...` は閉じにならない)。"
+    "Claude Code は frontmatter として読まないので、name も description も allowed-tools も効かない"
+)
+
+
+def _frontmatter_lines(text: str) -> tuple[list[str] | None, list[str]]:
+    """Claude Code が読む frontmatter の行と、読み方のずれの理由を返す。
+
+    先頭が開きの形でない (Claude Code も frontmatter なしと読む) ときは (None, [])。
+    開きはあるのに後ろに `---` が無いときは (None, [理由])。Claude Code が閉じと読む `---` が
+    単独の行でないときは、行単位の読みとずれるので理由を返す。
+    """
+    if text.startswith("\ufeff"):  # Claude Code が落とす BOM は 1 つだけ
+        text = text[1:]
+    if _OPEN_RE.match(text) is None:
+        return None, []
+    # 後ろに `---` が無ければ照合しない (Claude Code と同じ早期判定)。閉じの無い長い入力で、
+    # 開きの空白の後戻りごとに本文の末尾まで探す二乗の照合を避ける
+    m = _FRONTMATTER_RE.match(text) if text.find("---", 3) >= 0 else None
+    if m is None:
+        return None, [_UNCLOSED]
+    problems: list[str] = []
+    close_start = m.end(1)
+    line_start = text.rfind("\n", 0, close_start) + 1
+    line_end = text.find("\n", close_start)
+    line_end = len(text) if line_end == -1 else line_end
+    if not _CLOSE_LINE_RE.fullmatch(text[line_start:line_end]):
+        problems.append(
+            "frontmatter の閉じが `---` だけの行ではない (Claude Code は最初に現れる `---` "
+            f"で閉じる): `{text[line_start:line_end].strip()}`"
+        )
+    return m.group(1).splitlines(), problems
 
 
 def _strip_comment(line: str) -> str:
@@ -280,11 +339,13 @@ def main() -> int:
         except (OSError, UnicodeDecodeError) as exc:
             failures.append(f"{rel}: 読み取れません ({exc})")
             continue
-        fm = _frontmatter_lines(text)
+        fm, fm_problems = _frontmatter_lines(text)
         if fm is None:
+            # 開きの形でなければ理由は空 (skip)。閉じていなければ理由を FAIL にする
+            failures.extend(f"{rel}: {p}" for p in fm_problems)
             continue
         entries, problems = parse_allowed_tools(fm)
-        failures.extend(f"{rel}: {p}" for p in problems)
+        failures.extend(f"{rel}: {p}" for p in fm_problems + problems)
         for entry in entries:
             reason = violation(entry)
             if reason is None:
