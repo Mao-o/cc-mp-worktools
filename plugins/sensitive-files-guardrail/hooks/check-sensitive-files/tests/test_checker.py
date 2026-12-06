@@ -66,6 +66,18 @@ class BaseWithTmpDir(HermeticGitTestCase):
         import shutil
         shutil.rmtree(self.tmp, ignore_errors=True)
 
+    def _stop_git_discovery_above_tmp(self):
+        """git の repo 探索を tmp の親で止める (「repo の外」を作る)。
+
+        TMPDIR が git repo の中だと、tmp の上の repo が見つかってしまう。天井は探索の対象
+        (cwd) の親でなければ効かないので、tmp 自身ではなくその親を指す。
+        """
+        patcher = mock.patch.dict(
+            os.environ, {"GIT_CEILING_DIRECTORIES": str(Path(self.tmp).resolve().parent)}
+        )
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
 
 class BaseWithTmpRepo(BaseWithTmpDir):
     def setUp(self):
@@ -88,6 +100,7 @@ class TestIsGitRepo(BaseWithTmpRepo):
         self.assertTrue(is_git_repo(str(self.repo)))
 
     def test_false_outside_repo(self):
+        self._stop_git_discovery_above_tmp()
         self.assertFalse(is_git_repo(self.tmp))
 
 
@@ -111,6 +124,7 @@ class TestRepoContext(BaseWithTmpRepo):
         self.assertEqual(prefix, "sub/deep/")
 
     def test_non_git_dir_is_none(self):
+        self._stop_git_discovery_above_tmp()
         self.assertIsNone(repo_context(self.tmp))
 
 
@@ -152,6 +166,7 @@ class TestGitFailureVisibilityStaysSilent(BaseWithTmpRepo):
         # 「cwd が git 管理外」は git 呼出の失敗ではなく正常系。誤って
         # git_unavailable を出してはいけない (可視性を足すだけで判定に
         # 影響しないことの回帰確認)。
+        self._stop_git_discovery_above_tmp()
         with mock.patch("sys.stderr", new_callable=io.StringIO) as fake_err:
             result = repo_context(self.tmp)
         self.assertIsNone(result)

@@ -108,6 +108,18 @@ def encode_sample(text: str, encoding: str) -> bytes:
     """
     return text.encode(encoding)
 
+def skip_if_git_dir_above(testcase: unittest.TestCase, path) -> None:
+    """``path`` の祖先に ``.git`` があれば、そのテストを skip する。
+
+    製品の project root 解決は cwd から上へ ``.git`` を stat で遡る (遡りの上限を指定する手段が無い)。
+    ``TMPDIR`` が git repo の中にあると、tmp 配下の「repo の外」が repo の中になり、
+    「見つからない」ことを前提にするテストの前提が満たせない。
+    """
+    for parent in Path(path).resolve().parents:
+        if (parent / ".git").exists():
+            testcase.skipTest(f"{parent} に .git があり、repo の外という前提を作れない (TMPDIR が repo の中)")
+
+
 # 内部バックログ: unittest 実行が実ログ (~/.claude/logs/redact-hook.log) を
 # 汚染し計測値を誤らせる問題への対処。``core.logging`` はモジュール import 時に
 # ``SFG_LOG_PATH`` を読んで書込み先を解決する (``core/logging.py`` 参照) ため、

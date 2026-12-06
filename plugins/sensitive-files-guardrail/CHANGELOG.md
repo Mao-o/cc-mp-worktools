@@ -33,6 +33,18 @@ commit 52113a1 で完了)。
 - 上記完了後に `.claude-plugin/plugin.json` を 1.0.0 に bump し、本セクションを
   `## 1.0.0` として cut する
 
+## 0.36.13
+
+**テスト整理 (挙動の変更なし)。`TMPDIR` が git repo の中にあるとき、「repo の外」を前提にする 5 件が落ちていたのを直す (patch bump)。**
+
+- check-sensitive-files の `test_checker.py` 3 件 (`test_false_outside_repo` / `test_non_git_dir_is_none` /
+  `test_non_repo_cwd_stays_silent`) は、tmp の親を指す `GIT_CEILING_DIRECTORIES` を設定して git の探索を止める。
+  天井は探索の対象 (cwd) の親でないと効かないので、tmp 自身ではなくその親にする
+- redact-sensitive-reads の 2 件 (`test_no_git_dir_found_returns_none` /
+  `test_deny_reason_without_root_is_basename_only`) は、project root を stat で上へ遡る実装で、遡りの上限を
+  指定する手段が無い。tmp の祖先に `.git` があるときは明示的に skip する (`skip_if_git_dir_above`)
+- 製品コードは変えない。`TMPDIR` が repo の中でも外でも、両 suite が green (後者は repo の中で skip 4 件)
+
 ## 0.36.12
 
 **Grep の `glob` が除外の指定 (`!.env`) だけのときと、文字列全体の読みが除外の片だけで機密名に当たるとき (`a.txt,!.env`) に、全 mode で deny していた誤判定を直す。除外の案内が `!!.env` を勧めることも無くなる (patch bump)。**
