@@ -326,8 +326,8 @@ class TestBuilderFileSize(_Base):
                 path = self._file(f"{name}.json", text)
                 env, reason = self.call(pin_env.settings_env, path)
                 self.assertEqual(env, {})
-                self.assertIsNotNone(reason)
-                self.assertIn("大きすぎます", reason)
+                self.assertEqual(reason, pin_env.FILE_TOO_LARGE)
+                self.assertIn("ファイルが大きすぎるので中身を読んでいません", reason)
         self.assertNoBigParse()
 
 

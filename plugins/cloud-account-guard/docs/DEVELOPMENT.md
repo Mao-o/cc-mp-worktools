@@ -1951,8 +1951,13 @@ configstore は `firebase use` の切替先の有無を確かめられないと�
 照合して allow してしまう (fail-open) ので、`_from_configstore` は None を返し、`_from_local` が
 現在値を取得できない ("") にする。対象は、リポジトリや `$TMPDIR` が内容を決められる入力源 (`.firebaserc`・
 `firebase.json`・`accounts.local.json`・cache の状態ファイル) と、同じ経路で読む configstore。
-builder (利用者が手で起動し、hook の timeout が無い) の `json.loads` は対象外だが、
-`.firebaserc` の読み込みは hook と共有する `firebase._read_firebaserc` を通るので同じ上限になる。
+builder (利用者が手で起動し、hook の timeout が無い) の JSON の読み (`accounts_builder._global_default_keys` /
+`_load_existing`、`pin_env.settings_env`) も、v0.37.4 から同じ上限で読む (3.9 で数十秒止まるのを避ける)。超えたら
+`_global_default_keys` は読めないものと同じく空、`_load_existing` は「大きすぎます」で止めて書かない、`settings_env` は
+env を読まずに注意を出す (pin-env の表示は現在値を「未設定」ではなく「大きすぎて読めません」と出す)。
+`settings.local.json` は hook の読まないファイルで、permissions が溜まった正当なファイルが上限を超えうるが、上限は
+外さずに読まなかったことを表示で分かるようにした。`.firebaserc` の読み込みは hook と共有する
+`firebase._read_firebaserc` を通るので同じ上限になる。
 
 上限の値は既存の `cli_config.MAX_FILE_BYTES` (256 KiB。gh / gcloud の設定の読み取り上限) を
 そのまま使う。正規の `.firebaserc` は数百バイト、`firebase.json` は数 KB、cache の状態ファイルは

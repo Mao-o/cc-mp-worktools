@@ -4,20 +4,31 @@
 
 ### Fixed / Docs: 固定の案内に前置きの代入・前段の export を足した、README の置換の記述を判定に合わせた、builder の JSON 読みに上限を付けた、`AWS_CONFIG_FILE` の `$VAR` を展開する (判定は変えない)
 
-- 固定の案内 (期待値が未登録の deny の文面。aws / gcloud / firebase の `PIN_HINT`) に、固定済みでも、前置きの代入
-  (`AWS_PROFILE=<値> aws ...`) が固定と違う値を指すときと、同じコマンドの前段の `export` があるときは固定とみなされず、代入は
-  固定と同じ値に、export は外して行頭の代入で書けばよいことを足した (これまでは option の場合だけで、代入と export で外れた
-  deny も「固定するには…設定してください」とだけ出ていた)。静的な文で値は出さない。3 service を並べた最長の文面は 8192 バイト
-  未満。project-accounts skill の「固定したのに deny される」の原因の一覧に、context option・前置きの代入・前段の export を足した
-- README: 「`$(` を含む代入は置換の中の CLI を検出する」を実際の判定に合わせた。検出するのは置換の中のコマンド語がパス付きの形
-  (`X=$(/usr/bin/firebase deploy)`) だけで、素の名前の形 (`X=$(firebase deploy)` / `X=$(aws s3 rm s3://b/k)`) とコマンド語のある行の
-  引数の置換 (`echo $(/usr/bin/aws ...)`) は検出しない。「守らない範囲」の記述と矛盾しない形にした
+- 固定の案内 (期待値が未登録の deny の文面。aws / gcloud / firebase の `PIN_HINT`) に、固定済みでも、コマンドの前に書いた代入が
+  その CLI の固定の判定が見る環境変数 (aws は `AWS_` で始まる全部と `HOME`、gcloud は `CLOUDSDK_` で始まる全部と `HOME` /
+  `GOOGLE_CLOUD_PROJECT` など、firebase は `XDG_CONFIG_HOME` / `HOME` / `FIREBASE_TOKEN` / `GOOGLE_APPLICATION_CREDENTIALS`) を
+  起動時と違う値にするとき (`AWS_PROFILE=<値>` に限らず `AWS_REGION=<値>` / `AWS_PAGER=` / `CLOUDSDK_CORE_DISABLE_PROMPTS=1` も) と、
+  同じコマンドの前段でそれらを `export` / `unset` / 代入しているときは固定とみなされず、その代入と前段の変更を外して region などは
+  option (`--region` / `--quiet` など) で渡せばよいこと (起動時と同じ値の代入は固定のまま) を足した (これまでは option の場合だけで、
+  代入と export で外れた deny も「固定するには…設定してください」とだけ出ていた)。静的な文で値は出さない。5 CLI を並べた最長の
+  文面は 8192 バイト未満。project-accounts skill の「固定したのに deny される」の原因の一覧に、context option・前置きの代入・
+  前段の export / unset / 代入・env を消す sudo を足した
+- README: 「`$(` を含む代入は置換の中の CLI を検出する」を実際の判定に合わせた。検出するのは、値を引用符で包まず (置換の前にも
+  コマンド語にも引用符を置かず)、`$(` / バッククォートの直後にパス付きのコマンド語を置いた形 (`X=$(/usr/bin/firebase deploy)`)
+  だけで、素の名前の形 (`X=$(firebase deploy)` / `X=$(aws s3 rm s3://b/k)`)、パス付きでも値を引用符で包んだ形
+  (`X="$(/usr/bin/aws ...)"`)・`$(` の直後に空白を置いた形 (`X=$( /usr/bin/aws ...)`)・置換の最初の語が CLI でない形
+  (`X=$(sudo /usr/bin/aws ...)` / `X=$(true; /usr/bin/aws ...)` / `X=$(cd d && /usr/bin/aws ...)` / `X=$(FOO=1 /usr/bin/aws ...)`) と、
+  コマンド語のある行の引数の置換 (`echo $(/usr/bin/aws ...)`) は検出しない。「守らない範囲」と既知の制限の記述と矛盾しない形にした
 - builder 系 CLI の JSON 読み 3 か所 (`accounts_builder._global_default_keys` / `_load_existing`、`pin_env.settings_env`) を
-  `cli_config.read_bounded_text` (256 KiB) に通した。上限を超えるファイルは `json.loads` に渡さず、「大きすぎます」と案内する
-  (Python 3.9 で巨大整数を含む JSON を読むと数十秒止まっていた。`_global_default_keys` は読めないものと同じく空)
+  `cli_config.read_bounded_text` (256 KiB) に通した。上限を超えるファイルは `json.loads` に渡さない
+  (Python 3.9 で巨大整数を含む JSON を読むと数十秒止まっていた)。`_global_default_keys` は読めないものと同じく空、
+  `_load_existing` は「大きすぎます」で止める。pin-env は「注意: 書き込み先の ファイルが大きすぎるので中身を読んでいません」と出し、
+  書き込み先の現在値を「未設定」ではなく「大きすぎて読めません」と出す (permissions が溜まった正当な `settings.local.json` でも
+  上限を超えうるので、手で直すのではなく、ファイルを開いて env を確かめてから書き足すよう案内する)。project-accounts skill の
+  エラーハンドリングにこの注意を足した。`docs/DEVELOPMENT.md` の D36 (builder は対象外) も合わせた
 - `aws._aws_config_path` が `AWS_CONFIG_FILE` の `$VAR` / `${VAR}` を、`~` の前に渡された env で展開する (AWS CLI の botocore と同じ順)。
   deny の案内に出す profile 名が、CLI の読む config と食い違っていた (判定には効かない)
-- テスト: 上の各項に回帰テストを足した (固定の案内 2、builder の上限 3、`$VAR` の展開 1、置換の特性 4)。変異は全件が assertion で落ちる
+- テスト: 上の各項に回帰テストを足した (固定の案内 3、builder の上限 4、`$VAR` の展開 1、置換の特性 4)。変異は全件が assertion で落ちる
 
 ## 0.37.3
 

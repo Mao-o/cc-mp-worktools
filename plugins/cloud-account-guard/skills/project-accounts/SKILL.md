@@ -154,6 +154,10 @@ aws / gcloud / firebase のアカウントを、各 CLI の公式の仕組みで
 - **pin-env の `注意: 書き込み先の JSON として読めません` / `JSON の最上位がオブジェクト
   ではありません` / `"env" がオブジェクトではありません`** → Claude は直さない
   (ファイルを書き直さない)。ユーザーに手で直してもらってから書き足す
+- **pin-env の `注意: 書き込み先の ファイルが大きすぎるので中身を読んでいません`** (現在値は
+  `書き込み先=大きすぎて読めません` と出る) → ファイルが 256 KiB を超えるので、pin-env は env を読んでいない
+  (壊れているとは限らない。permissions が溜まった正当なファイルでもなる)。Claude はファイル全体を書き直さない。
+  書き足す前にファイルを開いて env の既存のキーを確かめ、手順 4 のとおり env にキーを足す
 - **pin-env の `固定できません: gcloud の期待値の形が不正です`** → 期待値の project /
   account に文字列でない値や空白だけの値がある。`/cloud-account-guard:accounts-show` で
   確かめ、builder の `set` で直してから再実行する (片方だけで固定しても検証は通らない)
@@ -172,6 +176,12 @@ aws / gcloud / firebase のアカウントを、各 CLI の公式の仕組みで
   世界では、そのコマンドが固定とみなされていないことも原因になる (deny の文面の固定の案内にも
   同じことが書いてある):
   - context option (`--profile` / `--account` / `--configuration` / `--project` / `-P`) が固定と違う値を指す
-  - 前置きの代入 (`AWS_PROFILE=prod aws ...`) が固定と違う値を指す
-  - 同じコマンドの前段の `export AWS_PROFILE=prod;` (値が固定と同じでも固定とみなされない。
-    行頭の代入で書く)
+  - 前置きの代入が、その CLI の固定の判定が見る環境変数 (aws は `AWS_*` 全部と `HOME`、gcloud は `CLOUDSDK_*`・`HOME`・
+    `GOOGLE_CLOUD_PROJECT` など、firebase は `XDG_CONFIG_HOME` / `HOME` / `FIREBASE_TOKEN` /
+    `GOOGLE_APPLICATION_CREDENTIALS`) を起動時と違う値にする (`AWS_PROFILE=prod aws ...` /
+    `AWS_REGION=us-west-2 aws ...`)。代入を外し、region などは option で渡す (`aws --region us-west-2 ...`)。
+    起動時と同じ値の代入は固定のまま
+  - 同じコマンドの前段で、それらを `export` / `unset` / 代入する (`export AWS_PROFILE=prod;` /
+    `export AWS_REGION=us-west-2;`。値が起動時と同じでも固定とみなされない)。前段から外す
+  - env を消す `sudo` の後ろ (`sudo aws ...`)。`sudo -E` / `sudo --preserve-env=<名前>` を付けるか、sudo の
+    引数で固定の値を渡す (`sudo AWS_PROFILE=<固定の値> aws ...`) と固定のまま

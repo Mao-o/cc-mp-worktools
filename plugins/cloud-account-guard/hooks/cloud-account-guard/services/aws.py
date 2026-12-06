@@ -157,9 +157,10 @@ PIN_HINT = (
     "ツールで設定してください (/cloud-account-guard:project-accounts)。"
     "固定済みでも、コマンドの --profile が固定と違う値を指すと固定とみなされません。"
     "その option を外すか、固定と同じ値にしてください。"
-    "コマンドの前に書いた代入 (AWS_PROFILE=<値>) が固定と違う値を指すときと、同じコマンドの前段の "
-    "export AWS_PROFILE があるときも固定とみなされません。"
-    "代入は固定と同じ値にし、export は外して行頭の代入で書いてください。"
+    "コマンドの前に書いた代入 (AWS_PROFILE=<値> / AWS_REGION=<値> / AWS_PAGER= など、AWS_ で始まる環境変数と HOME) が"
+    "起動時と違う値のときと、同じコマンドの前段でそれらを export / unset / 代入しているときも固定とみなされません。"
+    "その代入と前段の export / unset / 代入は外し、region などは option (--region など) で指定してください "
+    "(起動時と同じ値の代入は固定のままです)。"
     "sudo の後ろでは、sudo が既定で環境変数を消すので、sudo -E か sudo --preserve-env=AWS_PROFILE を"
     "付けるか、sudo の引数で AWS_PROFILE=<固定の値> を渡さないと固定とみなされません。"
 )
