@@ -88,8 +88,8 @@ def limit() -> Result:
 def from_captured(completed: subprocess.CompletedProcess | None) -> Result:
     """`subproc.run_captured()` の戻り値を Result に分類する。
 
-    `subproc.run_for_output()` と同じ判定 (timeout / 起動失敗 / 非 0 終了 / 空出力は
-    いずれも失敗) を、`str | None` ではなく Result で返す。**上限の検出は行わない**
+    0.11.0 までの `subproc.run_for_output()` と同じ判定 (timeout / 起動失敗 / 非 0 終了 /
+    空出力はいずれも失敗) を、`str | None` ではなく Result で返す。**上限の検出は行わない**
     (module docstring「`limit` を推測で作らない」)。
     """
     if completed is None:

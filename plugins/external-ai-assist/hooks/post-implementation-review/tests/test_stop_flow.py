@@ -923,15 +923,37 @@ class TestByteBudgetFlow(HookTestCase):
         self.edit(SESSION_A, "b.py", self._content(30, "y"))
         self.stop(SESSION_A, None)  # cursor 失敗
         self.assertEqual(
-            sorted(os.path.basename(p) for p in self.pending(SESSION_A)),
+            [os.path.basename(p) for p in self.pending(SESSION_A)],
             ["a.py", "b.py"],
-            "送ったものも繰り越したものも pending に残る",
+            "送ったものも繰り越したものも pending に残る (claim 順)",
         )
         state_path = os.path.join(
             self.tmpdir, "post-implementation-review", "state", f"{SESSION_A}.json"
         )
         with open(state_path) as f:
             self.assertEqual(json.load(f)["reviewed"], {}, "失敗時は hash を記録しない")
+
+    def test_all_failed_stop_keeps_claim_order_with_overflow(self):
+        """全部失敗した Stop は、送った a / b を上限超過の c より先に pending へ戻す。"""
+        self.entry.MAX_REVIEW_PATHS = 2
+        for rel in ("a.py", "b.py", "c.py"):
+            self.edit(SESSION_A, rel, f"{rel} = 1\n")
+        self.stop(SESSION_A, None)  # cursor 失敗
+        self.assertEqual(
+            [os.path.basename(p) for p in self.pending(SESSION_A)], ["a.py", "b.py", "c.py"]
+        )
+
+    def test_min_lines_skip_keeps_claim_order_with_overflow(self):
+        """MIN_LINES で見送った Stop も、送るはずだった a / b を c より先に戻す。"""
+        os.environ["EXTERNAL_AI_POST_REVIEW_MIN_LINES"] = "100"
+        self.entry.MAX_REVIEW_PATHS = 2
+        for rel in ("a.py", "b.py", "c.py"):
+            self.edit(SESSION_A, rel, f"{rel} = 1\n")
+        self.stop(SESSION_A, "REVIEW_CLEAN")
+        self.assertEqual(self.review_calls, [])
+        self.assertEqual(
+            [os.path.basename(p) for p in self.pending(SESSION_A)], ["a.py", "b.py", "c.py"]
+        )
 
 
 class TestDisabledOrUnavailableSkipsGitAndState(HookTestCase):

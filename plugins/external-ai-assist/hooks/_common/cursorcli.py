@@ -3,7 +3,7 @@
 3 hook (explore-parallel の並走調査 / exitplan-review / post-implementation-review) は
 いずれも cursor に「読むだけ」を求めるので、起動 argv は `readonly_argv` に一本化する。
 待機方式は hook ごとに違う (explore-parallel はバックグラウンド Popen + 結果ファイル、
-review 系 2 hook は `subproc.run_for_output`) ため、ここで共有するのは検出と argv だけ。
+review 系 2 hook は `backends` 経由の `subproc.run_captured`) ため、ここで共有するのは検出と argv だけ。
 
 ## 検出 (0.11.0)
 

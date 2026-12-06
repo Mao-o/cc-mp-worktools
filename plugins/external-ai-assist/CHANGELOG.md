@@ -5,6 +5,23 @@ external-ai-assist の変更履歴。0.3.1 以前は CHANGELOG が無く、各�
 plugin.json の `version` は pin として働く (bump しない限り既存ユーザーに届かない) ため、
 version 据え置きで main に入った後続 commit はその version の節に併記している。
 
+## 0.18.6
+
+**修正 1 件 (`post-implementation-review`)、不要コードの削除 1 件、テストの前提の修正 1 件。patch bump。**
+
+### 修正
+
+- `post-implementation-review`: 全部失敗した Stop と `EXTERNAL_AI_POST_REVIEW_MIN_LINES` で見送った Stop が、pending を claim 順と逆に戻していた。`MAX_REVIEW_PATHS=2` で a.py / b.py / c.py を編集すると、pending が `c.py, a.py, b.py` になっていた。上限超過分 (carried) を `restore_claim` より先に積んでいたため、`restore_claim` の `setdefault` で送ったパスが末尾に付いた。2 か所とも `restore_claim` を先に呼び、carried をその後ろに積む形にした (成功の経路と同じ `a.py, b.py, c.py` の順)。次の Stop で送るファイルの顔ぶれが入れ替わるだけで、データの欠損や繰り越しの取りこぼしは無かった
+
+### 削除
+
+- `_common/subproc.py`: `run_for_output` を削除した。0.12.0 以降、本番のどこからも呼ばれていなかった (呼び出し 0 件を grep で確認)。専用のテスト 4 件 (`TestRunForOutput`) も削除し、`cli_available` のテストは `TestCliAvailable` に残した。この関数が使われている前提で古くなっていた docstring 3 箇所 (`backends/base.py`・`cursorcli.py`・`exitplan-review/codex.py`) を、現在の経路 (`backends` 経由の `subproc.run_captured`) に合わせて直した
+
+### テスト
+
+- `post-implementation-review/tests/test_stop_flow.py`: 全失敗・MIN_LINES 見送りの 2 経路について、claim 順を保つことを確かめるテストを足した。既存の `test_cursor_failure_keeps_deferred_and_submitted_pending` は `sorted()` で比べていて順序の逆転を検出できなかったので、順序つきの比較にした
+- `post-implementation-review/tests/test_gitscan.py::TestWorktreeRoot::test_outside_repo_returns_none` と `exitplan-review/tests/test_cwd_flow.py::test_outside_git_repo_falls_back_to_none`: `TMPDIR` が git repo の中にあると、git が一時ディレクトリの親へ辿って repo を見つけ、「repo の外」の前提が崩れて落ちていた。一時ディレクトリを `GIT_CEILING_DIRECTORIES` に指定して、それより上を探させないようにした
+
 ## 0.18.5
 
 **テスト整理 (挙動の変更なし)。`explore-parallel` の suite の待ち時間を縮めた (約 11.4 秒 → 約 7.6 秒)。製品のコードは変えていない。patch bump。**

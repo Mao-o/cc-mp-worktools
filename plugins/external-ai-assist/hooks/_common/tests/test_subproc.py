@@ -384,27 +384,7 @@ class TestRunCapturedContract(SubprocTestCase):
         self.assertIn("ok", result.stdout)
 
 
-class TestRunForOutput(SubprocTestCase):
-    def test_strips_and_truncates(self):
-        cli = write_script(self.dir, "out", "printf '  abcdef  \\n'\n")
-        self.assertEqual(subproc.run_for_output([cli], timeout_sec=5), "abcdef")
-        self.assertEqual(
-            subproc.run_for_output([cli], timeout_sec=5, max_output_chars=3), "abc"
-        )
-
-    def test_empty_output_is_none(self):
-        cli = write_script(self.dir, "empty", "printf '  \\n'\n")
-        self.assertIsNone(subproc.run_for_output([cli], timeout_sec=5))
-
-    def test_nonzero_exit_is_none_even_with_output(self):
-        cli = write_script(self.dir, "fail", "printf 'partial'; exit 1\n")
-        self.assertIsNone(subproc.run_for_output([cli], timeout_sec=5))
-
-    def test_timeout_is_none(self):
-        cli, pid_file = self._hanging()
-        self.assertIsNone(subproc.run_for_output([cli], timeout_sec=TIMEOUT))
-        self._grandchildren.append(read_pid(pid_file))
-
+class TestCliAvailable(unittest.TestCase):
     def test_cli_available_uses_path(self):
         self.assertTrue(subproc.cli_available("sh"))
         self.assertFalse(subproc.cli_available("no-such-cli-for-external-ai-assist"))
