@@ -30,7 +30,7 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
-from core import paths, shell_word
+from core import cli_config, paths, shell_word
 from services import aws, firebase, gcloud
 
 # 固定を提案する service (accounts.local.json のキー名)。
@@ -424,6 +424,17 @@ def _same_path(a: Path, b: Path) -> bool:
         return a == b
 
 
+# 書き込み先の settings.local.json が読む上限 (`cli_config.MAX_FILE_BYTES`) を超えるときの注意 (render が
+# 「注意: 書き込み先の 」に続けて出す) と、そのときの書き込み先の現在値の表示。中身を読んでいないので、env に
+# キーがあっても「未設定」とは出さない。上限を超えるのは壊れたファイルとは限らない (permissions が溜まった
+# 正当なファイルもある) ので、「手で直して」ではなく、ファイルを開いて確かめてから足すよう案内する。
+FILE_TOO_LARGE = (
+    f"ファイルが大きすぎるので中身を読んでいません ({cli_config.MAX_FILE_BYTES // 1024} KiB を超えています。"
+    "env の現在値は表示できないので、ファイルを開いて env を確かめてから書き足してください)"
+)
+FILE_TOO_LARGE_VALUE = "大きすぎて読めません"
+
+
 def settings_env(path: Path | None) -> tuple[dict[str, str], str | None]:
     """書き込み先の settings.local.json の `env` (無ければ空)。読めなければ理由を返す。"""
     if path is None:
@@ -435,7 +446,11 @@ def settings_env(path: Path | None) -> tuple[dict[str, str], str | None]:
     if not os.path.isfile(path):
         return {}, None
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(cli_config.read_bounded_text(path))
+    except cli_config.FileTooLargeError:
+        # parse の前に弾く (Python 3.9 は桁の多い整数の parse が桁数の二乗の時間で止まる)。中身は読んでいないので、
+        # render は現在値を「未設定」ではなく FILE_TOO_LARGE_VALUE と出す。
+        return {}, FILE_TOO_LARGE
     except (ValueError, OSError, RecursionError):
         # ValueError は不正な JSON・UTF-8 でない (UnicodeDecodeError)、RecursionError は
         # 入れ子が深すぎるファイル。
@@ -515,11 +530,17 @@ def render(
                 snippet.append(_env_member(pin.name, snippet_value(pin.value, pin.secret)))
             now = session_env.get(pin.name)
             in_file = file_env.get(pin.name)
+            if in_file is not None:
+                in_file_shown = current(in_file, pin.secret)
+            elif file_problem == FILE_TOO_LARGE:
+                in_file_shown = FILE_TOO_LARGE_VALUE
+            else:
+                in_file_shown = "未設定"
             lines.append(
                 "    現在: このセッション="
                 + (current(now, pin.secret) if now is not None else "未設定")
                 + " / 書き込み先="
-                + (current(in_file, pin.secret) if in_file is not None else "未設定")
+                + in_file_shown
             )
         if plan.command:
             command = plan.command if (show_values or not plan.command_secret) else f"firebase use {HIDDEN}"

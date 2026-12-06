@@ -18,6 +18,7 @@ import _testutil  # noqa: F401
 
 from core import cache, cli_config  # noqa: E402
 from core.dispatcher import dispatch  # noqa: E402
+from scripts import accounts_builder, pin_env  # noqa: E402
 from services import firebase  # noqa: E402
 
 _LIMIT = cli_config.MAX_FILE_BYTES
@@ -277,6 +278,56 @@ class TestAccountsFileSize(_DispatchBase):
                 reason = result["hookSpecificOutput"]["permissionDecisionReason"]
                 self.assertEqual(result["hookSpecificOutput"]["permissionDecision"], "deny")
                 self.assertIn("大きすぎ", reason)
+        self.assertNoBigParse()
+
+
+class TestBuilderFileSize(_Base):
+    """手で起動する builder 系 CLI の 3 か所 (v0.37.4)。上限を超えるファイルは `json.loads` に渡さない。"""
+
+    def _file(self, name: str, text: str) -> Path:
+        path = self.root / name
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def test_global_default_keys_over_limit_is_unreadable(self):
+        small = self._file("small.json", '{"aws": "1"}')
+        self.assertEqual(self.call(accounts_builder._global_default_keys, small), ["aws"])
+        for name, text in {
+            "bigint": '{"aws": "1", "n": ' + "9" * (_LIMIT + 10) + "}",
+            "padded": '{"aws": "1"}' + " " * (_LIMIT + 10),
+        }.items():
+            with self.subTest(name):
+                path = self._file(f"{name}.json", text)
+                self.assertEqual(self.call(accounts_builder._global_default_keys, path), [])
+        self.assertNoBigParse()
+
+    def test_load_existing_over_limit_stops_with_too_large(self):
+        small = self._file("small.json", '{"aws": "1"}')
+        self.assertEqual(self.call(accounts_builder._load_existing, small), {"aws": "1"})
+        for name, text in {
+            "bigint": '{"aws": "1", "n": ' + "9" * (_LIMIT + 10) + "}",
+            "padded": '{"aws": "1"}' + " " * (_LIMIT + 10),
+        }.items():
+            with self.subTest(name):
+                path = self._file(f"{name}.json", text)
+                with self.assertRaises(accounts_builder._BuilderError) as cm:
+                    accounts_builder._load_existing(path)
+                self.assertIn("大きすぎます", str(cm.exception))
+        self.assertNoBigParse()
+
+    def test_settings_env_over_limit_reports_too_large(self):
+        small = self._file("small.json", '{"env": {"A": "b"}}')
+        self.assertEqual(self.call(pin_env.settings_env, small), ({"A": "b"}, None))
+        for name, text in {
+            "bigint": '{"env": {}, "n": ' + "9" * (_LIMIT + 10) + "}",
+            "padded": '{"env": {"A": "b"}}' + " " * (_LIMIT + 10),
+        }.items():
+            with self.subTest(name):
+                path = self._file(f"{name}.json", text)
+                env, reason = self.call(pin_env.settings_env, path)
+                self.assertEqual(env, {})
+                self.assertEqual(reason, pin_env.FILE_TOO_LARGE)
+                self.assertIn("ファイルが大きすぎるので中身を読んでいません", reason)
         self.assertNoBigParse()
 
 

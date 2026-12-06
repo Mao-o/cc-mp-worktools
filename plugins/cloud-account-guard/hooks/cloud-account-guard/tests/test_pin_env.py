@@ -20,7 +20,7 @@ from unittest import mock
 
 import _testutil  # noqa: F401
 
-from core import shell_word  # noqa: E402
+from core import cli_config, shell_word  # noqa: E402
 from scripts import accounts_builder as builder  # noqa: E402
 from scripts import pin_env  # noqa: E402
 from services import aws, firebase, gcloud  # noqa: E402
@@ -1081,6 +1081,34 @@ class TestPinEnvCommand(_TmpBase):
         code, out, _err = self._run(["pin-env"])
         self.assertEqual(code, 0)
         self.assertIn('書き込み先="dev"', out)
+
+    def test_too_large_settings_file_is_reported_as_unread(self):
+        """読む上限 (256 KiB) を超える settings.local.json (permissions が溜まった正当なファイル)。中身を読まないので、
+        注意は「書き込み先の」に続けて読める文で出し、現在値は「未設定」ではなく読めていないと分かる表示にする (v0.37.4)。"""
+        self._write_accounts({"aws": ACCOUNT})
+        allow = [f"Bash(echo {i:06d})" for i in range(cli_config.MAX_FILE_BYTES // 16)]
+        text = json.dumps({"env": {"AWS_PROFILE": "dev"}, "permissions": {"allow": allow}})
+        self.assertGreater(len(text.encode("utf-8")), cli_config.MAX_FILE_BYTES)
+        (self.repo / ".claude" / "settings.local.json").write_text(text, encoding="utf-8")
+        code, out, _err = self._run(["pin-env"])
+        self.assertEqual(code, 0)
+        self.assertIn(f"注意: 書き込み先の {pin_env.FILE_TOO_LARGE}", out)
+        self.assertIn("注意: 書き込み先の ファイルが大きすぎるので中身を読んでいません (256 KiB を超えています。", out)
+        self.assertIn("書き込み先=大きすぎて読めません", out)
+        self.assertNotIn("書き込み先=未設定", out)
+        self.assertNotIn('書き込み先="dev"', out)
+        # 上限の内側では従来どおり値を出す
+        small = json.dumps({"env": {"AWS_PROFILE": "dev"}, "permissions": {"allow": allow[:10]}})
+        (self.repo / ".claude" / "settings.local.json").write_text(small, encoding="utf-8")
+        code, out, _err = self._run(["pin-env"])
+        self.assertEqual(code, 0)
+        self.assertIn('書き込み先="dev"', out)
+        self.assertNotIn("大きすぎ", out)
+        # project-accounts skill のエラーハンドリングに、この注意と表示の扱いが載っている
+        skill = (Path(__file__).resolve().parents[3] / "skills" / "project-accounts" / "SKILL.md").read_text(encoding="utf-8")
+        head = pin_env.FILE_TOO_LARGE.split(" (", 1)[0]
+        self.assertIn(f"`注意: 書き込み先の {head}`", skill)
+        self.assertIn(f"`書き込み先={pin_env.FILE_TOO_LARGE_VALUE}`", skill)
 
     def test_refuses_without_expected_values(self):
         code, _out, err = self._run(["pin-env"])

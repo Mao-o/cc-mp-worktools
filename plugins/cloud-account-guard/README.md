@@ -459,7 +459,13 @@ v0.19.0 から、その CLI に**ディレクトリ単位でアカウントを�
     `--account` / `--configuration` / `--project`、firebase は `--project` / `-P`) は固定とみなされず、その option を外すか
     固定と同じ値にすればよいことを書いている (v0.36.9。静的な 1 文で、判定は変えない。固定の無い世界の deny にも出る)。
     sudo の後ろでは `sudo -E` か `sudo --preserve-env=<名前>` を付けるか、sudo の引数で値を渡さないと固定とみなされない
-    ことも書いている (v0.36.11。同じく静的な 1 文で、sudo の無いコマンドの deny にも出る)
+    ことも書いている (v0.36.11。同じく静的な 1 文で、sudo の無いコマンドの deny にも出る)。
+    コマンドの前に書いた代入がその CLI の固定の判定が見る環境変数 (aws は `AWS_*` 全部と `HOME`、gcloud は `CLOUDSDK_*`・
+    `HOME`・`GOOGLE_CLOUD_PROJECT` など、firebase は `XDG_CONFIG_HOME` / `HOME` / `FIREBASE_TOKEN` /
+    `GOOGLE_APPLICATION_CREDENTIALS`) を起動時と違う値にするとき (`AWS_REGION=us-west-2 aws ...` も) と、同じコマンドの
+    前段でそれらを `export` / `unset` / 代入しているときも固定とみなされず、その代入と前段の変更を外して region などは
+    option (`--region` など) で渡せばよいこと (起動時と同じ値の代入は固定のまま) も書いている (v0.37.4。同じく静的な文で、
+    判定は変えない)
 - env を消す `sudo` (`-E` / `--preserve-env` (値の無い形) の無い `sudo`。束ねた `-nE` は `-E` と読む) の後ろの CLI は、
   hook の環境変数に加えて、sudo の後ろで CLI が見る環境変数 (`--preserve-env=LIST` の名前の値と、sudo の引数の
   `NAME=値`) でも固定を確かめ、両方で固定されているときだけ固定とみなす (v0.36.11。0.36.10 までは hook の環境変数
@@ -771,9 +777,16 @@ QUERY の不一致も止めたい場合は `accounts.local.json` に書く:
   代入だけのセグメント (`FT=/x/node_modules/firebase-tools`) は対象外で、値が CLI 名で終わっても
   その CLI のコマンドとは見ない (v0.21.4。`FOO=1 firebase deploy` のような代入 + コマンドと、
   次のセグメントのコマンドは従来どおり検出する。`FT=... "$FT" deploy` のように値を後でコマンドとして
-  使う形は変数経由の一般則の範囲のまま。値に `$(` / バッククォートを含む代入
-  (`X=$(/usr/bin/firebase deploy)`) は従来どおり、置換の中の CLI を検出する。後ろにコマンドが続く
-  `X=$(/usr/bin/firebase deploy) aws ...` は、その firebase と後ろの aws の両方を検出する (v0.29.10))
+  使う形は変数経由の一般則の範囲のまま。値に `$(` / バッククォートを含む代入のうち、値を引用符で包まず
+  (置換の前にもコマンド語にも引用符を置かず)、`$(` / バッククォートの直後にパス付きのコマンド語を置いた形
+  (`X=$(/usr/bin/firebase deploy)`) は従来どおり検出する。後ろにコマンドが続く
+  `X=$(/usr/bin/firebase deploy) aws ...` は、その firebase と後ろの aws の両方を検出する (v0.29.10)。
+  コマンド語が素の名前の形 (`X=$(firebase deploy)` / `X=$(aws s3 rm s3://b/k)` / ``X=`aws s3 rm s3://b/k` ``)、
+  パス付きでも値を引用符で包んだ形 (`X="$(/usr/bin/aws s3 rm s3://b/k)"`)・`$(` の直後に空白を置いた形
+  (`X=$( /usr/bin/aws s3 rm s3://b/k)`)・置換の最初の語が CLI でない形 (`X=$(sudo /usr/bin/aws s3 rm s3://b/k)` /
+  `X=$(true; /usr/bin/aws s3 rm s3://b/k)` / `X=$(cd d && /usr/bin/aws s3 rm s3://b/k)` /
+  `X=$(FOO=1 /usr/bin/aws s3 rm s3://b/k)`) と、コマンド語のある行の引数の置換 (`echo $(/usr/bin/aws s3 rm s3://b/k)`)
+  は検出しない ([守らない範囲](#守る範囲と守らない範囲)))
 - **先頭の環境変数割当**: `FOO=bar gh ...`。配列の代入・追記・要素の代入
   (`a=(1 2) aws ...` / `a+=x aws ...` / `a[1]=x aws ...`) も剥がす (v0.29.2。値は検証に使わない)。
   値にコマンド置換・バッククォート・算術展開・空白を含むパラメータ展開がある代入
@@ -1816,7 +1829,9 @@ hook は `hooks/hooks.json` の `timeout` (20 秒) を超えると Claude Code �
   wrapper の名前と読まないので、クラウド CLI は候補にならず検証されない。語の先頭に `\` を置くだけの形
   (`\aws` / `\sudo` / `\xargs`) は剥がして検証する
 - コマンド置換やバッククォートの中だけにあるクラウド CLI (`echo $(aws ...)` / 代入の値の
-  `X=$(aws ...) cmd`。後ろの `cmd` は照合する)
+  `X=$(aws ...) cmd`。後ろの `cmd` は照合する)。値を引用符で包まず、`$(` の直後にパス付きのコマンド語を置いた
+  代入 (`X=$(/usr/bin/aws ...)`) だけは検出する (「コマンド名のパス / エスケープ」の項。`X="$(/usr/bin/aws ...)"` /
+  `X=$( /usr/bin/aws ...)` / `X=$(sudo /usr/bin/aws ...)` は検出しない)
 - `watch` に、区切りの記号を引用符か `\` で包んで引数として渡す形 (`watch aws s3 ls \; aws s3 rm s3://b/k` /
   `watch aws s3 ls ';' aws s3 rm s3://b/k` / `watch aws s3 ls \&\& aws s3 rm s3://b/k`)。`watch` は引数を空白でつないで
   シェルに渡すので、区切りの後ろの `aws s3 rm` も走るが、hook は全体を 1 つの `aws s3 ls` (リモート read) と読み、
@@ -2125,7 +2140,8 @@ CLI ごとに 1 回。deny はせず、deny したコマンドには足さない
 - シェルが構文エラーにする形 (配列の代入の中の here-document `a=(1 <<E` など) は、bash 3.2 (エラーの
   行を捨てて次の行から読み続ける) とも zsh (全体を解析できず何も実行しない) とも違う読みになることがある
 - subshell 内のコマンド (`FOO=$(gh ...) cmd` の内側の gh) は検証対象外 (外側の `cmd` は
-  v0.29.10 から検証する)
+  v0.29.10 から検証する。値を引用符で包まない `FOO=$(/usr/bin/gh ...)` だけは検出する。「コマンド名のパス /
+  エスケープ」の項)
 - **切替と write を同一コマンドで連結した形は「検証できない」ので deny する**
   (v0.15.0。[判定表](#切替と書込を同一コマンドに連結した形は-deny--v0150))。
   hook は実行前にしか動かないため切替後の状態は原理的に検証できず、通す側に倒すと
