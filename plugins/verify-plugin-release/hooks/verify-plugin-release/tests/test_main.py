@@ -88,6 +88,7 @@ class MainTest(unittest.TestCase):
         commit_all(self.root, "change without bump")
         out = run_hook(bash("gh pr create --draft -t x", self.root))
         self.assertIsNone(self.decision(out))
+        self.assertIsNotNone(out)  # 添字で引く前に (出力が無いと TypeError の ERROR になり、assertion の FAIL にならない)
         self.assertIn("version[alpha]", out["hookSpecificOutput"]["additionalContext"])
         out = run_hook(bash("gh pr create -t x", self.root), {"VERIFY_PLUGIN_RELEASE_MODE": "warn"})
         self.assertIsNone(self.decision(out))
@@ -158,6 +159,7 @@ class MainTest(unittest.TestCase):
         out = run_hook(bash("gh -R demo-org/demo-market pr create -t x", self.root), {"GH_HOST": "enterprise.example"})
         self.assertEqual(self.decision(out), "deny")
         out = run_hook(bash("gh -R other/fork pr create -t x", self.root))
+        self.assertIsNotNone(out)
         self.assertIn("PR の作成先", out["hookSpecificOutput"]["permissionDecisionReason"])
 
     def test_ready_without_pr_lookup_is_denied(self):
@@ -191,7 +193,7 @@ class MainTest(unittest.TestCase):
         out = run_hook(
             bash("gh pr create -t x -b y", self.root),
             python_flags=("-B",),
-            drop=("VERIFY_PLUGIN_RELEASE_MODE", "GH_HOST", "PYTHONDONTWRITEBYTECODE"),
+            drop=(*_testutil.HOOK_ENV_DROP, "PYTHONDONTWRITEBYTECODE"),
         )
         self.assertNotEqual(self.decision(out), "deny")
         self.assertEqual([p.name for p in stray.parent.iterdir()], [stray.name])
@@ -247,8 +249,9 @@ class MainTest(unittest.TestCase):
         write(self.root, "plugins/alpha/hooks/alpha/__main__.py", "print('x')\n")
         commit_all(self.root, "change without bump")
         payload = json.dumps(bash('gh pr create --title "機能追加: 検証ゲート"', self.root), ensure_ascii=False)
-        r = launch_hook(input=payload.encode("utf-8"), text=False, drop=("VERIFY_PLUGIN_RELEASE_MODE", "PYTHONUTF8"))
+        r = launch_hook(input=payload.encode("utf-8"), text=False, drop=(*_testutil.HOOK_ENV_DROP, "PYTHONUTF8"))
         self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(r.stdout.strip(), "hook の出力が空 (素通しになった)")  # 空の stdout を json.loads すると ERROR になる
         out = json.loads(r.stdout.decode("utf-8"))
         self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny")
 
@@ -293,8 +296,12 @@ class RoutingTest(HermeticGitTestCase):
         env = mock.patch.dict(os.environ, {"PATH": _testutil.path_without_claude()})
         env.start()
         self.addCleanup(env.stop)
-        for name in ("VERIFY_PLUGIN_RELEASE_MODE", "GH_HOST", "GH_REPO", "CDPATH"):
+        for name in _testutil.HOOK_ENV_DROP:
             os.environ.pop(name, None)
+        # TMPDIR が別の git repo の中にあっても、`cd ..` が repo の外へ出たときにその repo を拾わない。
+        # 天井は一時 dir (repo の 1 つ上) の親。git は「cwd 自身が天井」のときは天井を効かせない (自分の親ではない)
+        # ので、`cd ../..` で一時 dir に出た cwd からも外側の repo に上らせないには、その 1 つ上を指す必要がある
+        os.environ["GIT_CEILING_DIRECTORIES"] = str(Path(self._tmp.name).parent)
         real = self.mod.gate.run_gate
         cache: dict = {}
         # memo の中で例外を投げると、製品の `_evaluate_one` の `except Exception` が deny に変えて握る (deny を期待するテストが通る)。
@@ -554,7 +561,8 @@ class ReadyRefsTest(HermeticGitTestCase):
         # in-process のゲートも CI と同じく claude を見つけない (validate は SKIP)
         self._env = mock.patch.dict(os.environ, {"PATH": _testutil.path_without_claude()}, clear=False)
         self._env.start()
-        os.environ.pop("VERIFY_PLUGIN_RELEASE_MODE", None)
+        for name in _testutil.HOOK_ENV_DROP:  # 外側の GH_REPO が PR の作成先の判定に入らない
+            os.environ.pop(name, None)
 
     def tearDown(self):
         self._env.stop()
@@ -576,12 +584,14 @@ class ReadyRefsTest(HermeticGitTestCase):
 
         with mock.patch.object(self.mod, "git", side_effect=GateTimeout("slow fs")):
             out = self.mod.evaluate("gh pr create -t x", str(self.root))
+        self.assertIsNotNone(out)
         self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny")
 
     def test_ready_url_for_other_repo_is_denied(self):
         sh(self.root, "remote", "add", "origin", "git@github.com:Fork-Owner/demo-market.git")
         with mock.patch.object(self.mod, "_pr_refs", return_value=("feat", "main", self.sha)):
             out = self.mod.evaluate("gh pr ready https://github.com/Upstream/demo-market/pull/7", str(self.root))
+            self.assertIsNotNone(out)
             self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny")
             out = self.mod.evaluate("gh pr ready https://github.com/fork-owner/demo-market/pull/7", str(self.root))
             self.assertNotEqual((out or {}).get("hookSpecificOutput", {}).get("permissionDecision"), "deny")
@@ -971,6 +981,7 @@ class RealWindowsDriveTest(HermeticGitTestCase):
 
     def test_drive_cd(self):
         out = self.mod.evaluate(f"cd {self.git_bash(self.plugin)} && gh pr create -t x", str(self.plain))
+        self.assertIsNotNone(out)
         self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny")
         self.assertIn("version[alpha]", out["hookSpecificOutput"]["permissionDecisionReason"])
         self.assertIsNone(self.mod.evaluate(f"cd {self.git_bash(self.plain)} && gh pr create -t x", str(self.plugin)))
@@ -1079,6 +1090,7 @@ class FailClosedTest(unittest.TestCase):
         with mock.patch.object(self.mod, "evaluate", side_effect=ValueError("boom")):
             out = self.run_main(payload)
         self.assertIsNone(self.decision(out))
+        self.assertIsNotNone(out)
         self.assertIn("ValueError: boom", out["hookSpecificOutput"]["additionalContext"])
 
 

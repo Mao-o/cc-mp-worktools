@@ -868,6 +868,26 @@ class TestHookEnvHidesClaude(unittest.TestCase):
         self.assertEqual(got, [self.git_dir])
 
 
+class TestHookEnvDropsTheOuterSelectors(_RunHookEnv, unittest.TestCase):
+    """外側の env にある mode・gh の宛先・cd の探索先の指定が、hook プロセスに届かないこと。
+
+    外側に `GH_REPO` などがあると、E2E の期待 (宛先は remote の repo) が崩れて偽の赤になる。外す変数は
+    `HOOK_ENV_DROP` の 1 つの定数で、subprocess の起動 (`hook_process_env`) と in-process の経路のテスト (RoutingTest)
+    の両方がこれを使う。どちらかが別の一覧に戻ると、片方にだけ足し忘れて食い違う。
+    """
+
+    SELECTORS = ("VERIFY_PLUGIN_RELEASE_MODE", "GH_HOST", "GH_REPO", "CDPATH")
+
+    def test_the_drop_list_names_every_selector(self):
+        self.assertEqual(sorted(_testutil.HOOK_ENV_DROP), sorted(self.SELECTORS))
+
+    def test_none_of_the_selectors_reaches_the_hook(self):
+        with mock.patch.dict(os.environ, {**{k: "outer/value" for k in self.SELECTORS}, "VPR_KEEP_PROBE": "kept"}):
+            env = self.env_passed_to_the_hook()
+        self.assertEqual({k: env[k] for k in self.SELECTORS if k in env}, {})
+        self.assertEqual(env.get("VPR_KEEP_PROBE"), "kept")  # 外すのは一覧の変数だけ
+
+
 class TestConstantAlone(_HermeticConfigChecks, unittest.TestCase):
     """`HERMETIC_GIT_ENV` の定数だけで git を起動したとき (helper も基底クラスも通さない)。"""
 

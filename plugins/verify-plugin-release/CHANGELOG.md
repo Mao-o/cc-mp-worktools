@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.4.3
+
+### テスト整理 (挙動の変更なし): 手元の環境で偽の赤・ERROR になる 3 件を直す
+
+製品のコードは変えていない。テストの環境の扱いと落ち方だけを直した。
+
+- 一時ディレクトリが別の git repo の中にあると落ちていた `RoutingTest` の 3 本 (`cd ../..` で repo の外へ出る形) を直した。`cd` が一時ディレクトリへ出た先から外側の repo に上ってゲートが走り、制限時間切れで deny になっていた。`GIT_CEILING_DIRECTORIES` を一時ディレクトリの親に向ける (一時ディレクトリそのものを指しても、cwd が天井のときは git が天井を効かせないので足りない)。確かめる中身は変えていない
+- hook の env から外す変数を `_testutil.HOOK_ENV_DROP` の 1 つの定数 (`VERIFY_PLUGIN_RELEASE_MODE` / `GH_HOST` / `GH_REPO` / `CDPATH`) にまとめた。subprocess で起動する経路 (`hook_process_env`) は `GH_REPO` と `CDPATH` を外しておらず、外側の env に `GH_REPO` があると `MainTest` の E2E が偽の赤になった。in-process の `RoutingTest` も同じ定数から外す。外側に `GH_REPO` / `CDPATH` があると偽の赤になっていた他の 2 か所 (`ReadyRefsTest`、`RealShellTest` の in-process の読み) も、同じ定数から外すようにした。`test_hermetic_env.py` に、外側の 4 変数が hook に届かないこと・外す一覧に 4 変数が揃っていることを確かめる 2 本を足した
+- hook の出力が `None` (または空) のとき、添字や `json.loads` の前に `assertIsNotNone` / 出力が空でないことを確かめるようにした。以前は `TypeError` や `JSONDecodeError` の ERROR になり、「deny を出さない」「payload の cwd を渡さない」変異が assertion の FAIL として数えられなかった
+
 ## 0.4.2
 
 ### テスト整理 (挙動の変更なし): suite を速くする (約 42 秒 → 約 29 秒、同じ負荷で測定)
