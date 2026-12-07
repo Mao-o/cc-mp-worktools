@@ -433,6 +433,18 @@ class IndexPluralFoldEndToEndTest(unittest.TestCase):
             with self.subTest(query=query):
                 self.assertEqual(self._titles(query)[:1], ["cookies"])
 
+    def test_a_name_ending_in_s_does_not_list_the_redirect_pages(self):
+        # "redis" folds to "redi", which starts "Redirects": those pages
+        # were listed (5 points each) though they never name Redis
+        for query in ["redis", "Redis", "REDIS"]:
+            with self.subTest(query=query):
+                titles = self._titles(query)
+                self.assertNotIn("Redirects", titles)
+                self.assertNotIn("Bulk redirects", titles)
+        # the pages are still found by their own words
+        self.assertEqual(self._titles("redirects")[:2], ["Redirects", "Bulk redirects"])
+        self.assertEqual(self._titles("redirect")[:2], ["Redirects", "Bulk redirects"])
+
 
 if __name__ == "__main__":
     unittest.main()

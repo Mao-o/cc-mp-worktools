@@ -954,6 +954,138 @@ class ScoreEntryWordStartTest(unittest.TestCase):
                 self.assertEqual(got, frozenset(want))
 
 
+class ScoreEntryNameStemTest(unittest.TestCase):
+    """A keyword whose trailing ``s`` is likely part of a name (ALL-CAPS, or
+    ending in ``-is`` / ``-us``) and that the plural fold shortened matches
+    a whole word or word part of its stem, or a word that goes on with the
+    keyword as written, but not the start of another longer word:
+    ``redi`` / ``cor`` / ``aw`` started ``Redirects`` / ``Core`` /
+    ``Await``. Every other shortened keyword still starts longer words. The
+    comments give the old score."""
+
+    def score(self, title, description, keywords, **extras):
+        try:
+            return _common.score_entry(title, description, keywords, **extras)
+        except Exception as e:  # noqa: BLE001  (a crash is a failure, not an error)
+            self.fail(f"score_entry raised {e!r}")
+
+    def assert_scores(self, cases):
+        for title, desc, kws, extras, want in cases:
+            with self.subTest(title=title, desc=desc, keywords=kws, extras=extras):
+                self.assertEqual(self.score(title, desc, kws, **extras), want)
+
+    def test_a_name_stem_does_not_start_a_longer_word(self):
+        self.assert_scores([
+            ("Redirects", "", ["redis"], {}, 0),                                     # 5
+            ("Redirects", "", ["Redis"], {}, 0),                                     # 5
+            ("Redirects", "", ["REDIS"], {}, 0),                                     # 5
+            ("AI SDK Core", "", ["CORS"], {}, 0),                                    # 5
+            ("Await a promise", "", ["AWS"], {}, 0),                                 # 5
+            ("Thumbnails", "", ["thus"], {}, 0),                                     # 5
+            ("Axios", "", ["axis"], {}, 0),                                          # 5
+            # every field: tags, description, H1-H2, H3
+            ("x", "", ["redis"], {"tags": ["redirects"]}, 0),                        # 4
+            ("x", "Handle redirects", ["redis"], {}, 0),                             # 2
+            ("x", "", ["redis"], {"headings": ["Redirects"]}, 0),                    # 1
+            ("x", "", ["redis"], {"headings_extra": ["Redirects"]}, 0),              # 1
+            # a keyword that starts with a non-word character
+            ("Use /redirects", "", ["/redis"], {}, 0),                               # 5
+        ])
+
+    def test_the_name_itself_still_matches_in_every_field(self):
+        self.assert_scores([
+            ("Redis", "", ["redis"], {}, 10),
+            ("Connect to Redis", "", ["redis"], {}, 5),
+            ("CORS headers", "", ["CORS"], {}, 5),
+            ("AWS Lambda", "", ["AWS"], {}, 5),
+            ("Thus far", "", ["thus"], {}, 5),
+            ("Axis labels", "", ["axis"], {}, 5),
+            ("x", "", ["redis"], {"tags": ["redis"]}, 4),
+            ("x", "Use Redis.", ["redis"], {}, 2),
+            ("x", "", ["redis"], {"headings": ["Redis client"]}, 1),
+            ("x", "", ["redis"], {"headings_extra": ["Redis client"]}, 1),
+            ("The /redis command", "", ["/redis"], {}, 5),
+        ])
+
+    def test_singular_and_plural_of_a_shouted_word_still_match(self):
+        # an ALL-CAPS plural: the stem ends the word or a word part
+        self.assert_scores([
+            ("Hooks", "", ["HOOKS"], {}, 10),
+            ("Hook", "", ["HOOKS"], {}, 10),
+            ("Hook events", "", ["HOOKS"], {}, 5),
+            ("Use hook", "", ["HOOKS"], {}, 5),
+            ("Hook, matcher", "", ["HOOKS"], {}, 5),
+            ("Query", "", ["QUERIES"], {}, 10),
+            ("useHooks", "", ["HOOKS"], {}, 5),
+            ("hookEvents", "", ["HOOKS"], {}, 5),
+            ("QueryClient", "", ["QUERIES"], {}, 5),
+            ("ai-sdk-hooks", "", ["HOOKS"], {}, 5),
+            ("Claude Codeでhooksを使う", "", ["HOOKS"], {}, 5),
+        ])
+
+    def test_a_word_that_goes_on_with_the_keyword_as_written(self):
+        self.assert_scores([
+            ("redisClient", "", ["redis"], {}, 5),
+            ("RedisClient", "", ["redis"], {}, 5),
+            ("useRedisClient", "", ["redis"], {}, 5),
+            ("my-redis-client", "", ["redis"], {}, 5),
+            ("cors-anywhere", "", ["CORS"], {}, 5),
+            ("aws-sdk-client", "", ["AWS"], {}, 5),
+            ("DNSSEC", "", ["DNS"], {}, 5),
+            ("stream-texts-api", "", ["STREAM-TEXTS"], {}, 5),
+            # a later word, after a word the fold shortens and one it does not
+            ("Connect to redisClient", "", ["redis"], {}, 5),
+            ("Hooks for redisClient", "", ["redis"], {}, 5),
+            # a keyword that starts with a non-word character, inside a word
+            ("config/redis", "", ["/redis"], {}, 5),
+            ("config/hooks", "", ["/HOOKS"], {}, 5),
+        ])
+
+    def test_other_shortened_keywords_still_start_longer_words(self):
+        self.assert_scores([
+            ("Testing", "", ["tests"], {}, 5),
+            ("Testing", "", ["Tests"], {}, 5),
+            ("Configuration", "", ["configs"], {}, 5),
+            ("Configuration", "", ["Configs"], {}, 5),
+            ("Build an application", "", ["apps"], {}, 5),
+            ("Environment variables", "", ["envs"], {}, 5),
+            ("Querying data", "", ["queries"], {}, 5),
+            ("Logging", "", ["logs"], {}, 5),
+            ("Hook events", "", ["hooks"], {}, 5),
+            ("Hooks", "", ["hook"], {}, 10),
+            ("cookies", "", ["cookie"], {}, 10),
+            ("Set a cookie", "", ["cookies"], {}, 5),
+            # a keyword the fold keeps, ALL-CAPS or not
+            ("Authentication", "", ["auth"], {}, 5),
+            ("Authentication", "", ["AUTH"], {}, 5),
+            ("Redirects", "", ["redi"], {}, 5),
+            ("iOS and Ionic", "", ["iOS"], {}, 5),
+        ])
+
+    def test_a_lowercase_acronym_still_starts_longer_words(self):
+        # Kept on purpose: by their shape, aws / cors / news cannot be told
+        # from apps / envs / configs, and stopping the prefix match of every
+        # short stem loses apps -> "application", configs -> "Configuration"
+        # and tests -> "Testing". Typed in capitals (AWS, CORS) they do not.
+        self.assert_scores([
+            ("Await a promise", "", ["aws"], {}, 5),
+            ("AI SDK Core", "", ["cors"], {}, 5),
+            ("Newer models", "", ["news"], {}, 5),
+        ])
+
+    def test_accepted_losses(self):
+        # an ALL-CAPS plural no longer finds a longer word of another form;
+        # the lowercase spelling still does (above). A plural ending in -us /
+        # -is reads as a name: it still finds its singular, not a closed
+        # compound that starts with it
+        self.assert_scores([
+            ("Testing", "", ["TESTS"], {}, 0),                                       # 5
+            ("Optional fields", "", ["OPTIONS"], {}, 0),                             # 5
+            ("Menubar", "", ["menus"], {}, 0),                                       # 5
+        ])
+        self.assert_scores([("Menu bar", "", ["menus"], {}, 5)])
+
+
 class FormatHeadingPathForDisplayTest(unittest.TestCase):
     def test_top_sentinel_gets_clarifying_suffix(self):
         rendered = _common.format_heading_path_for_display("(top)")

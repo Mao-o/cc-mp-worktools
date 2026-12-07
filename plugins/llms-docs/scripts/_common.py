@@ -1655,7 +1655,43 @@ def _word_part_starts(text: str) -> frozenset:
     return frozenset(starts)
 
 
-def _starts_word(kw: str, norm: str, raw: str) -> bool:
+def _goes_on_as(raw: str, p: int, full: str) -> bool:
+    """True when the word of *raw* that holds offset *p* of
+    ``_norm_phrase(raw)`` goes on from there with *full*: the word is read
+    lowercased and without ``-`` / ``_``, as ``_norm`` reads it before the
+    plural fold (which only changes the end of a word, so the offsets agree
+    up to there)."""
+    pos = 0
+    for word in raw.split():
+        size = len(_norm(word))
+        if p < pos + size:
+            return word.lower().replace("-", "").replace("_", "").startswith(full, p - pos)
+        pos += size + 1
+    return False
+
+
+def _name_as_written(kw: str, kw_norm: str) -> str | None:
+    """The keyword *kw* as written (lowercased, without ``-`` / ``_``) when
+    the plural fold shortened it (*kw_norm*) although the ``s`` it took off
+    is likely part of a name: an ALL-CAPS keyword (``CORS``, ``AWS``,
+    ``DNS``) or one ending in ``-is`` / ``-us`` (``redis``, ``axis``; the
+    plural of an ``-i`` / ``-u`` word such as ``menus`` reads the same).
+    ``_starts_word`` does not let such a stem start a longer word of
+    another spelling (``redi`` in "Redirects"). ``None`` for every other
+    keyword: its stem still starts longer words (``tests`` finds
+    "Testing", ``apps`` "application", ``configs`` "Configuration").
+
+    A lowercase acronym (``cors``, ``aws``) and a word like ``news`` look
+    like those plurals, so they still start longer words ("Core", "Await",
+    "Newer"): stopping that for every shortened keyword would lose
+    ``apps`` → "application" and the like."""
+    full = kw.lower().replace("-", "").replace("_", "")
+    if full == kw_norm or not (kw.isupper() or full.endswith(("is", "us"))):
+        return None
+    return full
+
+
+def _starts_word(kw: str, norm: str, raw: str, full: str | None = None) -> bool:
     """True when the normalized keyword *kw* occurs in *norm*
     (``_norm_phrase(raw)``) at the start of a word or of a word part
     (``_word_part_starts``); what follows is free, so ``auth`` still finds
@@ -1669,18 +1705,36 @@ def _starts_word(kw: str, norm: str, raw: str) -> bool:
     that itself starts with such a character (``/hooks``, ``.claude``,
     ``設定``) is matched as a substring, as before. The word parts are read
     from *raw* only once an occurrence is found inside a word (most fields
-    hold a keyword at a word start or not at all)."""
-    if not _is_word_char(kw[0]):
+    hold a keyword at a word start or not at all).
+
+    *full* is the keyword as written when the plural fold shortened a name
+    (``_name_as_written``: ``redis`` → ``redi``, ``CORS`` → ``cor``). Then
+    what follows is not free: an occurrence counts only where it ends a
+    word or a word part (the word folds to the same stem: ``Redis``,
+    ``HOOKS`` in ``Hook events`` / ``useHooks`` / ``hookEvents``) or where
+    the word goes on with *full* (``redisClient``). ``redis`` does not find
+    ``Redirects``, nor ``CORS`` ``Core``, nor ``AWS`` ``Await``."""
+    anywhere = not _is_word_char(kw[0])
+    if anywhere and full is None:
         return kw in norm
     parts = None
     p = norm.find(kw)
     while p >= 0:
-        if p == 0 or not _is_word_char(norm[p - 1]):
-            return True
-        if parts is None:
-            parts = _word_part_starts(raw)
-        if p in parts:
-            return True
+        start = anywhere or p == 0 or not _is_word_char(norm[p - 1])
+        if not start:
+            if parts is None:
+                parts = _word_part_starts(raw)
+            start = p in parts
+        if start:
+            if full is None:
+                return True
+            end = p + len(kw)
+            if end == len(norm) or not _is_word_char(norm[end]):
+                return True
+            if parts is None:
+                parts = _word_part_starts(raw)
+            if end in parts or _goes_on_as(raw, p, full):
+                return True
         p = norm.find(kw, p + 1)
     return False
 
@@ -1720,6 +1774,21 @@ def score_entry(title: str, description: str, keywords,
     part of a closed lowercase compound (``agents`` in "subagents",
     ``start`` in "Quickstart") and a word with a prefix (``install`` in
     "Uninstall"); each still matches the whole word.
+
+    A keyword whose trailing ``s`` the plural fold took off although it is
+    likely part of a name — an ALL-CAPS keyword or one ending in ``-is`` /
+    ``-us`` (``_name_as_written``) — matches a whole word or word part of
+    the stem, or a word that goes on with the keyword as written, but not
+    the start of any other longer word: ``redis`` (``redi``) no longer
+    finds "Redirects" (5 before), nor ``CORS`` "Core", nor ``AWS``
+    "Await"; ``redis`` still finds "redisClient" and ``HOOKS`` "Hook
+    events". Every other shortened keyword still matches longer words by
+    its stem (``tests`` → "Testing", ``apps`` → "application"), and so
+    does a lowercase acronym (``cors`` → "Core"). What this gives up: an
+    ALL-CAPS plural no longer finds a longer word of another form
+    (``TESTS`` → "Testing", ``OPTIONS`` → "Optional"; the lowercase
+    spelling still does), nor a plural ending in ``-is`` / ``-us`` a closed
+    compound (``menus`` → "Menubar"; "Menu bar" still).
 
     Both the keyword and every comparison field are normalized before
     matching — so a plural query still finds a singular title (and vice
@@ -1775,23 +1844,27 @@ def score_entry(title: str, description: str, keywords,
             continue
         scorable_keywords += 1
         kw_score = 0
+        # a name the plural fold shortened ("redis" -> "redi"): that stem
+        # does not start a longer word of another spelling (_starts_word)
+        full = _name_as_written(kw, kw_norm)
 
         if kw_norm == title_norm:
             kw_score += 10
-        elif _starts_word(kw_norm, title_norm, title_raw):
+        elif _starts_word(kw_norm, title_norm, title_raw, full):
             kw_score += 5
 
-        if any(_starts_word(kw_norm, t, raw) for t, raw in zip(tags_norm, tags_raw)):
+        if any(_starts_word(kw_norm, t, raw, full) for t, raw in zip(tags_norm, tags_raw)):
             kw_score += 4
 
-        if _starts_word(kw_norm, desc_norm, desc_raw):
+        if _starts_word(kw_norm, desc_norm, desc_raw, full):
             kw_score += 2
 
-        heading_hit = any(_starts_word(kw_norm, h, raw) for h, raw in zip(headings_norm, headings_raw))
+        heading_hit = any(_starts_word(kw_norm, h, raw, full)
+                          for h, raw in zip(headings_norm, headings_raw))
         if heading_hit:
             kw_score += 1
         extra_hit = not heading_hit and any(
-            _starts_word(kw_norm, h, raw) for h, raw in zip(extra_norm, extra_raw))
+            _starts_word(kw_norm, h, raw, full) for h, raw in zip(extra_norm, extra_raw))
 
         # An H3 that contains the keyword as written does not skip the
         # closed-compound match on the title / description / H1-H2: "codemode"
