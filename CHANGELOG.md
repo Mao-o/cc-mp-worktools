@@ -37,6 +37,10 @@
 - 同じ検査で、frontmatter に改行でない行区切り (VT・FF・U+001C〜U+001E・U+0085・U+2028・U+2029) があれば FAIL にする。
   Python は行を分けるが YAML は分けないので、`# x<U+2028>name: s` の後ろに字下げした `allowed-tools` を書くと、
   Claude Code (CLI 2.1.335〜2.1.337 の validate の実測) はトップレベルの key と読むのに、検査は値の続きとして PASS にしていた
+- 同じ検査で、公式の frontmatter のフィールド `disallowed-tools:` (key を引用符で囲んだ形も) を書いた SKILL.md を、`allowed-tools` のキーとして読めない行として FAIL にしていたのを直した (旧版からある止めすぎ)。
+  キーとして読めない行の保険が `allowed-tools` の語を部分一致で探していたので、`disallowed-tools` にも当たっていた。
+  語の前に英数字・`_`・`-` が付いた `allowed-tools` は別のフィールドとして読み、`disallowed-tools` の値は検査しない (この検査の対象は `allowed-tools` の Bash の付与)。
+  `allowed-tools` のキーとして読めない形 (`? allowed-tools` など) は、これまでどおり FAIL にする。現在の SKILL.md 20 件はすべて通る
 
 ## 2026-12-01
 

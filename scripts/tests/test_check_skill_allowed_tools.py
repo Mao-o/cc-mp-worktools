@@ -104,6 +104,8 @@ PASS_CASES: dict[str, str] = {
     "disallowed_tools_quoted": '"disallowed-tools": WebSearch\n',
     "disallowed_tools_single_quoted": "'disallowed-tools': WebSearch\n",
     "disallowed_tools_with_allowed": "allowed-tools:\n  - Read\ndisallowed-tools: Bash\n",
+    # 語の境界の前側: `\w` (disallowed の `s`) だけでなく `-` も、別の語の一部として当てない
+    "hyphen_prefixed_key": "x-allowed-tools: WebSearch\n",
     "hash_without_space":"allowed-tools:\n  - Bash(git log --format=#%h)\n",
 }
 
