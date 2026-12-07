@@ -12,11 +12,11 @@ if TYPE_CHECKING:
 def detect_package_manager(ctx: "RepoContext") -> Optional[str]:
     """Package manager of the manifest directory this run is scoped to:
     the workspace containing cwd in subtree mode, else the repo root."""
-    return detect_package_manager_at(ctx.manifest_root)
+    return detect_package_manager_at(ctx.manifest_root, ceiling=ctx.root)
 
 
-def detect_package_manager_at(root: Path) -> Optional[str]:
-    # JS/TS
+def _js_lockfile_pm(root: Path) -> Optional[str]:
+    """pm named by a JS lockfile (or pnpm-workspace.yaml) directly in ``root``."""
     if (root / "pnpm-lock.yaml").exists() or (root / "pnpm-workspace.yaml").exists():
         return "pnpm"
     if (root / "package-lock.json").exists():
@@ -25,6 +25,43 @@ def detect_package_manager_at(root: Path) -> Optional[str]:
         return "yarn"
     if (root / "bun.lock").exists() or (root / "bun.lockb").exists():
         return "bun"
+    return None
+
+
+def _inherited_js_pm(root: Path, ceiling: Path) -> Optional[str]:
+    """pm from the nearest JS lockfile in an ancestor of ``root``, stopping
+    at ``ceiling`` (inclusive). A pnpm / npm / yarn / bun workspace keeps its
+    one lockfile at the workspace root, not in each package. Never looks
+    above ``ceiling`` (the repo root)."""
+    try:
+        root.relative_to(ceiling)
+    except ValueError:
+        return None
+    current = root
+    while current != ceiling:
+        current = current.parent
+        found = _js_lockfile_pm(current)
+        if found:
+            return found
+    return None
+
+
+def detect_package_manager_at(root: Path, ceiling: Optional[Path] = None) -> Optional[str]:
+    """pm of ``root``. With ``ceiling`` (the repo root), a directory that has
+    a package.json but no pm of its own inherits the nearest ancestor JS
+    lockfile up to ``ceiling``. Only JS lockfiles are inherited: uv.lock /
+    poetry.lock live next to the Python project they belong to."""
+    found = _detect_package_manager_here(root)
+    if found is None and ceiling is not None and (root / "package.json").exists():
+        return _inherited_js_pm(root, ceiling)
+    return found
+
+
+def _detect_package_manager_here(root: Path) -> Optional[str]:
+    # JS/TS
+    found_js = _js_lockfile_pm(root)
+    if found_js:
+        return found_js
     if (root / "deno.json").exists() or (root / "deno.jsonc").exists():
         return "deno"
     # Python — uv/poetry take precedence over plain python

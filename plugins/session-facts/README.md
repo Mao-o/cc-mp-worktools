@@ -293,6 +293,16 @@ cwd の外のエントリも repo-wide の節に残るので、横断的な作�
 - ヘッダーに `- workspaces: api (uv: python, fastapi), web (pnpm: nextjs, react)` 行を
   足す (最大 8 件、pm と主要タグ。`core/workspaces.py`)。2 件以上あれば stack に
   `monorepo` が付く
+- package manager は workspace ごとに決める。lockfile (`pnpm-lock.yaml` /
+  `pnpm-workspace.yaml` / `package-lock.json` / `yarn.lock` / `bun.lock` / `bun.lockb`)
+  が workspace の dir に無く、その dir に `package.json` があるときは、repo の root まで
+  遡った**最も近い** JS の lockfile から取る (pnpm / npm / yarn / bun の workspace は
+  lockfile を root に 1 つだけ置くため)。root を越えては遡らない。`uv.lock` /
+  `poetry.lock` は workspace 側にあるのが普通なので遡らず、workspace が自分の pm
+  (`deno.json` / `Cargo.toml` など) を持つときもそちらが勝つ。これにより、
+  `apps/web` の中から起動しても `- package_manager:` と `## Scripts (run: pnpm <name>)` と
+  `## Likely Commands` が出て、root から起動したときは `- workspaces:` の行に pm が付き
+  `cd apps/web && pnpm test` の形のコマンドも出る
 - `## Env Keys` は root と全 workspace の `.env.example` 系を合算 (subtree モードでは
   cwd の workspace を先頭に)
 - `## Next.js Facts` は Next.js が置かれた workspace の config / `app/` を読み、

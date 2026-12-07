@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.12.7
+
+**修正 (patch bump)。** lockfile が repo の root にだけある JS workspace (pnpm / npm / yarn / bun の workspace の普通の形) で、workspace の package manager が消えていたのを直した。
+
+- `detect_package_manager()` と workspace ごとの要約 (`describe_workspace()`) が lockfile を workspace の dir の中だけで探していたため、`apps/web` の中から起動すると `- package_manager:` の行・`## Scripts` の見出しの `(run: pnpm <name>)`・`## Likely Commands` の節が出なかった。root から起動したときも `- workspaces:` の行に pm が付かず、`cd apps/web && pnpm test` の形のコマンドも出なかった (README の記述・例と食い違っていた)
+- workspace の dir に `package.json` があり、その dir 自身では pm が決まらないとき、repo の root まで遡った最も近い JS の lockfile (`pnpm-lock.yaml` / `pnpm-workspace.yaml` / `package-lock.json` / `yarn.lock` / `bun.lock` / `bun.lockb`) から取る。root を越えては遡らない。`uv.lock` / `poetry.lock` は遡らない (Python の project 自身の dir にあるのが普通)。workspace が自分の lockfile や他の pm (deno / cargo など) を持つ形の出力は変わらない
+- README の workspace の節に、この解決の規則を足した
+- 回帰テストを追加した (pnpm / npm / yarn / bun の lockfile × workspace の中から起動 / root から起動、入れ子、最も近い lockfile が勝つこと、workspace 自身の lockfile が変わらないこと、JS 以外の lockfile と package.json の無い dir は遡らないこと、repo の外へ遡らないこと)
+
 ## 0.12.6
 
 **ドキュメントの修正 (patch bump)。** README を実際の出力に合わせた。実装・hooks・出力は変わらない。

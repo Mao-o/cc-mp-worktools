@@ -76,7 +76,7 @@ def describe_workspace(ctx: "RepoContext", rel_dir: str) -> Dict[str, object]:
         for needle, tag in _PY_TEXT_TAGS:
             if needle in lowered:
                 tags.append(tag)
-    pm = detect_package_manager_at(root)
+    pm = detect_package_manager_at(root, ceiling=ctx.root)
     tags = [t for t in tags if t != pm]
     return {
         "dir": rel_dir,
