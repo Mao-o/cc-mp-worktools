@@ -543,6 +543,117 @@ class StatusVerdictTest(unittest.TestCase):
         })
         self.assertIn("PASSED", self.verdict(data))
 
+    # --- trigger の本文: 前後の空白は落として比べ、ほかの語を含むコメントは数えない --------------------
+
+    def with_trigger_bodies(self, prev_body: str, last_body: str, prev=(), last=()) -> dict:
+        data = self.two_triggers(prev, last)
+        comments = data["repos/o/r/issues/5/comments"]
+        self.assertEqual([c["id"] for c in comments], [1, 2, 3, 4])
+        comments[1]["body"] = prev_body
+        comments[3]["body"] = last_body
+        return data
+
+    def test_trigger_with_surrounding_whitespace_is_recognized(self):
+        # 手で投稿した @codex review の前後に空白・改行がある: 最新の trigger と読み、そのサイクル (書き添え bbb2222) で判定する。
+        # 完全一致だけを見ると、前の依頼 (書き添え aaa1111) のまま STALE と出ていた
+        bodies = {
+            "末尾に改行": "@codex review\n",
+            "末尾に空白": "@codex review ",
+            "末尾に CRLF": "@codex review\r\n",
+            "先頭に空白": " @codex review",
+            "前後にタブと改行": "\t@codex review\n\n",
+        }
+        for label, body in bodies.items():
+            for prev_label, prev_body in (("前の trigger は完全一致", "@codex review"), ("前の trigger も空白付き", "@codex review \n")):
+                with self.subTest(label, prev=prev_label):
+                    data = self.with_trigger_bodies(prev_body, body, [_PREV_EYES, _PREV_UP_LATE], [_LAST_EYES])
+                    r = self.run_status(data)
+                    self.assertEqual(r.returncode, 0, r.stderr)
+                    self.assertIn("latest cycle: since 2026-01-02T00:03:00Z ", r.stdout)
+                    self.assertIn("Codex verdict: PROCESSING ", r.stdout)
+                    # 冒頭の表示も trigger として扱う (issue comment の一覧に出さず、最新の trigger の欄に出す)
+                    self.assertIn("[last @codex review comment 4]", r.stdout)
+                    self.assertNotIn("  comment 4:", r.stdout)
+                    self.assertNotIn("  comment 2:", r.stdout)
+                    data["repos/o/r/issues/comments/4/reactions"] = [_LAST_EYES, _LAST_UP]
+                    self.assertIn("Codex verdict: PASSED ", self.verdict(data))
+
+    def test_trigger_with_other_words_is_not_recognized(self):
+        # 本文にほかの語があるコメントは従来どおり trigger と数えない (全角空白・改ページ・語の間の空白も)。
+        # 最新の trigger は comment 2 (書き添え aaa1111) のままなので、現在の head bbb2222 は STALE
+        bodies = {
+            "後ろに語": "@codex review please",
+            "前に語": "please @codex review",
+            "語の間に 2 つの空白": "@codex  review",
+            "語の間が改行": "@codex\nreview",
+            "大文字": "@Codex review",
+            "句点": "@codex review.",
+            "コード表記": "`@codex review`",
+            "2 行目に語": "@codex review\nthanks",
+            "長い語": "@codex reviewer",
+            "末尾に全角空白": "@codex review　",
+            "末尾に改ページ": "@codex review\f",
+            "末尾に垂直タブ": "@codex review\v",
+            "末尾に NBSP": "@codex review ",
+        }
+        for label, body in bodies.items():
+            with self.subTest(label):
+                data = self.with_trigger_bodies("@codex review", body, [_PREV_EYES], [_LAST_EYES, _LAST_UP])
+                cycle, line = self.cycle_and_verdict(data)
+                self.assertIn("since 2026-01-02T00:00:00Z ", cycle)
+                self.assertIn("依頼時 aaa1111", line)
+
+    def test_trigger_body_that_is_not_a_string_does_not_stop_jq(self):
+        # 本文が文字列でないコメントが API の並びの先頭にあっても、trigger の読み取りが止まらない
+        data = self.two_triggers([], [_LAST_EYES, _LAST_UP])
+        comments = data["repos/o/r/issues/5/comments"]
+        for label, body in (("null", None), ("数値", 5)):
+            with self.subTest(label):
+                data["repos/o/r/issues/5/comments"] = [{"id": 5, "body": body, "created_at": "2026-01-02T00:04:00Z", "user": _ME},
+                                                       *comments]
+                cycle, line = self.cycle_and_verdict(data)
+                self.assertIn("since 2026-01-02T00:03:00Z ", cycle)
+                self.assertTrue(line.startswith("Codex verdict: PASSED "), line)
+
+    # --- 最新の trigger より後に届いたエラーは、前の依頼へのものかもしれない --------------------------
+
+    def error_lines(self, data: dict) -> list:
+        r = self.run_status(data)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        lines = r.stdout.splitlines()
+        verdicts = [i for i, line in enumerate(lines) if line.startswith("Codex verdict:")]
+        self.assertEqual(len(verdicts), 1, r.stdout)
+        i = verdicts[0]
+        tail = lines[i:]
+        end = tail.index("") if "" in tail else len(tail)
+        return tail[:end]
+
+    def test_error_after_latest_trigger_may_be_for_an_earlier_request(self):
+        # エラーのコメントには、どの依頼への応答かが無い。前の依頼 (trigger 2) へのエラーが最新の trigger 4 の後に届いた形と、
+        # 最新の依頼へのエラーの形は同じデータになるので、ERROR のまま「前の依頼へのエラーかもしれない」と出す
+        err = {"id": 5, "body": "Something went wrong", "created_at": "2026-01-02T00:04:00Z", "user": _BOT}
+        note = "  前の依頼 ({}) へのエラーかもしれない (コメントからはどの依頼への応答か決められない)。最新の @codex review (comment {}) への Codex の reaction: {}"
+        cases = {
+            "trigger 2 つ・最新は 👀": (self.two_triggers([_PREV_EYES], [_LAST_EYES]), "1 つ前の @codex review (comment 2) など", 4, "eyes"),
+            # 最新の依頼が 👍 でも PASSED にはしない (エラーがどの依頼のものか決められない)
+            "trigger 2 つ・最新は 👍": (self.two_triggers([_PREV_EYES], [_LAST_EYES, _LAST_UP]), "1 つ前の @codex review (comment 2) など", 4, "+1 eyes"),
+            "trigger 2 つ・最新は無反応": (self.two_triggers([_PREV_EYES], []), "1 つ前の @codex review (comment 2) など", 4, "なし"),
+            "trigger 1 つ": (self.base(), "PR 作成時の自動レビューなど", 1, "なし"),
+        }
+        for label, (data, earlier, last_id, reacts) in cases.items():
+            with self.subTest(label):
+                data["repos/o/r/issues/5/comments"] = [*data["repos/o/r/issues/5/comments"], err]
+                lines = self.error_lines(data)
+                self.assertEqual(len(lines), 3, lines)
+                self.assertTrue(lines[0].startswith("Codex verdict: ERROR "), lines)
+                self.assertEqual(lines[1], "  Something went wrong")
+                self.assertEqual(lines[2], note.format(earlier, last_id, reacts))
+        # trigger が無い (PR 作成時の自動レビューへのエラー): 前の依頼は無いので注記を出さない
+        first = self.base(**{"repos/o/r/issues/5/comments": [{**err, "id": 1, "created_at": "2025-12-31T00:05:00Z"}]})
+        lines = self.error_lines(first)
+        self.assertEqual(len(lines), 2, lines)
+        self.assertTrue(lines[0].startswith("Codex verdict: ERROR "), lines)
+
     # --- trigger が無い PR を draft で作り、commit を足してから ready にした ----------------------
 
     @classmethod
