@@ -92,7 +92,7 @@ class Records(unittest.TestCase):
                               if sh == shell and a == "読み=止まる" and b == "シェル=通る")
                    for shell in records.SHELL_KEYS}
         self.assertLess(gave_up["bash"], 55, gave_up)
-        self.assertLess(gave_up["zsh"], 345, gave_up)
+        self.assertLess(gave_up["zsh"], 375, gave_up)
 
 
 def result(*runs):

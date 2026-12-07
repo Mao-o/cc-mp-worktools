@@ -283,17 +283,21 @@ def check_row(cmd, shell, result, reading=None):
         else:
             prop = 1
         violations.append((prop, name, argv))
+    extra = _extra(reading, shell, result, pats)
+    unchecked = []
+    if "${" in reading.source:
+        # `${x:-$(cmd)}` などの中の置換は、変数の値しだいで走らない (文法では決まらない)。この行の指摘は
+        # 性質 4 に数えず、件数だけを報告に出す (値に関係しない読みすぎも混ざる)
+        extra, unchecked = [], extra
     return {"violations": violations, "excused": excused, "matched": matched, "wild": wild,
             "dynamic_eval": dynamic_eval, "reading": reading,
-            "patterns": pats, "extra": _extra(reading, shell, result, pats)}
+            "patterns": pats, "extra": extra, "extra_unchecked": unchecked}
 
 
 def _extra(reading, shell, result, pats):
     """補助の性質 4: 条件の付かない位置の静的な単純コマンドのうち、起動されなかったもの。"""
     if result["syn"] or result["err"] or result["rc"] != 0 or reading.marks:
         return []   # シェルが何か文句を言った行は、後ろのコマンドを走らせていないことがある
-    if "${" in reading.source:
-        return []   # `${x:-$(cmd)}` などの中の置換は、変数の値しだいで走らない (文法では決まらない)
     visits = sr.walk(reading)
     heads = {v.simple.words[0].value for v in visits if v.simple.words}
     if heads & FLOW_BUILTINS or any(m in heads for m in MODIFIERS[shell]):
@@ -332,7 +336,7 @@ def run(rows, results):
         "rows": len(rows), "refused": 0, "timeout": Counter(), "checked": Counter(), "launches": Counter(),
         "matched": Counter(), "excused": Counter(), "violations": [], "extra": [], "plain_marked": [],
         "marks": Counter(), "unmarked": Counter(), "unread_rows": Counter(), "syntax": Counter(),
-        "plain_rows": 0, "wild": Counter(), "eval_rows": Counter(),
+        "plain_rows": 0, "wild": Counter(), "eval_rows": Counter(), "extra_unchecked": Counter(),
     }
     for row in rows:
         res = results.get(row["id"])
@@ -358,6 +362,7 @@ def run(rows, results):
                 summary["excused"][(shell, why)] += 1
             for prop, name, argv in got["violations"]:
                 summary["violations"].append((prop, shell, row["id"], cmd, name, argv))
+            summary["extra_unchecked"][shell] += bool(got["extra_unchecked"])
             for values in got["extra"]:
                 summary["extra"].append((shell, row["id"], cmd, values))
             reasons = {m.reason for m in reading.marks}
@@ -388,7 +393,9 @@ def report(summary, show=20):
         f"{s}/{w}={n}" for (s, w), n in sorted(summary["excused"].items())) or "なし")
     lines.append("照合が甘くなる箇所 (参考): 動的なコマンド語の型にしか当たらなかった起動 " + ", ".join(
         f"{s}={summary['wild'][s]}" for s in records.SHELL_KEYS) + " / 中身の決まらない eval のある行 " + ", ".join(
-        f"{s}={summary['eval_rows'][s]}" for s in records.SHELL_KEYS))
+        f"{s}={summary['eval_rows'][s]}" for s in records.SHELL_KEYS)
+        + " / 性質 4 を見ていない `${` の行のうち、走ると読んだが起動されなかったものがある行 " + ", ".join(
+        f"{s}={summary['extra_unchecked'][s]}" for s in records.SHELL_KEYS))
     lines.append("印のある行数 (シェル, 理由): " + ", ".join(
         f"{s}/{r}={n}" for (s, r), n in sorted(summary["marks"].items())))
     lines.append("読みが止まったか × シェルが構文エラーを出したか: " + ", ".join(

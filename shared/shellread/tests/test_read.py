@@ -233,10 +233,22 @@ class Substitutions(unittest.TestCase):
             for body in ("x:-'$(b)'", "x-'$(b)'", "x#'$(b)'", "x%%'$(b)'", "x/'$(b)'"):
                 self.assertEqual(words("a ${%s} c" % body, d), [["a", None, "c"]], body)
         # zsh の添字と param flag の中も同じ
-        for word in ("${x['$(b)']}", "${#x[1+'$(b)']}", "${x[(i)'$(b)']}", "$x['$(b)']", "$x[1,'$(b)']", "${(l:'$(b)':)x}",
-                     "\"$x['$(b)']\""):
+        for word in ("${x['$(b)']}", "${#x[1+'$(b)']}", "${x[(i)'$(b)']}", "${(l:'$(b)':)x}", "$x[$(b)]", "$x[1,`b`]",
+                     "\"$x[$(b)]\""):
             self.assertEqual(words("a %s c" % word, sr.ZSH), [["b"], ["a", None, "c"]], word)
         self.assertEqual(words("a $x[1] c $x[", sr.ZSH), [["a", None, "c", None]])
+
+    def test_zsh_bare_subscript_stops_at_anything_that_could_end_the_word(self):
+        # zsh は語の区切りで `$x[` の語を終える。`]` まで添字として読まない (パイプ・背景の相手が走る)
+        self.assertIn(sr.UNPARSED, reasons('a $x[1 | b ]', sr.ZSH))
+        self.assertIn(sr.UNPARSED, reasons('a $x[1 & b ]', sr.ZSH))
+        self.assertEqual(words('a $x[1] | b ]', sr.ZSH), [["a", None], ["b", "]"]])
+        # 添字の中の引用符とエスケープも、閉じの位置が決まらない (`a $x['a]' | b '] x'` は b を起動する)
+        for cmd in ("a $x['a]' | b '] x'", 'a $x["a]" ; b "] x"', 'a "$x[1" | b "]"', "a $x['$(b)'] c",
+                    "a $x[1,'$(b)']", 'a "$x[\'$(b)\']"', "a $x[a\\] | b ]"):
+            self.assertIn(sr.UNPARSED, reasons(cmd, sr.ZSH), cmd)
+        # bash 3.2 は `$x` の後ろの `[` を文字として読む
+        self.assertEqual(words('a $x[1 | b ]'), [["a", None], ["b", "]"]])
 
     def test_zsh_dollar_flags_before_a_name_are_expansions(self):
         self.assertEqual(words("a $=X $~X $^X $+X b$=X", sr.ZSH), [["a", None, None, None, None, None]])
@@ -419,6 +431,10 @@ class AssignmentsAndRedirects(unittest.TestCase):
     def test_zsh_fd_forms(self):
         self.assertEqual(words("a {fd}  >f x; b {fd} x", sr.ZSH), [["a", "x"], ["b", "{fd}", "x"]])
         self.assertEqual(words("a {fd}  >f x"), [["a", "{fd}", "x"]])
+        # `{名前}` とリダイレクトの間は、行の継続も許す
+        self.assertEqual(words('a {x} \\\n>f b', sr.ZSH), [["a", "b"]])
+        self.assertEqual(words('a {x}\\\n>f b; c {x} \\\n\\\n<f d', sr.ZSH), [["a", "b"], ["c", "d"]])
+        self.assertEqual(words('a {x} \\\n2>f b', sr.ZSH), [["a", "{x}", "b"]])
         self.assertEqual(words("a 2&>f x; b 12&>f x; c 2 &>f x; d 2&>>f x", sr.ZSH),
                          [["a", "x"], ["b", "12", "x"], ["c", "2", "x"], ["d", "x"]])
         self.assertEqual(words("a 2&>f x"), [["a", "2", "x"]])

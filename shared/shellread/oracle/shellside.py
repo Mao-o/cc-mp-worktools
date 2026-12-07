@@ -247,7 +247,8 @@ def run_shell(world, shell, cmd, env):
             if k in NOISE_ENV:
                 continue
             if cenv.get(k) != env.get(k):
-                if k in cenv and cenv[k] == mine.get(k):
+                if k in cenv and cenv[k] == mine.get(k) and f"={cenv[k]}" not in cmd:
+                    # コマンドが自分で入れた値 (`export USERNAME=root`) は、機械の値と同じでもそのまま残す
                     delta[k] = MACHINE_ENV[k]
                 else:
                     delta[k] = world.short(cenv[k]) if k in cenv else None

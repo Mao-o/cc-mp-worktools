@@ -49,7 +49,9 @@ _HD_LIT_RE = re.compile(r"[^\\$`]+")
 _NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _ASSIGN_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)(\[[^\]\n$`'\"\\ \t()|&;<>]*\])?(\+?=)")
 _ARG_TILDE_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=(?:[^'\"\\$`]*:)?~")
-_FD_VAR_RE = re.compile(r"\{[A-Za-z_][A-Za-z0-9_]*\}(?=[ \t]*[<>])")
+_FD_VAR_RE = re.compile(r"\{[A-Za-z_][A-Za-z0-9_]*\}(?=(?:[ \t]|\\\n)*[<>])")
+# zsh の `$name[添字]` の添字に現れたら、添字の閉じを決めない文字 (語の区切り・引用符・エスケープ)
+_SUB_STOP_RE = re.compile(r"[ \t\n;&|<>'\"\\]")
 _CHILD_RE = re.compile(r"[$`\\]")
 _PARAM_RE = re.compile(r"[{}\\'\"$`]")
 _PARAM_ZSH_RE = re.compile(r"[{}\\'\"$`\[\]]")
@@ -579,8 +581,14 @@ class Parser:
         if m:
             self.i = m.end()
             if self.zsh and self.i < self.n and s[self.i] == "[":
-                # zsh の `$name[添字]`: 添字は算術として読まれ、中の `'…'` は引用にならない (中の置換は実行される)
+                # zsh の `$name[添字]`: 添字は算術として読まれ、中の置換は実行される。
+                # 対応する `]` は括弧の数だけで探しているので、間に語の区切り・引用符・エスケープがあると、
+                # zsh が読む添字の範囲と合わない (`cmd $x[1 | cmd2 ]`・`cmd $x['a]' | cmd2 '] x'` は cmd2 を
+                # 起動する)。その形は読まない
                 end = self._bracket_end(self.i + 1)
+                if end >= 0 and _SUB_STOP_RE.search(s, self.i + 1, end):
+                    self.stop()
+                    return [Part("param", Span(i, self.N), None, quoted)]
                 if end >= 0:
                     parts = self._children(self.i + 1, end)
                     if not self.stopped:
@@ -1728,8 +1736,8 @@ class Parser:
                 return None
             fd = m.group()
             j = m.end()
-            while s[j] == " " or s[j] == "\t":
-                j += 1   # zsh は `{name}` とリダイレクトの間の空白を許す
+            while s[j] in " \t" or s.startswith("\\\n", j):
+                j += 2 if s[j] == "\\" else 1   # zsh は `{name}` とリダイレクトの間の空白と行の継続を許す
         c = s[j]
         if c == "&":
             if not s.startswith("&>", j) or (fd is not None and not (self.zsh and len(fd) == 1)):
