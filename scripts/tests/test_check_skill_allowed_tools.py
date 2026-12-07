@@ -300,6 +300,12 @@ SHAPE_PASS_CASES: dict[str, str] = {
     "bom_on_first_line": BOM + "name: s\nallowed-tools: __V__\n",
     "crlf": "name: s\r\nallowed-tools: __V__\r\n",
     "no_allowed_tools": "name: s\ndescription: d\n",
+    "flow_list_close_col0": "name: s\nallowed-tools: [\n  __V__,\n  Grep\n]\n",
+    "flow_list_close_col0_comment": "name: s\nallowed-tools: [\n  __V__\n] # c\n",
+    "flow_mapping_value_close_col0": "name: s\nmetadata: {\n  a: 1\n}\nallowed-tools: __V__\n",
+    "flow_nested_close_col0": "name: s\nmetadata: {a: [\n  1\n]}\nallowed-tools: __V__\n",
+    "flow_list_close_col0_tab_comment": "name: s\nallowed-tools: [\n  __V__\n]\t# c\n",
+    "flow_list_close_col0_trailing_space": "name: s\nallowed-tools: [\n  __V__,\n  Grep\n]  \n",
 }
 
 
@@ -356,6 +362,39 @@ class UnreadableShapes(FixtureCase):
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("ではない `<<: {allowed-tools: Read}`)", r.stderr)
         self.assertEqual(r.stderr.count("検査が読めない形"), 1, r.stderr)
+
+    def test_reason_says_how_to_write_the_key(self) -> None:
+        # 語でない key と `...` の行は、書き手から見ると `key: value` の行に見えるので、文面で直し方を示す
+        self.write("name: s\nx.y: z\nallowed-tools: Read\n")
+        r = _run(self.root)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn("ではない `x.y: z`)。検査が読める key は語 (英数字・`_`・`-`)", r.stderr)
+        self.assertIn("`...` の行は消し", r.stderr)
+
+    def test_line_separators_yaml_does_not_split_on_fail(self) -> None:
+        # Python の splitlines() は分けるが YAML は分けない文字。`# x<U+2028>name: s` は、検査では
+        # コメントと key の 2 行、Claude Code (CLI 2.1.337 の validate で実測) ではコメント 1 行で、
+        # 字下げした allowed-tools がトップレベルの key になる (以前の検査は PASS にしていた)
+        for cp in (0x0B, 0x0C, 0x1C, 0x1D, 0x1E, 0x85, 0x2028, 0x2029):
+            for shape, body in (
+                ("comment", f"# x{chr(cp)}name: s\n  allowed-tools: __V__\n"),
+                ("blank", f"  {chr(cp)}name: s\n  allowed-tools: __V__\n"),
+            ):
+                for value in ("Bash", "Read"):
+                    with self.subTest(f"U+{cp:04X}", shape=shape, value=value):
+                        self.setUp()
+                        self.write(body.replace("__V__", value))
+                        r = _run(self.root)
+                        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                        self.assertIn(f"改行でない行区切り U+{cp:04X} を含む", r.stderr)
+
+    def test_line_separators_are_what_python_splits_and_yaml_does_not(self) -> None:
+        # 検査が FAIL にする文字は、Python の splitlines() が行を分ける文字の全部から、YAML も行を
+        # 分ける LF と CR を除いたもの。Python の版で行を分ける文字が増えたら、ここで気づく
+        splits = {
+            chr(cp) for cp in range(sys.maxunicode + 1) if len(f"a{chr(cp)}b".splitlines()) != 1
+        }
+        self.assertEqual(_load_module()._PY_ONLY_BREAKS, splits - {"\n", "\r"})
 
 
 class EmptyAndSkipped(FixtureCase):
