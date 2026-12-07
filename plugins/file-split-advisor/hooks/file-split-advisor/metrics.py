@@ -59,6 +59,19 @@ _DEF_KEYWORDS_RE = re.compile(
 # 空を許さない (Go のレシーバは必ず型を持つ)。
 _GO_METHOD_DEF_RE = re.compile(r"^func\s*\(\s*[^()\s][^()]*\)\s*([A-Za-z_]\w*)\s*[\[(]")
 
+# アロー関数の仮引数の括弧の後ろ: 戻り型注釈 (省略可) と ``=>``。
+#
+# 戻り型注釈に許すのは ``=`` / 括弧 / 波括弧 / ``;`` を含まない字面だけ —
+# ``Promise<void>`` や ``Record<string, number>`` のようなジェネリックは通り、
+# オブジェクト型 (``{ a: number }``) や関数型 (``(x) => y``) は通らない。
+#
+# 空白は注釈の**前**にだけ置く。注釈の字面は空白も含むので、注釈の後ろにも
+# ``\s*`` を置く書き方 (0.6.7 まで) では、空白が長く続いて ``=>`` の無い行で
+# 照合の時間が空白の長さの 2 乗になった (空白 8,000 個で 0.04 秒、2MB の行なら
+# 推定 40 分)。どちらの書き方も当たる字面は同じ (注釈の後ろの空白は注釈の字面に
+# 含まれる)。
+_ARROW_RETURN_TAIL = r"\s*(?::[^=(){};]*)?=>"
+
 # `const foo = (a, b) => {` 形のアロー関数。**矢印が右辺の最上位**であること
 # を要求する — `=` と `=>` の間に許すのは仮引数リスト (括弧で囲まれた 1 組、
 # 入れ子なし) か識別子 1 個だけ。これを緩めると
@@ -68,36 +81,47 @@ _GO_METHOD_DEF_RE = re.compile(r"^func\s*\(\s*[^()\s][^()]*\)\s*([A-Za-z_]\w*)\s
 # パラメータ括弧と `=>` の間には**戻り型注釈**を許す
 # (`const parse = (x: Input): Output => …`)。これを許さないと TypeScript で
 # 戻り型を書いたアロー関数が 1 件も数えられない (マージ前レビューの指摘)。
-# 注釈に許すのは `=` / 括弧 / 波括弧 / `;` を含まない字面だけ — `Promise<void>`
-# や `Record<string, number>` のようなジェネリックは通り、オブジェクト型
-# (`{ a: number }`) や関数型 (`(x) => y`) は通らない。曖昧な形を弾いて
-# 「数えない」側に倒す。先頭の `<T>` (ジェネリック仮引数) も同じ理由で
-# 入れ子なしの 1 組だけ許す。
+# 注釈の形は ``_ARROW_RETURN_TAIL`` を参照。曖昧な形を弾いて「数えない」側に
+# 倒す。先頭の `<T>` (ジェネリック仮引数) も同じ理由で入れ子なしの 1 組だけ許す。
 _ARROW_DEF_RE = re.compile(
     r"^\s*(?:export\s+)?(?:const|let|var)\s+\w+\s*(?::[^=]*)?=\s*"
     r"(?:async\s+)?"
     r"(?:<[^<>()]*>\s*)?"
-    r"(?:\([^()]*\)|\w+)"
-    r"(?:\s*:[^=(){};]*)?"
-    r"\s*=>"
+    r"(?:\([^()]*\)|\w+)" + _ARROW_RETURN_TAIL
 )
 
-# 仮引数を折り返したアロー関数 (Prettier が 80 桁を超えたシグネチャを折り返した
-# 形) の 1 行目。``export const f = async (`` のように行末が仮引数の ``(`` で
-# 終わる代入行 (0.6.7)。この行だけでは括弧の式
-# (``const total = (\n  a + b\n) * 2;``) と区別できないので、
-# ``_is_wrapped_arrow_def`` が後続の行で対応する閉じ括弧を探し、それが行頭に
-# あって ``=>`` (戻り型注釈を挟んでよい) が続くときだけ定義として数える。
+# 仮引数を折り返したアロー関数の 1 行目。行末が仮引数の括弧で終わる代入行で、
+# 末尾の形は 2 通り:
+#
+# 1. ``(`` — Prettier が 80 桁を超えたシグネチャを折り返した形
+#    (``export const f = async (``、0.6.7)
+# 2. ``({`` — オブジェクト引数 1 個を括弧に寄せた形
+#    (``export const C = ({`` → ``}: Props) => {``、0.6.8)。React の
+#    コンポーネントを Prettier で整形した普通の出力。group(1) が ``{``
+#
+# この行だけでは括弧の式 (``const total = (\n  a + b\n) * 2;`` /
+# ``const x = ({\n  a: 1,\n});``) と区別できないので、``_is_wrapped_arrow_def`` が
+# 後続の行で対応する閉じ括弧 (2 は閉じ波括弧) を探し、それが行頭にあって
+# ``=>`` (戻り型注釈を挟んでよい) が続くときだけ定義として数える。
 # 代入の左辺と ``async`` / ジェネリック仮引数の形は ``_ARROW_DEF_RE`` と同じ。
 _WRAPPED_ARROW_OPEN_RE = re.compile(
     r"^\s*(?:export\s+)?(?:const|let|var)\s+\w+\s*(?::[^=]*)?=\s*"
     r"(?:async\s+)?"
     r"(?:<[^<>()]*>\s*)?"
-    r"\(\s*$"
+    r"\((\{)?\s*$"
 )
-# 対応する閉じ括弧の位置から当てる。戻り型注釈に許す字面は ``_ARROW_DEF_RE`` と
-# 同じ (``Promise<void>`` は通り、オブジェクト型・関数型は通らない)。
-_WRAPPED_ARROW_CLOSE_RE = re.compile(r"\)(?:\s*:[^=(){};]*)?\s*=>")
+# 1 の閉じ行。対応する閉じ括弧の位置から当てる。
+_WRAPPED_ARROW_CLOSE_RE = re.compile(r"\)" + _ARROW_RETURN_TAIL)
+# 2 の閉じ行。対応する閉じ波括弧の位置から当てる。閉じ波括弧と ``)`` の間に
+# 許すのは、引数の型注釈 (字面の制限は戻り型注釈と同じ。``Props`` /
+# ``ComponentProps<"button">`` は通り、``Props & { a: 1 }`` は通らない) と、
+# 引数全体の既定値 (Prettier が括弧に寄せるのと同じ ``{}`` か識別子 1 個) だけ。
+# ``});`` / ``}).a`` / ``}) as T`` のような式は ``=>`` が続かないので数えない。
+_HUGGED_ARROW_CLOSE_RE = re.compile(
+    r"\}\s*(?::[^=(){};]*)?"
+    r"(?:=\s*(?:\{\}|[A-Za-z_$][\w$]*))?"
+    r"\)" + _ARROW_RETURN_TAIL
+)
 # 閉じ括弧を探す行数。仮引数 1 個につき 1 行が普通なので、これを超える
 # シグネチャは数えない側に倒す。
 _WRAPPED_ARROW_MAX_LINES = 30
@@ -673,15 +697,18 @@ _NOT_A_DEF_NAME = frozenset(
 )
 
 
-def _paren_profile(line: str) -> tuple[int, int]:
-    """行の括弧の ``(増減, 走査中の最小値)``。行頭の深さを 0 とする。"""
-    if ")" not in line:
-        return line.count("("), 0
+def _bracket_profile(line: str, opener: str, closer: str) -> tuple[int, int]:
+    """行の括弧 (``opener`` / ``closer`` の 1 組) の ``(増減, 走査中の最小値)``。
+
+    行頭の深さを 0 とする。
+    """
+    if closer not in line:
+        return line.count(opener), 0
     depth = lowest = 0
     for char in line:
-        if char == "(":
+        if char == opener:
             depth += 1
-        elif char == ")":
+        elif char == closer:
             depth -= 1
             if depth < lowest:
                 lowest = depth
@@ -689,40 +716,48 @@ def _paren_profile(line: str) -> tuple[int, int]:
 
 
 def _is_wrapped_arrow_def(
-    lines: list[str], index: int, profiles: dict[int, tuple[int, int]]
+    lines: list[str], index: int, profiles: dict[tuple[str, int], tuple[int, int]]
 ) -> bool:
     """``lines[index]`` が仮引数を折り返したアロー関数の 1 行目か。
 
-    1 行目の ``(`` から括弧の深さを数え、深さが**最初に** 0 に戻る閉じ括弧が
-    (1) ``_WRAPPED_ARROW_MAX_LINES`` 行以内にあり、(2) その行の行頭
-    (空白だけが前にある) にあり、(3) ``=>`` が続く (戻り型注釈を挟んでよい)
-    ときだけ真。括弧の式 (``) * 2;``)・呼び出しの式 (``);``)・閉じを見つけられ
-    ないものは数えない。
+    1 行目の末尾の括弧 (``(``、``({`` なら ``{``) から深さを数え、深さが
+    **最初に** 0 に戻る閉じ括弧が (1) ``_WRAPPED_ARROW_MAX_LINES`` 行以内にあり、
+    (2) その行の行頭 (空白だけが前にある) にあり、(3) ``=>`` が続く (``(`` なら
+    戻り型注釈、``({`` ならさらに引数の型注釈と既定値を挟んでよい) ときだけ真。
+    括弧の式 (``) * 2;``)・呼び出しの式 (``);``)・オブジェクトの式 (``});``)・
+    閉じを見つけられないものは数えない。
 
-    行ごとの括弧の増減は ``profiles`` (行番号 → ``_paren_profile``) に覚えて
-    使い回す。開き行が続く入力で同じ長い行を何度も文字単位で数えると、1 ファイル
-    で秒単位かかる (2MB の括弧の行で実測 2 秒)。
+    行ごとの括弧の増減は ``profiles`` (``(数える開き括弧, 行番号)`` →
+    ``_bracket_profile``) に覚えて使い回す。開き行が続く入力で同じ長い行を何度も
+    文字単位で数えると、1 ファイルで秒単位かかる (2MB の括弧の行で実測 2 秒)。
+    ``(`` と ``{`` で別々に覚えるので、1 行を数えるのは高々 2 回。
 
     文字列・コメントの中の括弧も数える (言語を受け取らない近似)。仮引数の
-    既定値に ``')'`` のような文字列があると閉じ括弧の位置を誤るが、誤った位置は
-    行頭にならないか ``=>`` が続かないので、数えない側に倒れる。
+    既定値に ``')'`` / ``'}'`` のような文字列があると閉じ括弧の位置を誤るが、
+    誤った位置は行頭にならないか ``=>`` が続かないので、数えない側に倒れる。
     """
-    if not _WRAPPED_ARROW_OPEN_RE.match(lines[index]):
+    opened = _WRAPPED_ARROW_OPEN_RE.match(lines[index])
+    if opened is None:
         return False
+    if opened.group(1):
+        opener, closer, close_re = "{", "}", _HUGGED_ARROW_CLOSE_RE
+    else:
+        opener, closer, close_re = "(", ")", _WRAPPED_ARROW_CLOSE_RE
     depth = 1
     for offset in range(index + 1, min(len(lines), index + 1 + _WRAPPED_ARROW_MAX_LINES)):
-        profile = profiles.get(offset)
+        key = (opener, offset)
+        profile = profiles.get(key)
         if profile is None:
-            profile = profiles[offset] = _paren_profile(lines[offset])
+            profile = profiles[key] = _bracket_profile(lines[offset], opener, closer)
         net, lowest = profile
         if depth + lowest > 0:
             # この行の中では深さが 0 に戻らない
             depth += net
             continue
-        # この行で初めて 0 に戻る。それが行頭の ``)`` であるのは、深さ 1 で
-        # 行頭 (空白の後) が ``)`` のときだけ。
+        # この行で初めて 0 に戻る。それが行頭の閉じ括弧であるのは、深さ 1 で
+        # 行頭 (空白の後) が閉じ括弧のときだけ。
         body = lines[offset].lstrip()
-        return depth == 1 and bool(_WRAPPED_ARROW_CLOSE_RE.match(body))
+        return depth == 1 and bool(close_re.match(body))
     return False
 
 
@@ -734,7 +769,7 @@ def _top_level_defs_generic(lines: list[str]) -> tuple[TopLevelDef, ...]:
     概算であり、定義の間にあるモジュールレベルの文も含まれる。
     """
     starts: list[tuple[str, int]] = []
-    profiles: dict[int, tuple[int, int]] = {}
+    profiles: dict[tuple[str, int], tuple[int, int]] = {}
     for index, line in enumerate(lines):
         if not line[:1].strip():
             # 行頭が空白 (ネストした定義) か空行。トップレベルのみ見る。
@@ -775,11 +810,12 @@ def _top_level_defs_generic(lines: list[str]) -> tuple[TopLevelDef, ...]:
 def _count_defs_generic(lines: list[str]) -> int:
     """行頭キーワード + アロー関数代入 + Go のメソッド宣言による近似カウント。
 
-    アロー関数は仮引数を折り返した形 (``_is_wrapped_arrow_def``) も数える。
+    アロー関数は仮引数を折り返した形とオブジェクト引数を括弧に寄せた形
+    (``_is_wrapped_arrow_def``) も数える。
     Java/C# のメソッド宣言はアクセス修飾子と戻り値型から始まりキーワードを
     伴わないため、依然として拾えない (既知の限界)。
     """
-    profiles: dict[int, tuple[int, int]] = {}
+    profiles: dict[tuple[str, int], tuple[int, int]] = {}
     return sum(
         1
         for index, line in enumerate(lines)
