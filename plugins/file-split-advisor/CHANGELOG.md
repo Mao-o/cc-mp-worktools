@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.6.6
+
+### Fixed
+
+- **JS/TS で波括弧を折り返した named import (`import {\n  a,\n} from 'react';`)
+  のモジュール名を読むようにした**。継続ブロックとして追っていたのは `(` で
+  開くもの (Go / Python) だけで、モジュール名のある閉じ行 `} from '…'` が import
+  行にならず、折り返した import からはカテゴリが 1 つも立っていなかった
+  (react / prisma / sentry / jwt の 4 文を折り返すと 0 種、1 行で書くと 4 種)。
+  Prettier 整形の React コンポーネントやハンドラで、import カテゴリ多様性の
+  シグナルが立たず、review tier で無出力になっていた
+- 追うのは `import {` / `import type {` / `import X, {` で始まり `{` が閉じて
+  いない行だけで、`}` を含む最初の行 (100 行まで) が `} from '…'` の形のときに
+  その行を import 行に足す。途中の名前の行は import 行にしない。ブロックの中の
+  行も通常の判定にそのまま通すので、閉じを見失った `import {` の後ろにある
+  import 行は従来どおり拾う。再 export (`export { … } from`) と JS/TS 以外の
+  言語 (Scala の `import a.{` など) は対象にしない
+- 旧新の抽出結果の比較 (合成の入力と、この repo の .py / .js) で変わったのは、
+  折り返した named import を含む入力だけだった
+
 ## 0.6.5
 
 ### Fixed

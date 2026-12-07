@@ -399,6 +399,31 @@ _REQUIRE_CALL_LANGUAGES = frozenset(
 # ための安全弁。
 _IMPORT_BLOCK_MAX_LINES = 100
 
+# 波括弧を折り返した ES の named import (``import {`` / ``import type {`` /
+# ``import React, {``) の 1 行目。モジュール名は閉じ行 (``} from 'react';``) に
+# あるので、1 行目だけを import 行として扱うとカテゴリが 1 つも立たない
+# (0.6.6 で修正)。行末コメントを落とした後の行に当て、``{`` の後ろに ``}`` が
+# 無いときだけブロックの始まりとみなす。
+#
+# ``export { … } from '…'`` (再 export) は対象にしない。1 行で書いた形も
+# import 行として数えていないので、折り返した形だけ数えると書き方で結果が割れる。
+_ES_BRACE_IMPORT_OPEN_RE = re.compile(r"^\s*import\s+(?:type\s+)?(?:[\w$]+\s*,\s*)?\{[^}]*$")
+# 上のブロックの閉じ行。ブロックは ``}`` を含む最初の行で終わり、その行が
+# ``} from '…'`` の形のときだけ import 行として yield する。
+_ES_BRACE_IMPORT_CLOSE_RE = re.compile(r"^[^}]*\}\s*from\s*['\"]")
+# 折り返した named import を追う言語 (CommonJS の ``require(`` と同じ JS/TS 系)。
+# Scala の ``import a.{`` のような別言語の波括弧は追わない。
+_ES_BRACE_IMPORT_LANGUAGES = frozenset(
+    {
+        "javascript",
+        "typescript",
+        "javascriptreact",
+        "typescriptreact",
+        "vue",
+        "svelte",
+    }
+)
+
 # import 文を分類する 7 カテゴリのキーワード辞書。「うっかり露出予防」と同種の
 # ヒューリスティックであり、完全な import resolver ではない (既知の限界)。
 IMPORT_CATEGORY_KEYWORDS: dict[str, tuple[str, ...]] = {
@@ -721,12 +746,29 @@ def _iter_import_lines(lines: list[str], language: str):
     clients`` のような見出しコメントを import 行として扱うと、カテゴリ辞書に
     一致する語 (``http``) からカテゴリが立ち ``import_category_count`` を
     水増しする。
+
+    JS/TS 系では**波括弧を折り返した named import** も追う (0.6.6)。
+    ``import {`` で始まり ``{`` が閉じていない行を見たら、``}`` を含む最初の行
+    までをブロックとし、その行が ``} from '…'`` なら import 行として yield する。
+    途中の名前の行 (``useState,``) は yield しない。ブロックの中の行は通常の
+    判定にもそのまま通す — 閉じを見失った ``import {`` の後ろにある本物の
+    import 行を、従来どおり拾うため (足すのは閉じ行だけ)。
     """
     block_remaining = 0
+    brace_remaining = 0
     require_call_is_import = language in _REQUIRE_CALL_LANGUAGES
     using_is_import = language in _USING_IMPORT_LANGUAGES
+    brace_import_is_tracked = language in _ES_BRACE_IMPORT_LANGUAGES
     for line in lines:
         stripped = line.strip()
+        if brace_remaining > 0:
+            brace_remaining -= 1
+            code = _strip_trailing_comment(stripped, language)
+            if "}" in code:
+                brace_remaining = 0
+                if _ES_BRACE_IMPORT_CLOSE_RE.match(code):
+                    yield line
+                    continue
         if block_remaining > 0:
             block_remaining -= 1
             if stripped.startswith(")"):
@@ -749,8 +791,11 @@ def _iter_import_lines(lines: list[str], language: str):
             or (using_is_import and _USING_IMPORT_RE.match(line))
         ):
             yield line
-            if _strip_trailing_comment(stripped, language).endswith("("):
+            code = _strip_trailing_comment(stripped, language)
+            if code.endswith("("):
                 block_remaining = _IMPORT_BLOCK_MAX_LINES
+            elif brace_import_is_tracked and _ES_BRACE_IMPORT_OPEN_RE.match(code):
+                brace_remaining = _IMPORT_BLOCK_MAX_LINES
 
 
 def _clean_module_token(token: str) -> str:

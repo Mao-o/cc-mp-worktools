@@ -250,6 +250,25 @@ class TestExtractionReachesReviewTier(BaseMainTest):
         self.assertIn("判定: review", text)
         self.assertIn("定義数 24", text)
 
+    def test_wrapped_es_imports_raise_the_import_diversity_signal(self):
+        # 0.6.6: 折り返した named import 4 文 + 本体で約 400 行の .tsx
+        # (tsx の review = 300 × 1.15 = 345)。旧版はカテゴリ 0 件で無出力だった。
+        imports = (
+            "import {\n  useState,\n  useEffect,\n} from 'react';\n"
+            "import {\n  PrismaClient,\n  Prisma,\n} from '@prisma/client';\n"
+            "import {\n  captureException,\n  withScope,\n} from '@sentry/node';\n"
+            "import {\n  sign,\n  verify,\n} from 'jsonwebtoken-jwt';\n"
+        )
+        body = [
+            f"export const v{i} = {i};" if i % 10 else f"if (x === {i}) {{ y(); }}"
+            for i in range(380)
+        ]
+        path = self._write("Page.tsx", imports + "\n".join(body) + "\n")
+        out, _ = _run_main(self._envelope(path, tool_name="Write"))
+        text = self._context(out)
+        self.assertIn("判定: review", text)
+        self.assertIn("import カテゴリ多様性 4種", text)
+
 
 class TestNonCodeFiles(BaseMainTest):
     """0.2.0: 拡張子 allowlist に無いファイルは判定対象外。"""

@@ -759,6 +759,95 @@ class TestImportExtractionExtended(unittest.TestCase):
         self.assertEqual(list(metrics._iter_import_lines(lines, "javascript")), lines)
 
 
+WRAPPED_ES_IMPORTS = (
+    "import {\n  useState,\n  useEffect,\n} from 'react';\n"
+    "import {\n  PrismaClient,\n  Prisma,\n} from '@prisma/client';\n"
+    "import {\n  captureException,\n  withScope,\n} from '@sentry/node';\n"
+    "import {\n  sign,\n  verify,\n} from 'jsonwebtoken-jwt';\n"
+)
+
+
+class TestWrappedEsImports(unittest.TestCase):
+    """0.6.6: 波括弧を折り返した ES の named import の閉じ行を import 行にする。
+
+    旧版は 1 行目の ``import {`` だけを import 行とし、モジュール名のある
+    ``} from '…'`` を読まなかった。
+    """
+
+    def _cats(self, text: str, language: str = "typescript") -> list[str]:
+        return [c for c, _ in metrics._collect_import_categories(text.splitlines(), language)]
+
+    def test_module_on_the_closing_line_is_classified(self):
+        self.assertEqual(self._cats(WRAPPED_ES_IMPORTS), ["db", "ui", "logging", "auth"])
+
+    def test_wrapped_and_single_line_imports_agree(self):
+        single = (
+            "import { useState, useEffect } from 'react';\n"
+            "import { PrismaClient, Prisma } from '@prisma/client';\n"
+            "import { captureException, withScope } from '@sentry/node';\n"
+            "import { sign, verify } from 'jsonwebtoken-jwt';\n"
+        )
+        self.assertEqual(self._cats(single), self._cats(WRAPPED_ES_IMPORTS))
+
+    def test_opening_forms(self):
+        cases = {
+            "type import": "import type {\n  A,\n} from 'axios';\n",
+            "default and named": "import Client, {\n  A,\n} from 'axios';\n",
+            "comment after the brace": "import { // grouped\n  A,\n} from 'axios';\n",
+            "comment after the closing line": "import {\n  A,\n} from 'axios'; // pinned\n",
+            "double quotes": 'import {\n  A,\n} from "axios";\n',
+            "brace inside a comment of a name line": "import {\n  A, // }\n} from 'axios';\n",
+            "no spaces around from": "import {\n  A,\n}from'axios';\n",
+        }
+        for label, text in cases.items():
+            with self.subTest(label):
+                self.assertEqual(self._cats(text), ["network"])
+
+    def test_js_family_languages(self):
+        for language in ("javascript", "javascriptreact", "typescriptreact", "vue", "svelte"):
+            with self.subTest(language):
+                self.assertEqual(self._cats("import {\n  A,\n} from 'axios';\n", language), ["network"])
+
+    def test_forms_that_are_not_counted(self):
+        # 数えすぎを足さない (床テスト)。
+        cases = {
+            "names inside the block": ("import {\n  Session,\n  Logger,\n} from './local';\n", "typescript"),
+            "re-export": ("export {\n  A,\n} from 'axios';\n", "typescript"),
+            "re-export after a single-line import": (
+                "import { a } from './a';\nexport {\n  A,\n} from 'axios';\n", "typescript"
+            ),
+            "brace inside the module string": ("import x from 'a{b';\n} from 'axios';\n", "typescript"),
+            "closing line without from": ("import {\n  A,\n} // axios\n", "typescript"),
+            "first closing brace ends the block": (
+                "import {\n  A,\n} = x;\n} from 'axios';\n", "typescript"
+            ),
+            "kotlin": ("import {\n  A,\n} from 'axios'\n", "kotlin"),
+            "scala selector": ("import akka.{\n  Session }\nobject A\n", "scala"),
+        }
+        for label, (text, language) in cases.items():
+            with self.subTest(label):
+                self.assertEqual(self._cats(text, language), [])
+
+    def test_imports_after_an_unclosed_brace_are_still_read(self):
+        # 閉じを見失った ``import {`` の後ろにある本物の import 行を落とさない
+        # (旧版が拾っていた行。失ってよい挙動は無い)。
+        text = "import {\n  a,\nimport axios from 'axios';\nimport redis from 'redis';\n"
+        self.assertEqual(self._cats(text), ["network", "db"])
+
+    def test_unclosed_brace_block_is_bounded(self):
+        # 行位置は定数から導出せず固定する (定数を緩める mutation を検出するため)。
+        self.assertLess(metrics._IMPORT_BLOCK_MAX_LINES, 400)
+        body = [f"  name{i}," for i in range(500)]
+        body[400] = "} from 'axios';"
+        text = "import {\n" + "\n".join(body) + "\n"
+        self.assertEqual(self._cats(text), [])
+
+    def test_closing_line_within_the_bound_is_read(self):
+        body = [f"  name{i}," for i in range(90)]
+        text = "import {\n" + "\n".join(body) + "\n} from 'axios';\n"
+        self.assertEqual(self._cats(text), ["network"])
+
+
 class TestMaskCommentsAndStrings(unittest.TestCase):
     def test_python_line_comment_and_string(self):
         masked = metrics.mask_comments_and_strings(
