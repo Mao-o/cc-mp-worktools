@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import time
 import unittest
 import warnings
 from dataclasses import dataclass
@@ -356,9 +357,6 @@ class TestWrappedArrowFunctions(unittest.TestCase):
                 "export const f = (\n  a = ')',\n  b,\n) => a;\n"
             ),
             "comment after the paren": "export const f = ( // params\n  a,\n) => a;\n",
-            "object parameter hugged by the paren": (
-                "export const C = ({\n  a,\n}: Props) => {\n};\n"
-            ),
         }
         for label, text in cases.items():
             with self.subTest(label):
@@ -375,38 +373,49 @@ class TestWrappedArrowFunctions(unittest.TestCase):
                 ) + ") => a0;\n"
                 self.assertEqual(self._defs(text), expected)
 
-    def test_paren_profile(self):
+    def test_bracket_profile(self):
         cases = {
-            "only opening": ("  cb: (", (1, 0)),
-            "balanced": ("()()", (0, 0)),
-            "closing first": ("  ), x) => 1", (-2, -2)),
-            "dips then rises": (")(", (0, -1)),
-            "no parens": ("  a,", (0, 0)),
+            "only opening": ("  cb: (", "(", ")", (1, 0)),
+            "balanced": ("()()", "(", ")", (0, 0)),
+            "closing first": ("  ), x) => 1", "(", ")", (-2, -2)),
+            "dips then rises": (")(", "(", ")", (0, -1)),
+            "no parens": ("  a,", "(", ")", (0, 0)),
+            "braces are not parens": ("}: P = {},", "(", ")", (0, 0)),
+            "brace close then open": ("}: P) => {", "{", "}", (0, -1)),
+            "only opening brace": ("  a: {", "{", "}", (1, 0)),
+            "closing braces": ("}})", "{", "}", (-2, -2)),
+            "parens are not braces": ("  ), x) => 1", "{", "}", (0, 0)),
         }
-        for label, (line, expected) in cases.items():
+        for label, (line, opener, closer, expected) in cases.items():
             with self.subTest(label):
-                self.assertEqual(metrics._paren_profile(line), expected)
+                self.assertEqual(metrics._bracket_profile(line, opener, closer), expected)
 
     def test_each_line_is_profiled_once(self):
         # 開き行が続くと同じ行を何度も見る。行ごとの括弧の数え直しを覚えて
-        # 使い回さないと、2MB の括弧の行で 1 ファイル 2 秒かかった。
-        lines = ["const a = ("] * 30 + ["()" * 1000]
-        real = metrics._paren_profile
-        for label, call in (
-            ("count", metrics._count_defs_generic),
-            ("top level", metrics._top_level_defs_generic),
-        ):
-            with self.subTest(label):
-                calls: list[str] = []
+        # 使い回さないと、2MB の括弧の行で 1 ファイル 2 秒かかった。``(`` と
+        # ``({`` は別々に覚えるので、両方が続く入力では 1 行を高々 2 回数える。
+        inputs = {
+            "paren": (["const a = ("] * 30 + ["()" * 1000], 1),
+            "brace": (["const a = ({"] * 30 + ["{}" * 1000], 1),
+            "both": (["const a = (", "const b = ({"] * 15 + ["({})" * 1000], 2),
+        }
+        real = metrics._bracket_profile
+        for name, (lines, per_line) in inputs.items():
+            for label, call in (
+                ("count", metrics._count_defs_generic),
+                ("top level", metrics._top_level_defs_generic),
+            ):
+                with self.subTest(name=name, call=label):
+                    calls: list[tuple[str, str]] = []
 
-                def counting(line: str, calls=calls) -> tuple[int, int]:
-                    calls.append(line)
-                    return real(line)
+                    def counting(line, opener, closer, calls=calls):
+                        calls.append((opener, line))
+                        return real(line, opener, closer)
 
-                with mock.patch.object(metrics, "_paren_profile", counting):
-                    call(lines)
-                self.assertGreater(len(calls), 0)
-                self.assertLessEqual(len(calls), len(lines))
+                    with mock.patch.object(metrics, "_bracket_profile", counting):
+                        call(lines)
+                    self.assertGreater(len(calls), 0)
+                    self.assertLessEqual(len(calls), per_line * len(lines))
 
     def test_top_level_defs_list_wrapped_arrows(self):
         text = (
@@ -420,6 +429,188 @@ class TestWrappedArrowFunctions(unittest.TestCase):
             [(d.name, d.start_line, d.span) for d in defs],
             [("first", 1, 5), ("second", 6, 3), ("inner", 9, 5)],
         )
+
+
+class TestHuggedObjectParameterArrows(unittest.TestCase):
+    """0.6.8: オブジェクト引数 1 個を括弧に寄せたアロー関数を定義に数える。
+
+    React のコンポーネントを Prettier で整形した普通の形
+    (``export const C = ({\\n  a,\\n}: Props) => {``)。旧版は開き行の末尾に
+    ``(`` だけを求め、``({`` で終わる行を 1 件も数えなかった。
+    """
+
+    def _defs(self, text: str) -> int:
+        return metrics.compute(_loaded(text), "typescript", Path("/repo/Card.tsx")).def_count
+
+    def test_hugged_forms_are_counted(self):
+        cases = {
+            "typed": "export const C = ({\n  a,\n  b,\n}: Props) => {\n};\n",
+            "untyped": "const C = ({\n  a,\n}) => {\n};\n",
+            "async": "export const load = async ({\n  id,\n}: Args) => {\n};\n",
+            "default values inside": (
+                'export const Button = ({\n  label,\n  variant = "primary",\n'
+                "  onClick = () => {},\n  style = {},\n}: ButtonProps) => {\n};\n"
+            ),
+            "multi-line default inside": (
+                "const C = ({\n  onClick = () => {\n    run();\n  },\n}: Props) => {\n};\n"
+            ),
+            "nested destructuring": (
+                "const C = ({\n  a: { b },\n  c: {\n    d,\n  },\n}: Props) => {\n};\n"
+            ),
+            "typed parameter default": "const C = ({\n  a,\n}: Props = {}) => {\n};\n",
+            "untyped parameter default": "const C = ({\n  a,\n} = {}) => {\n};\n",
+            "identifier parameter default": "const C = ({\n  a,\n} = defaults) => {\n};\n",
+            "return type": "export const C = ({\n  a,\n}: Props): JSX.Element => {\n};\n",
+            "generic": "export const List = <T,>({\n  items,\n}: ListProps<T>) => {\n};\n",
+            "typed variable": "export const C: FC<Props> = ({\n  a,\n}) => {\n};\n",
+            "let": "let C = ({\n  a,\n}: Props) => a;\n",
+            "generic annotation": 'const C = ({\n  a,\n}: ComponentProps<"button">) => a;\n',
+            "trailing spaces after the brace": "const C = ({  \n  a,\n}) => a;\n",
+            "body on the next line": "const C = ({\n  a,\n}: Props) =>\n  a;\n",
+        }
+        for label, text in cases.items():
+            with self.subTest(label):
+                self.assertEqual(self._defs(text), 1)
+
+    def test_expressions_and_unsupported_forms_are_not_counted(self):
+        # 数えすぎを足さない (床テスト)。曖昧な形は数えない側に倒す。
+        cases = {
+            "object expression": "const x = ({\n  a: 1,\n});\n",
+            "member of an object expression": "const x = ({\n  a: 1,\n}).a;\n",
+            "type assertion": "const x = ({\n  a: 1,\n}) as Config;\n",
+            "satisfies": "const x = ({\n  a: 1,\n}) satisfies Config;\n",
+            "ternary": "const x = ({\n  a,\n}) ? 1 : 2;\n",
+            "call": "const x = useMemo(() => ({\n  a,\n}), [a]);\n",
+            "close after content on the same line": "const C = ({\n  a }: Props) => a;\n",
+            "string with a brace in a default value": (
+                "const C = ({\n  a = '}',\n}: Props) => a;\n"
+            ),
+            "comment after the brace": "const C = ({ // props\n  a,\n}: Props) => a;\n",
+            "unterminated": "const C = ({\n  a,\n  b,\n",
+            # 型注釈がオブジェクト型 (閉じ行が ``}: {``) の形は数えない (既知の限界)
+            "object type annotation": "const C = ({\n  a,\n}: {\n  a: string;\n}) => a;\n",
+            "intersection with an object type": (
+                "const C = ({\n  a,\n}: Props & { b: 1 }) => a;\n"
+            ),
+            "non-empty default object": "const C = ({\n  a,\n}: Props = { a: 1 }) => a;\n",
+            "call as the default": "const C = ({\n  a,\n} = make()) => a;\n",
+        }
+        for label, text in cases.items():
+            with self.subTest(label):
+                self.assertEqual(self._defs(text), 0)
+
+    def test_closing_brace_search_is_bounded(self):
+        # 上限は ``(`` の形と同じ定数 (``TestWrappedArrowFunctions`` が値を固定)。
+        for props, expected in ((25, 1), (60, 0)):
+            with self.subTest(props=props):
+                text = "export const C = ({\n" + "".join(
+                    f"  a{i},\n" for i in range(props)
+                ) + "}: Props) => a0;\n"
+                self.assertEqual(self._defs(text), expected)
+
+    def test_paren_and_brace_profiles_are_kept_apart(self):
+        # 文字列の中の括弧で、先の行の判定が閉じを見つけられずに後ろの開き行の
+        # 範囲まで数える入力。``(`` と ``{`` の数え方を 1 つの記録に混ぜると、
+        # 後ろの開き行が前の判定の数え方を使い、閉じの位置を誤る。
+        cases = {
+            "paren scan first": (
+                'const label = (\n  "(" + name\n);\n'
+                'export const C = ({\n  a = ")",\n}: Props) => {\n};\n'
+            ),
+            "brace scan first": (
+                'const theme = ({\n  open: "{",\n});\n'
+                'export const g = (\n  a = "}",\n) => a;\n'
+            ),
+        }
+        for label, text in cases.items():
+            with self.subTest(label):
+                self.assertEqual(self._defs(text), 1)
+
+    def test_top_level_defs_list_hugged_arrows(self):
+        text = (
+            "export const Card = ({\n  title,\n}: CardProps) => {\n  return title;\n};\n"
+            "const styles = ({\n  root: 1,\n});\n"
+            "export const List = async ({\n  items,\n} = {}) => items;\n"
+        )
+        defs = metrics._top_level_defs_generic(text.splitlines())
+        self.assertEqual(
+            [(d.name, d.start_line, d.span) for d in defs],
+            [("Card", 1, 8), ("List", 9, 3)],
+        )
+
+
+class TestArrowPatternsAreLinear(unittest.TestCase):
+    """定義の判定が、長い空白の続く行で空白の長さの 2 乗の時間にならない (0.6.8)。
+
+    戻り型注釈の字面は空白も含むので、注釈の後ろにも ``\\s*`` を置く書き方
+    (0.6.7 まで) では、``=>`` の無い行の照合が 2 乗になった (空白 8,000 個で
+    0.04 秒、2MB の行なら推定 40 分)。定義キーワードの直後の否定先読み
+    (``\\s*\\??\\s*:``) も、``?`` の無い行で ``\\s*`` が 2 つ並んで同じ 2 乗に
+    なった。hook の時間切れは 5 秒。線形なら下の幅で 1 ミリ秒前後、2 乗なら
+    数秒かかる。
+    """
+
+    WIDTH = 60_000
+    BUDGET_SECONDS = 0.5
+
+    def test_long_whitespace_tails(self):
+        pad = " " * self.WIDTH
+        cases = {
+            "one-line arrow": ["const f = (x):" + pad],
+            "wrapped close": ["const f = (", "):" + pad],
+            "wrapped close with a space": ["const f = (", ") :" + pad],
+            "hugged close with a type": ["const f = ({", "}:" + pad],
+            "hugged close with a default": ["const f = ({", "} =" + pad],
+            "hugged close after the brace": ["const f = ({", "}" + pad],
+            "hugged close after the paren": ["const f = ({", "}):" + pad],
+        }
+        for label, lines in cases.items():
+            with self.subTest(label):
+                start = time.perf_counter()
+                count = metrics._count_defs_generic(lines)
+                elapsed = time.perf_counter() - start
+                self.assertEqual(count, 0)
+                self.assertLess(elapsed, self.BUDGET_SECONDS)
+
+    def test_long_whitespace_after_a_def_keyword(self):
+        # 定義キーワードの後ろに空白が長く続き、``:`` の無い行。どれも定義として
+        # 数える行なので、上の ``count == 0`` の表には混ぜない。
+        pad = " " * self.WIDTH
+        cases = {
+            "class": ["class" + pad],
+            "type": ["type" + pad],
+            "def": ["def" + pad],
+            "function then a name": ["function" + pad + "x"],
+            "class with tabs": ["class" + "\t" * self.WIDTH],
+            "export type then a name": ["export type" + pad + "x"],
+        }
+        for label, lines in cases.items():
+            with self.subTest(label):
+                start = time.perf_counter()
+                count = metrics._count_defs_generic(lines)
+                elapsed = time.perf_counter() - start
+                self.assertEqual(count, 1)
+                self.assertLess(elapsed, self.BUDGET_SECONDS)
+
+    def test_property_names_stay_excluded_after_long_whitespace(self):
+        # 否定先読みを書き換えても、``:`` / ``?:`` が続くプロパティ名は数えない
+        # (空白が ``?`` の前・後・両方にある形と、空白の無い形)。
+        pad = " " * 50
+        cases = {
+            "colon": ("type" + pad + ": string;", 0),
+            "space before and after the question mark": (
+                "type" + pad + "?" + pad + ": string;",
+                0,
+            ),
+            "space before the question mark": ("type" + pad + "?: string;", 0),
+            "space after the question mark": ("enum?" + pad + ": string[];", 0),
+            "no space": ("class?: string;", 0),
+            "declaration": ("type Foo = string;", 1),
+            "question mark without a colon": ("type" + pad + "?", 1),
+        }
+        for label, (line, expected) in cases.items():
+            with self.subTest(label):
+                self.assertEqual(metrics._count_defs_generic([line]), expected)
 
 
 class TestImportCategories(unittest.TestCase):
