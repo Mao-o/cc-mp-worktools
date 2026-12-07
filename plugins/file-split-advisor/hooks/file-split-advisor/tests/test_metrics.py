@@ -207,6 +207,92 @@ class TestCountDefsGenericExtended(unittest.TestCase):
         self.assertEqual(self._defs(text, "go", "foo.go"), 7)
 
 
+def _go_source(methods: int, body: int) -> str:
+    """``type Server`` + 3 行の ``New`` + レシーバ付きメソッド ``methods`` 個。"""
+    out = [
+        "package server",
+        "",
+        "type Server struct{ n int }",
+        "",
+        "func New() *Server {",
+        "\treturn &Server{}",
+        "}",
+        "",
+    ]
+    for i in range(methods):
+        out.append(f"func (s *Server) Handle{i}(x int) int {{")
+        out.append(f"\tif x > {i} {{")
+        out.append("\t\treturn x")
+        out.append("\t}")
+        for j in range(body):
+            out.append(f"\ts.n += {j}")
+        out.append("\treturn 0")
+        out.append("}")
+        out.append("")
+    return "\n".join(out) + "\n"
+
+
+class TestGoReceiverMethods(unittest.TestCase):
+    """0.6.5: Go のレシーバ付きメソッドを定義に数える。
+
+    旧版は ``_DEF_KEYWORDS_RE`` の否定先読み (``func`` の直後の ``(``) で
+    メソッド宣言をすべて弾き、def_count に 1 件も入れていなかった。
+    """
+
+    def _defs(self, text: str) -> int:
+        return metrics.compute(_loaded(text), "go", Path("/repo/server.go")).def_count
+
+    def test_receiver_methods_are_counted(self):
+        # type Server + New + メソッド 3 個
+        self.assertEqual(self._defs(_go_source(3, 2)), 5)
+
+    def test_receiver_forms(self):
+        cases = {
+            "pointer receiver": "func (s *Server) Handle(x int) {}\n",
+            "value receiver": "func (s Server) Name() string {}\n",
+            "unnamed receiver": "func (Server) Name() string {}\n",
+            "generic receiver": "func (s *Stack[T]) Push(v T) {}\n",
+            "no space after func": "func(s *Server) Handle(x int) {}\n",
+            "space before params": "func (s *Server) Handle (x int) {}\n",
+            "type parameter bracket": "func (s *Server) Map[U any](x U) {}\n",
+        }
+        for label, text in cases.items():
+            with self.subTest(label):
+                self.assertEqual(self._defs(text), 1)
+
+    def test_function_literals_and_comments_are_not_counted(self):
+        # 数えすぎを足さない (床テスト)。
+        cases = {
+            "literal at column 0": "func(w http.ResponseWriter, r *http.Request) {\n",
+            "literal with result type": "func(x int) int {\n",
+            "literal with tuple result": "func(x int) (int, error) {\n",
+            "indented literal with generic result": "\tfunc(x int) List[int] {\n",
+            "indented method form": "\tfunc (s *Server) Handle(x int) {}\n",
+            "comment": "// func (s *Server) Handle(x int) {}\n",
+            "receiver without a name after it": "func (s *Server) {\n",
+            "empty receiver": "func () name(x int) {}\n",
+            "go statement": "go func(x int) Run(x)\n",
+        }
+        for label, text in cases.items():
+            with self.subTest(label):
+                self.assertEqual(self._defs(text), 0)
+
+    def test_methods_bound_the_span_of_the_preceding_function(self):
+        lines = _go_source(30, 10).splitlines()
+        defs = metrics._top_level_defs_generic(lines)
+        names = [d.name for d in defs]
+        self.assertIn("New", names)
+        new = defs[names.index("New")]
+        # New は 3 行の関数。旧版は後続の 30 メソッドを飲み込み 400 行超になった。
+        self.assertEqual(new.span, 4)
+        self.assertEqual(names[names.index("New") + 1], "Handle0")
+
+    def test_method_name_is_not_taken_from_the_parameters(self):
+        lines = ["func (s *Server) Use(fn Handler) {", "}", ""]
+        defs = metrics._top_level_defs_generic(lines)
+        self.assertEqual([d.name for d in defs], ["Use"])
+
+
 class TestImportCategories(unittest.TestCase):
     def test_multiple_categories_detected(self):
         text = "\n".join(

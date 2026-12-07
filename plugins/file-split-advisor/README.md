@@ -134,6 +134,14 @@ emit に至ったのは 2 件だけだった。role=test は「定義数過多�
 先に直すべきは閾値ではなく抽出側 (型宣言だけのファイルで定義数が点火する /
 `testing`・`logging` のような横断的カテゴリによる水増し / import 語の誤分類)。
 
+抽出側には逆向きの誤り (書き方によって定義・import を取りこぼし、シグナルが
+立たない) もあった。上の実測値はこれらを直す前のもの:
+
+- Go のレシーバ付きメソッド (`func (s *Server) Handle(…)`) を定義に数えて
+  いなかった (0.6.5 で修正)。メソッド中心の Go ファイルで定義数過多が立たず、
+  「大きい定義」の行数もメソッドの前の関数が後続のメソッドを全部含んだ長さに
+  なっていた
+
 制御フロー密度に数える語:
 
 - 全言語共通: `if` / `for` / `while` / `switch` / `case` / `catch` / `except`
@@ -314,7 +322,10 @@ import クラスタ: network(requests, urllib) / db(sqlite) / ui(react) / auth(j
   `def` / `class` / `function` / `func` / `fn` / `fun` / `interface` /
   `struct` / `enum` / `trait` / `impl` / `type` / `object` と、その前に置ける
   `export` / `export default` / `declare` / `abstract` / `pub` / `pub(crate)` /
-  `async`。**関数/メソッド宣言がキーワードで始まらない Java/C# ではほぼ機能
+  `async`。Go のレシーバ付きメソッド (`func (s *Server) Handle(…)`) は、
+  1 桁目から始まる行だけを数える (gofmt はメソッド宣言を必ず 1 桁目に置く。
+  インデントを許すと関数リテラルの継続行まで数えるため)。
+  **関数/メソッド宣言がキーワードで始まらない Java/C# ではほぼ機能
   しない** — アクセス修飾子と戻り値型から始まるため。これらの言語では行数
   (Java/C# 1.5x 係数) と import カテゴリ多様性・制御フロー密度が主戦力になる。
   オブジェクトリテラル/インタフェースのプロパティ名 (`type:` / `enum?:`) と、

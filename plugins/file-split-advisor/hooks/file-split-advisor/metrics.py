@@ -46,6 +46,19 @@ _DEF_KEYWORDS_RE = re.compile(
     r"\b(?!\s*\??\s*:)(?!\s*[.(\[])"
 )
 
+# Go のレシーバ付きメソッド宣言 (``func (s *Server) Handle(``)。上の否定先読み
+# ``(?!\s*[.(\[])`` は ``func`` の直後の ``(`` も弾くため、別の分岐で数える
+# (0.6.5)。数えるのは「レシーバの括弧 → メソッド名 → 仮引数の ``(`` か型引数の
+# ``[``」の並びだけ。
+#
+# **行頭にインデントを許さない**。Go のメソッド宣言はパッケージ直下にしか
+# 書けず、gofmt は常に 1 桁目に置く。インデントを許すと、関数リテラルの継続行
+# (``\tfunc(x int) List[int] {`` のように戻り型が型引数を持つ形) まで数える。
+# ``func(w http.ResponseWriter, r *http.Request) {`` のような関数リテラルは、
+# 閉じ括弧の後が名前ではないので 1 桁目にあっても当たらない。レシーバの括弧は
+# 空を許さない (Go のレシーバは必ず型を持つ)。
+_GO_METHOD_DEF_RE = re.compile(r"^func\s*\(\s*[^()\s][^()]*\)\s*([A-Za-z_]\w*)\s*[\[(]")
+
 # `const foo = (a, b) => {` 形のアロー関数。**矢印が右辺の最上位**であること
 # を要求する — `=` と `=>` の間に許すのは仮引数リスト (括弧で囲まれた 1 組、
 # 入れ子なし) か識別子 1 個だけ。これを緩めると
@@ -627,12 +640,19 @@ def _top_level_defs_generic(lines: list[str]) -> tuple[TopLevelDef, ...]:
         if not line[:1].strip():
             # 行頭が空白 (ネストした定義) か空行。トップレベルのみ見る。
             continue
-        if not (_DEF_KEYWORDS_RE.match(line) or _ARROW_DEF_RE.match(line)):
-            continue
-        match = _DEF_NAME_RE.search(line) or _ASSIGNED_DEF_NAME_RE.search(line)
-        if match is None or match.group(1) in _NOT_A_DEF_NAME:
-            continue
-        starts.append((match.group(1), index + 1))
+        go_method = _GO_METHOD_DEF_RE.match(line)
+        if go_method is not None:
+            # 名前はメソッド名。``_DEF_NAME_RE`` に任せると、仮引数に
+            # ``fn Handler`` のような語があるとそちらを名前として拾う。
+            name = go_method.group(1)
+        else:
+            if not (_DEF_KEYWORDS_RE.match(line) or _ARROW_DEF_RE.match(line)):
+                continue
+            match = _DEF_NAME_RE.search(line) or _ASSIGNED_DEF_NAME_RE.search(line)
+            if match is None or match.group(1) in _NOT_A_DEF_NAME:
+                continue
+            name = match.group(1)
+        starts.append((name, index + 1))
         # 上限より 1 件多く集める: 打ち切った最後の定義の ``span`` を「次の定義
         # まで」で出すには、その次の開始行が必要になる (1 件多く見ないと最後の
         # 定義だけファイル末尾までの長さになり、実際より大きく見える)。
@@ -650,7 +670,7 @@ def _top_level_defs_generic(lines: list[str]) -> tuple[TopLevelDef, ...]:
 
 
 def _count_defs_generic(lines: list[str]) -> int:
-    """行頭キーワード + アロー関数代入による近似カウント。
+    """行頭キーワード + アロー関数代入 + Go のメソッド宣言による近似カウント。
 
     Java/C# のメソッド宣言はアクセス修飾子と戻り値型から始まりキーワードを
     伴わないため、依然として拾えない (既知の限界)。
@@ -658,7 +678,9 @@ def _count_defs_generic(lines: list[str]) -> int:
     return sum(
         1
         for line in lines
-        if _DEF_KEYWORDS_RE.match(line) or _ARROW_DEF_RE.match(line)
+        if _DEF_KEYWORDS_RE.match(line)
+        or _ARROW_DEF_RE.match(line)
+        or _GO_METHOD_DEF_RE.match(line)
     )
 
 

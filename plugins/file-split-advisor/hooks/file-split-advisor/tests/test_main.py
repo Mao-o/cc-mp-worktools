@@ -215,6 +215,42 @@ class TestAboveThreshold(BaseMainTest):
         self.assertIn("判定: warn", text)
 
 
+class TestExtractionReachesReviewTier(BaseMainTest):
+    """抽出の取りこぼしを直した形で、review tier の通知が出ること。
+
+    review tier はシグナル 1 個以上を要求するので、抽出が定義・import を
+    取りこぼすと無出力になる。
+    """
+
+    def test_go_receiver_methods_raise_the_def_count_signal(self):
+        # 0.6.5: メソッド 22 個・約 330 行 (go の review=300 / warn=500)。
+        # 旧版は def_count=2 (type + New) で無出力だった。
+        lines = [
+            "package server",
+            "",
+            "type Server struct{ n int }",
+            "",
+            "func New() *Server {",
+            "\treturn &Server{}",
+            "}",
+            "",
+        ]
+        for i in range(22):
+            lines.append(f"func (s *Server) Handle{i}(x int) int {{")
+            lines.append(f"\tif x > {i} {{")
+            lines.append("\t\treturn x")
+            lines.append("\t}")
+            lines.extend(f"\ts.n += {j}" for j in range(7))
+            lines.append("\treturn 0")
+            lines.append("}")
+            lines.append("")
+        path = self._write("server.go", "\n".join(lines) + "\n")
+        out, _ = _run_main(self._envelope(path, tool_name="Write"))
+        text = self._context(out)
+        self.assertIn("判定: review", text)
+        self.assertIn("定義数 24", text)
+
+
 class TestNonCodeFiles(BaseMainTest):
     """0.2.0: 拡張子 allowlist に無いファイルは判定対象外。"""
 
