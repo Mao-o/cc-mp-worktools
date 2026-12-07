@@ -8,6 +8,7 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -233,6 +234,55 @@ class NewPluginTest(unittest.TestCase):
         self.assertEqual(code, 0, err)
         self.assertTrue((self.root / "packages" / "p" / ".claude-plugin" / "plugin.json").is_file())
         self.assertEqual(_load(self.mp_json)["plugins"][0]["source"], "p")
+
+    def test_entry_source_resolves_to_the_created_plugin_for_every_plugin_root_spelling(self):
+        # CLI (2.1.337 実測) が名前だけの source を解決するのは、各段が空・`.`・`..` でない相対パスの pluginRoot だけ。
+        # それ以外 (`..` を含む・root の内側を指す絶対パス・`a//b`・`./a/./b` ・バックスラッシュ) では名前だけだと
+        # `Bare source name ... cannot resolve` の error になるので、root から見た `./` 始まりの相対パスにする
+        plain = {"./packages": "p", "packages": "p", "packages/": "p", "./packages/": "p", "./a/b": "p", ".": "p", "./": "p"}
+        other = ["./x/../packages", "x/../packages", "./packages/../packages", "packages/.", "a//b", "./a/./b", ".//packages", "packages\\sub", "ABS"]
+        for plugin_root in [*plain, *other]:
+            with self.subTest(plugin_root=plugin_root):
+                if plugin_root == "ABS":
+                    plugin_root = str(self.root.resolve() / "packages")
+                self._set_plugin_root(plugin_root)
+                data = _load(self.mp_json)
+                data["plugins"] = []
+                self.mp_json.write_text(json.dumps(data), encoding="utf-8")
+                code, _, err = self.create("demo", "--description", "d")
+                self.assertEqual(code, 0, err)
+                [entry] = _load(self.mp_json)["plugins"]
+                if plugin_root in plain:
+                    self.assertEqual(entry["source"], "demo")
+                    resolved = self.root.resolve() / os.path.normpath(plugin_root) / "demo"
+                else:
+                    self.assertTrue(entry["source"].startswith("./"), entry["source"])
+                    self.assertNotIn("..", entry["source"].split("/"))
+                    resolved = self.root.resolve() / entry["source"]
+                created = [p for p in self.root.resolve().rglob("plugin.json") if p.parent.name == ".claude-plugin"]
+                self.assertEqual([p.parent.parent for p in created if p.parent.parent.name == "demo"], [resolved.resolve()])
+                for p in created:
+                    shutil.rmtree(p.parent.parent)
+
+    def test_entry_source_for_dotdot_and_absolute_plugin_root_is_exact(self):
+        self._set_plugin_root("./x/../plugins")
+        code, _, err = self.create("demo", "--description", "d")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(_load(self.mp_json)["plugins"][0]["source"], "./plugins/demo")
+        self._set_plugin_root(str(self.root.resolve() / "pkgs" / "sub"))
+        code, _, err = self.create("demo2", "--description", "d")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(_load(self.mp_json)["plugins"][1]["source"], "./pkgs/sub/demo2")
+
+    def test_entry_source_follows_symlink_inside_root_for_dotdot_plugin_root(self):
+        real = self.root / "real-plugins"
+        real.mkdir()
+        (self.root / "plugins").rmdir()
+        (self.root / "plugins").symlink_to(real, target_is_directory=True)
+        self._set_plugin_root("./x/../plugins")
+        code, _, err = self.create("demo", "--description", "d")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(_load(self.mp_json)["plugins"][0]["source"], "./real-plugins/demo")
 
     def _assert_refused_without_writes(self, argv, needle, outside: Path):
         before = self.mp_json.read_text(encoding="utf-8")

@@ -33,7 +33,7 @@
 | `description` | 事実上必須 | top-level か `metadata.description` のどちらかに書く。どちらにも無いと warning | 実測 |
 | `version` | | marketplace manifest の版。`metadata.version` でも受理される | 実測 |
 | `$schema` | | editor の補完用。Claude Code は load 時に無視する。公式の schema URL は無い (404) | 実測 (受理)。404 は 2026-06-13 の確認 |
-| `metadata.pluginRoot` | | 相対 source の接頭辞 (`"./plugins"` にすると `"source": "formatter"` と書ける)。marketplace の外 (`../x` など) を指すと、名前だけの `source` が `must be a relative path inside the marketplace` の error になる | docs。外を指す場合は実測 (2.1.332 / 2.1.333) |
+| `metadata.pluginRoot` | | 相対 source の接頭辞 (`"./plugins"` にすると `"source": "formatter"` と書ける)。marketplace の外 (`../x` など) を指すと、名前だけの `source` が `must be a relative path inside the marketplace` の error になる。`..` を含む (`./x/../plugins`)・絶対パス・空の段 (`a//b`)・`.` の段 (`./a/./b`) の pluginRoot も、名前だけの `source` は `Bare source name ... cannot resolve` の error になる。`./` で始まる `source` は pluginRoot に関係なく root から解決される | docs。外を指す場合と、`..` などを含む場合は実測 (2.1.332 / 2.1.333 / 2.1.337) |
 | `allowCrossMarketplaceDependenciesOn` | | 依存を許す別の marketplace の一覧。載っていない marketplace への依存は install 時に止まる | 実測 (受理のみ) |
 | `forceRemoveDeletedPlugins` | | `plugins` から消した plugin を利用者側でもアンインストールする | 実測 (受理のみ) |
 | `renames` | | 旧 plugin 名から現行名への対応。削除した plugin は `null` | 実測 (受理のみ) |
@@ -155,9 +155,14 @@ Anthropic 自身の plugin と見間違える名前は、plugin.json でも mark
 
 - **error** — `Plugin name "..." is reserved: it passes as one of Anthropic's own.` 文面にある規則:
   - `claude-` / `anthropic-` / `anthropics-` / `cc-plugin-` で始まる
-  - `claude` / `anthropic` / `anthropics` / `claude-code` / `claude-mods` そのもの
+  - `claude` / `anthropic` / `anthropics` / `claude-code` / `claude-mods` そのもの。ハイフンを除いた形で照合される
+    (`claudecode` / `clau-de` / `claudemods` も error。2.1.337 実測)
   - `official` と `claude` / `anthropic` が**隣り合う** (`my-claude-official` / `x-official-anthropic`。文面は
-    `put "official" beside "claude" or "anthropic"`)
+    `put "official" beside "claude" or "anthropic"`)。2.1.337 の実測では、ハイフンを除いた形に `officialclaude` /
+    `claudeofficial` / `officialanthropic` / `anthropicofficial` が入れば error (`claudeofficial` / `x-claudeofficial` /
+    `officialclaudex`。`anthropicsofficial` は何も出ない)
+  - 接頭辞の字の間のハイフンは有っても無くても同じ (`ccplugin-kit` / `cl-aude-notes` が error)。接頭辞の直後のハイフンは要る
+    (`claudes-notes` / `cc-pluginx` は何も出ない) (2.1.337 実測)
 - **warning** (exit 0) — `Plugin name "..." reads as one of Anthropic's own.` `claude` / `anthropic` /
   `anthropics` が**ハイフンで区切った語として、どの位置にあっても**出る。`official` と離れている名前
   (`official-x-claude`) もこちら
@@ -165,10 +170,10 @@ Anthropic 自身の plugin と見間違える名前は、plugin.json でも mark
 | 名前 | 結果 |
 |---|---|
 | `claude-ish` / `anthropic-ish` / `cc-plugin-kit` / `my-claude-official` / `x-official-anthropic` | error (`is reserved`) |
-| `ccplugin-kit` | error (別綴りも弾く) |
+| `ccplugin-kit` / `claudecode` / `clau-de` / `claudeofficial` / `cl-aude-notes` | error (ハイフンを除いた形で照合される。2.1.337) |
 | `my-claude-notes` / `notes-for-claude` / `my-claude` / `my-anthropic` / `x-anthropics-y` / `official-x-claude` | warning (`reads as one of Anthropic's own`) |
-| `claudenotes` / `claudes-notes` / `my-claude2` / `claudecode-x` / `clauded` | 何も出ない (語の一部に含むだけ) |
+| `claudenotes` / `claudes-notes` / `my-claude2` / `claudecode-x` / `clauded` / `my-claudecode` / `cc-pluginx` / `anthropiccode` | 何も出ない (語の一部に含むだけ) |
 | `cc-devtool` / `cc-plugin` / `plugin-kit` / `official-tools` | 何も出ない |
 
 `new_plugin.py` は、上の error の規則と、warning になる語の規則を検査し、どちらの名前も作らない (warning を 0 に
-保つため)。網羅ではない (`ccplugin-kit` のような別綴りは見ない)。最後は `claude plugin validate` の結果に任せる。
+保つため)。網羅ではない (2.1.337 の実測で写した規則だけを見る)。最後は `claude plugin validate` の結果に任せる。

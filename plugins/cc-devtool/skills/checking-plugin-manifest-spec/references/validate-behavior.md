@@ -108,6 +108,7 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/probe_cli_spec.py" --json   # 機械で�
 | `plugin-name-official-x-claude`: `official` と `claude` が離れている plugin 名 | warning (`reads as one of Anthropic's own`。2.1.333 で確認) |
 | `plugin-name-my-claude-notes`: `claude` を語として含む plugin 名 | warning (`reads as one of Anthropic's own`。2.1.333 で確認) |
 | `plugin-name-claudenotes`: `claude` を語の一部に含むだけの plugin 名 | 何も出ない (2.1.333 で確認) |
+| `plugin-name-claudecode` / `-clau-de` / `-claudeofficial` / `-ccplugin-kit`: ハイフンを除くと予約名・接頭辞・`official` との組になる plugin 名 | error (`is reserved`。2.1.337 で確認) |
 
 CLI の版が変わったら走らせ、上の表と比べる。違っていたら、この references の記述が古い。
 実行には 10 秒ほどかかる (validate 1 回が 0.5〜0.6 秒、2.1.332 実測)。

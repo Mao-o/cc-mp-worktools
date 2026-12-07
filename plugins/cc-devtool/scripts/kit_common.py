@@ -84,18 +84,36 @@ def check_marketplace_name(name: str) -> str | None:
 
 
 # plugin 名の予約 (Anthropic 自身の plugin と見間違える名前)。CLI の validate の結果から写した規則
-# (2026-12-01、2.1.332 / 2.1.333 で同じ結果)。
-# - error (`is reserved: it passes as one of Anthropic's own`): `claude-` / `anthropic-` / `anthropics-` /
-#   `cc-plugin-` で始まる、`claude` / `anthropic` / `anthropics` / `claude-code` / `claude-mods` そのもの、
-#   `official` と `claude` / `anthropic` が隣り合う (`x-official-anthropic` / `my-claude-official`)
-# - warning (`reads as one of Anthropic's own`): `claude` / `anthropic` / `anthropics` がハイフンで区切った語として
-#   どこかに入る (`my-claude-notes` / `notes-for-claude` / `x-anthropics-y`。`official` と離れている
-#   `official-x-claude` もこちら)。語の一部に含むだけ (`claudenotes` / `claudes-notes` / `my-claude2`) は何も出ない
-# ひな形の生成は warning の名前も作らない (warning を 0 に保つため)。CLI は `ccplugin-kit` のような別綴りも
-# error にするので、ここでの検査は網羅ではない。最後は `claude plugin validate` の結果に任せる。
+# (2026-12-07、2.1.337 の実測。2026-12-01 の 2.1.332 / 2.1.333 の結果は同じ規則の一部)。
+# error (`is reserved: it passes as one of Anthropic's own`) は、ハイフンを除いた形 (`clau-de` -> `claude`) でも照合される:
+# - 名前全体が `claude` / `anthropic` / `anthropics` / `claudecode` / `claudemods` (`claude-code` / `claude-mods` の綴りでも)
+# - `claude-` / `anthropic-` / `anthropics-` / `cc-plugin-` で始まる。接頭辞の字の間のハイフンは有っても無くてもよい
+#   (`ccplugin-kit` / `cl-aude-notes`)。接頭辞の直後にハイフンが要る (`claudes-notes` / `cc-pluginx` は通る)
+# - ハイフンを除いた形に `officialclaude` / `claudeofficial` / `officialanthropic` / `anthropicofficial` が入る
+#   (`x-claudeofficial` / `officialclaudex`。`anthropicsofficial` は通る)
+# warning (`reads as one of Anthropic's own`): `claude` / `anthropic` / `anthropics` がハイフンで区切った語として
+# どこかに入る (`my-claude-notes` / `notes-for-claude` / `x-anthropics-y`。`official` と離れている
+# `official-x-claude` もこちら)。語の一部に含むだけ (`claudenotes` / `claudes-notes` / `my-claude2` /
+# `my-claudecode` / `x-claudecode`) は何も出ない
+# ひな形の生成は warning の名前も作らない (warning を 0 に保つため)。網羅ではない (CLI の版で規則が変わりうる)。
+# 最後は `claude plugin validate` の結果に任せる。
 RESERVED_PLUGIN_PREFIXES = ("claude-", "anthropic-", "anthropics-", "cc-plugin-")
-RESERVED_PLUGIN_NAMES = frozenset({"claude", "anthropic", "anthropics", "claude-code", "claude-mods"})
+RESERVED_PLUGIN_NAMES = frozenset({"claude", "anthropic", "anthropics", "claudecode", "claudemods"})
 RESERVED_PLUGIN_WORDS = frozenset({"claude", "anthropic", "anthropics"})
+RESERVED_PLUGIN_OFFICIAL_PAIRS = ("officialclaude", "claudeofficial", "officialanthropic", "anthropicofficial")
+
+
+def _starts_with_prefix(name: str, prefix: str) -> bool:
+    """name の先頭が prefix か。prefix の字の間にハイフンが何個あっても (無くても) 同じとみなす。"""
+    letters = prefix.replace("-", "")
+    pos = 0
+    for ch in letters:
+        while pos < len(name) and name[pos] == "-":
+            pos += 1
+        if pos >= len(name) or name[pos] != ch:
+            return False
+        pos += 1
+    return name[pos : pos + 1] == "-"
 
 
 def check_plugin_name(name: str) -> str | None:
@@ -104,15 +122,16 @@ def check_plugin_name(name: str) -> str | None:
     if reason:
         return reason
     error_note = "Anthropic 自身の plugin と見間違える。validate が error にする"
-    if name in RESERVED_PLUGIN_NAMES:
-        return f"{name!r} は予約された plugin 名 ({error_note})"
+    joined = name.replace("-", "")
+    if joined in RESERVED_PLUGIN_NAMES:
+        return f"{name!r} は予約された plugin 名 (ハイフンを除くと {joined!r}。{error_note})"
     for prefix in RESERVED_PLUGIN_PREFIXES:
-        if name.startswith(prefix):
+        if _starts_with_prefix(name, prefix):
             return f"{name!r} は予約された接頭辞 {prefix!r} で始まる ({error_note})"
+    for pair in RESERVED_PLUGIN_OFFICIAL_PAIRS:
+        if pair in joined:
+            return f"{name!r} はハイフンを除くと {pair!r} を含む ({error_note})"
     words = name.split("-")
-    for a, b in zip(words, words[1:]):
-        if {a, b} in ({"official", "claude"}, {"official", "anthropic"}):
-            return f"{name!r} は 'official' と {({a, b} - {'official'}).pop()!r} を隣り合わせに並べている ({error_note})"
     hit = [w for w in words if w in RESERVED_PLUGIN_WORDS]
     if hit:
         return (

@@ -48,6 +48,28 @@ class NameCheckTest(unittest.TestCase):
             reason = kit_common.check_plugin_name(name)
             self.assertIsNotNone(reason, name)
             self.assertIn("error にする", reason)
+        # ハイフンを除いた形でも照合される (2.1.337 実測)
+        for name in (
+            "claudecode",
+            "claudemods",
+            "clau-de",
+            "an-thropic-code",
+            "claudeofficial",
+            "x-claudeofficial",
+            "official-claudecode",
+            "officialclaudex",
+            "xclaudeofficial",
+            "anthropicofficials",
+            "ccplugin-kit",
+            "ccplugin-x",
+            "cc-plug-in-x",
+            "cl-aude-notes",
+            "anthropi-c",
+            "claudec-ode",
+        ):
+            reason = kit_common.check_plugin_name(name)
+            self.assertIsNotNone(reason, name)
+            self.assertIn("error にする", reason)
         # `claude` / `anthropic` / `anthropics` が語として入る名前は、位置によらず warning
         # (2.1.332 / 2.1.333 実測: `reads as one of Anthropic's own`)。warning を 0 に保つため作らない。
         # `official` と離れている `official-x-claude` もこちら
@@ -56,7 +78,13 @@ class NameCheckTest(unittest.TestCase):
             self.assertIsNotNone(reason, name)
             self.assertIn("warning を出す", reason)
         # 同じ実測で通った名前 (語の一部に含むだけのもの)
-        for name in ("cc-devtool", "plugin-kit", "cc-plugin", "official-tools", "claudenotes", "claudes-notes", "my-claude2"):
+        for name in (
+            "cc-devtool", "plugin-kit", "cc-plugin", "official-tools", "claudenotes", "claudes-notes", "my-claude2",
+            # 2.1.337 実測で何も出なかった、ハイフンを除くと近い形
+            "cc-pluginx", "ccplugins-kit", "x-ccplugin-kit", "claudecodes", "my-claudecode", "x-claudecode", "claudecode-x",
+            "claudemods-x", "anthropiccode", "anthropicsofficial", "x-anthropicsofficial", "clau-des-x", "x-cl-aude-y", "my-cl-aude",
+            "official-x-clau-de",
+        ):
             self.assertIsNone(kit_common.check_plugin_name(name), name)
 
 

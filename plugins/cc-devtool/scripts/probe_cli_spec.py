@@ -17,7 +17,7 @@
 - relevance-bad-type: entry の relevance に object でない値を入れる
 - reserved-<name>: 予約名の一部で marketplace を作る (validate が予約名をどこまで見るか)
 - plugin-name-<name>: Anthropic 自身の plugin と見間違えうる plugin 名 (接頭辞 / `official` と隣り合う・離れている /
-  語として含む / 語の一部に含むだけ)
+  語として含む / 語の一部に含むだけ / ハイフンを除くと予約名や接頭辞になる)
 
 ファイルを書くのは一時ディレクトリの中だけ (終わったら消す。`--keep` で残す)。
 validate は manifest を読むだけで、install はしない。
@@ -86,7 +86,9 @@ KNOWN_ENTRY = {
 
 RESERVED_SAMPLES = ("inline", "claude-plugins-official", "first-party-plugins", "healthcare", "claudeai-foo", "constructor")
 # plugin 名の予約: 接頭辞 / official と隣り合う / official と離れている / 語として含む / 語の一部に含むだけ
-PLUGIN_NAME_SAMPLES = ("claude-helper", "my-claude-official", "official-x-claude", "my-claude-notes", "claudenotes")
+PLUGIN_NAME_SAMPLES = ("claude-helper", "my-claude-official", "official-x-claude", "my-claude-notes", "claudenotes",
+                       # ハイフンを除いた形でも照合される (2.1.337 で確認)
+                       "claudecode", "clau-de", "claudeofficial", "ccplugin-kit")
 
 
 def _scenarios() -> list[dict]:
