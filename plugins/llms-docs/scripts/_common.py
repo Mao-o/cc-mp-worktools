@@ -1691,6 +1691,27 @@ def _name_as_written(kw: str, kw_norm: str) -> str | None:
     return full
 
 
+def _ies_spelling(kw_norm: str) -> str | None:
+    """The ``-ies`` plural that ``_norm`` folds to *kw_norm* (``property`` →
+    ``properties``), or ``None`` when no ``-ies`` word folds to it (``ty``:
+    ``ties`` folds to ``tie``; ``cooky``: ``cookies`` folds to ``cookie``).
+
+    ``score_entry`` also looks a keyword up in this spelling, because a
+    field word can keep its ``-ies`` unfolded: a camelCase identifier is
+    never folded (the mixed-case guard of ``_norm``), so
+    ``additionalProperties`` stays ``additionalproperties``, and neither
+    ``property`` nor ``properties`` (both ``property``) starts its last
+    part. The other plural folds only take letters off the end, so their
+    stem still starts the identifier's part (``hook`` in ``useHooks``);
+    ``-ies`` → ``-y`` is the one that rewrites a letter. A word with a
+    character after the plural (``policies,``, or ``maxRetries`` in
+    backticks) is not folded either and is found the same way."""
+    if not kw_norm.endswith("y"):
+        return None
+    plural = kw_norm[:-1] + "ies"
+    return plural if _norm(plural) == kw_norm else None
+
+
 def _starts_word(kw: str, norm: str, raw: str, full: str | None = None) -> bool:
     """True when the normalized keyword *kw* occurs in *norm*
     (``_norm_phrase(raw)``) at the start of a word or of a word part
@@ -1790,6 +1811,15 @@ def score_entry(title: str, description: str, keywords,
     spelling still does), nor a plural ending in ``-is`` / ``-us`` a closed
     compound (``menus`` → "Menubar"; "Menu bar" still).
 
+    A keyword that folds to ``-y`` from an ``-ies`` plural (``property`` and
+    ``properties`` alike) is also looked up as that plural
+    (``_ies_spelling``), and each field scores the better of the two
+    spellings: a camelCase identifier is never folded, so
+    "additionalProperties" / "maxRetries" / "fromEntries" hold the plural as
+    written and scored 0 for both spellings before. The same goes for a
+    plural with a character after it (``policies,``). Since every field
+    keeps its points for the folded spelling, this only adds matches.
+
     Both the keyword and every comparison field are normalized before
     matching — so a plural query still finds a singular title (and vice
     versa), and a normalized whole-string match now counts as "exact"
@@ -1834,6 +1864,44 @@ def score_entry(title: str, description: str, keywords,
     extra_norm = [_norm_phrase(h) for h in extra_raw]
     extra_words = [h.split() for h in extra_norm]
 
+    def points(kw_norm, full):
+        """The [title, tag, description, heading] points of one spelling of
+        a keyword, and whether only an H3 holds it."""
+        title_pts = tag_pts = desc_pts = heading_pts = 0
+        if kw_norm == title_norm:
+            title_pts = 10
+        elif _starts_word(kw_norm, title_norm, title_raw, full):
+            title_pts = 5
+
+        if any(_starts_word(kw_norm, t, raw, full) for t, raw in zip(tags_norm, tags_raw)):
+            tag_pts = 4
+
+        if _starts_word(kw_norm, desc_norm, desc_raw, full):
+            desc_pts = 2
+
+        if any(_starts_word(kw_norm, h, raw, full) for h, raw in zip(headings_norm, headings_raw)):
+            heading_pts = 1
+        extra_hit = not heading_pts and any(
+            _starts_word(kw_norm, h, raw, full) for h, raw in zip(extra_norm, extra_raw))
+
+        # An H3 that contains the keyword as written does not skip the
+        # closed-compound match on the title / description / H1-H2: "codemode"
+        # in an H3 "codemode options" must still find the H2 "Code Mode".
+        if not (title_pts or tag_pts or desc_pts or heading_pts):
+            if kw_norm == "".join(title_words):
+                title_pts = 10
+            elif _joins_words(kw_norm, title_words):
+                title_pts = 5
+            if _joins_words(kw_norm, desc_words):
+                desc_pts = 2
+            if any(_joins_words(kw_norm, h) for h in headings_words):
+                heading_pts = 1
+                # an H1 / H2 matched, so the H3 adds nothing more (as above)
+                extra_hit = False
+            elif not extra_hit and any(_joins_words(kw_norm, h) for h in extra_words):
+                extra_hit = True
+        return [title_pts, tag_pts, desc_pts, heading_pts], extra_hit
+
     total = 0
     matched_keywords = 0
     scorable_keywords = 0
@@ -1843,45 +1911,20 @@ def score_entry(title: str, description: str, keywords,
         if not kw_norm:
             continue
         scorable_keywords += 1
-        kw_score = 0
         # a name the plural fold shortened ("redis" -> "redi"): that stem
         # does not start a longer word of another spelling (_starts_word)
-        full = _name_as_written(kw, kw_norm)
-
-        if kw_norm == title_norm:
-            kw_score += 10
-        elif _starts_word(kw_norm, title_norm, title_raw, full):
-            kw_score += 5
-
-        if any(_starts_word(kw_norm, t, raw, full) for t, raw in zip(tags_norm, tags_raw)):
-            kw_score += 4
-
-        if _starts_word(kw_norm, desc_norm, desc_raw, full):
-            kw_score += 2
-
-        heading_hit = any(_starts_word(kw_norm, h, raw, full)
-                          for h, raw in zip(headings_norm, headings_raw))
-        if heading_hit:
-            kw_score += 1
-        extra_hit = not heading_hit and any(
-            _starts_word(kw_norm, h, raw, full) for h, raw in zip(extra_norm, extra_raw))
-
-        # An H3 that contains the keyword as written does not skip the
-        # closed-compound match on the title / description / H1-H2: "codemode"
-        # in an H3 "codemode options" must still find the H2 "Code Mode".
-        if kw_score == 0:
-            if kw_norm == "".join(title_words):
-                kw_score += 10
-            elif _joins_words(kw_norm, title_words):
-                kw_score += 5
-            if _joins_words(kw_norm, desc_words):
-                kw_score += 2
-            if any(_joins_words(kw_norm, h) for h in headings_words):
-                kw_score += 1
-                # an H1 / H2 matched, so the H3 adds nothing more (as above)
-                extra_hit = False
-            elif not extra_hit and any(_joins_words(kw_norm, h) for h in extra_words):
-                extra_hit = True
+        pts, extra_hit = points(kw_norm, _name_as_written(kw, kw_norm))
+        # the -ies spelling, for a field word that kept it unfolded
+        # (_ies_spelling: "additionalProperties"). Each field takes the
+        # better of the two spellings, so no match of the folded keyword is
+        # lost to it.
+        plural = _ies_spelling(kw_norm)
+        if plural is not None:
+            plural_pts, plural_extra = points(plural, None)
+            pts = [max(a, b) for a, b in zip(pts, plural_pts)]
+            # the H3's +1 only counts when no H1 / H2 holds the keyword
+            extra_hit = (extra_hit or plural_extra) and not pts[3]
+        kw_score = sum(pts)
 
         if kw_score > 0:
             matched_keywords += 1

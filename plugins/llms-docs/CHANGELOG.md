@@ -2,6 +2,19 @@
 
 All notable changes to this plugin will be documented here.
 
+## [0.57.8] - 2026-12-07
+
+### 修正: `-ies` で終わる camelCase の識別子が、単数でも複数でも索引で当たらない (`additionalProperties`)
+
+- **症状**: 索引の点数 (`search-index` と `search` の候補選び) は、検索語の `-ies` を `-y` に畳む (`properties` → `property`) が、camelCase の識別子は畳まない (大文字小文字の混じった語の保護。`iOS` を `io` にしないため)。そのため `additionalProperties` / `maxRetries` / `fromEntries` のような、`-y` の語の複数形で終わる識別子は `ies` のまま残り、`property` でも `properties` でも 0 点だった。ほかの複数形 (`-s` / `-es`) は末尾を削るだけなので、畳んだ検索語が識別子の部分の頭に当たる (`hook` → `useHooks`)。文字を書き換えるのは `-ies` → `-y` だけだった。手元のキャッシュの Next.js の写しでは、`search-index entries` で `onDemandEntries` のページが上位 5 件に出なかった
+- **変更**: 畳むと `-y` になる検索語 (`property` と `properties` のどちらも) は、その `-ies` の綴り (`properties`) でも照らす。欄 (タイトル・tags・説明・見出し) ごとに 2 つの綴りの良い方の点を取るので、今まで当たっていた一致は失わない (点は上がるだけ)。`additionalProperty` と、小文字で打った `additionalproperties` は、`additionalProperties` のタイトルに完全一致 (10 点) で当たる。識別子の検索語を書いたとおりに照らす今までの一致 (`maxRetries` → `maxRetriesPerRequest` / `` `maxRetries` ``) は変わらない
+- 同じ仕組みで、複数形の直後に記号が続いて畳まれずに残った語 (`retries,` / `strategies.` / `` `registries` ``) にも当たるようになった。照らす先を大文字小文字の混じった語に絞る案は採らない。絞るための規則が 1 つ増えるうえ、同じ原因で当たらない語を残すため。順位の比較 (下) では、絞る案で 14 組、採った案で 58 組の上位 5 件が変わり、どちらも旧版の上位 3 件から消えたページは 0 だった
+- **残した限界**: camelCase の検索語は今までどおり書いたとおりに照らすので、複数形の識別子で単数形の識別子は引けない (`maxRetries` で `maxRetry` は 0 点。逆の `maxRetry` で `maxRetries` は当たる)
+- 旧版との比較 (点数): 手元のキャッシュのタイトル・説明・H1〜H4 (52,398 件) × 検索語 42,040 (タイトルの語と、その単数・複数・`-ies`・先頭 3〜5 字・camelCase の末尾の語などの形。うち `-ies` の綴りを持つもの 2,346) の約 421 万組で、点が変わったのは 216 語・1,134 組。すべて 0 点から上がる側 (0 → 5 が 1,126 組、0 → 10 が 8 組) で、下がった組は 0。内訳は、大文字小文字の混じった語 (camelCase と、`projects.histories.…perfSampleSeries` のように camelCase を含む名前) の中の `-ies` が 289 組、複数形の直後に記号が続く語が 845 組。同梱の fixture の索引では差 0
+- 順位の比較 (Next.js / Cloudflare Workers / AI SDK / Vercel / Zod / Claude Code / Claude Platform の写し × 対照の 62 クエリ): 上位 5 件が変わったのは 58 組で、どれも `-y` / `-ies` の語を含むクエリ (含まない対照の 35 組は不変)。旧版の上位 3 件にあって新版の上位 5 件から消えたページは 0。新しく上位 5 件に入った 58 行は、`onDemandEntries` / `bundlePagesRouterDependencies` / `` `maxRetries` `` / `Object.fromEntries` のような識別子に当たったもの (15 行) と、説明の `retries,` / `strategies.` のような語に当たったもの (43 行)。期待するページを先に決めた 10 組は、旧版・新版とも上位 3 件に入っている
+- 時間: 手元のキャッシュの Vercel の写しの `search-index` (3 回ずつの最良) で、`-y` の語を含むクエリは 4〜8% 遅くなる (`retry` 317 → 331 ms、`policy query` 330 → 357 ms)。含まないクエリ (`hooks`) は差が揺れの範囲に収まる
+- テスト: `additionalProperties` / `maxRetries` / `fromEntries` が、単数・複数・先頭大文字・全部大文字の検索語で、タイトル・tags・説明・H1-H2・H3 の各欄に当たることを固定した。単数形の綴りの識別子 (`additionalProperty` / `max_retries` / 小文字) がタイトルに完全一致すること、長い識別子 (`getPropertiesList`) と記号の続く語にも当たること、欄ごとに良い方の点を取ること (閉じた複合語の一致を失わない・同じ欄で 2 重に数えない・H3 の加点の扱い)、`ty` / `cooky` は `-ies` の綴りを持たないこと、識別子の検索語の今までの一致が残ることも固定した。H1 で分ける `llms-full.txt` を `--file` で読み、`search-index` の `property` / `retry` / `entries` などが識別子のページを出すことも固定した。1 つの綴りの点を出す処理を関数にまとめたので、閉じた複合語の一致が「どの欄も書いたとおりには当たらないとき」だけ働くことのテストも足した
+
 ## [0.57.7] - 2026-12-07
 
 ### 修正: 末尾の `s` を外した略語・名前が別の語の頭に当たる (`redis` が `Redirects` に当たる)
