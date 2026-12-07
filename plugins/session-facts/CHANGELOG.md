@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.12.9
+
+**修正 (patch bump)。** 先頭に BOM (U+FEFF) が付いた設定ファイルが「無い」扱いになっていたのを直した。
+
+- `core/fs.py` の `load_json()` が UTF-8 で読んでいたため、BOM 付きの `package.json` は `JSONDecodeError` で「無い」扱いになり、purpose・`nextjs` / `react` のタグ・`major_dependencies`・`## Scripts`・script の `## Likely Commands` への昇格が消えていた (Node はこのファイルを読める)。`load_json()` と `read_text()` を `utf-8-sig` で読む。ファイルの途中にある U+FEFF は触らない
+- `read_text()` を通る読み込みも同じ理由で影響を受けていたので、まとめて直る: `pyproject.toml` の description と主要依存・firebase 判定 (tomllib)、`composer.json`、`requirements*.txt`、`.env.example` の最初のキー、`.tool-versions` / `.python-version` の値 (BOM の文字が出力にそのまま混ざっていた)、`pytest.ini` の `python_files` など
+- 読み込みの棚卸し: 設定ファイルを読むのは `core/fs.py` の 2 関数だけ。`core/dotnet.py` の `.sln` の読みは部分文字列の検索なので BOM に影響されず、対象外
+- BOM なしのファイルの出力は変わらない。README に BOM の扱いを 1 段落足した
+- 回帰テスト (`tests/test_bom.py`) を追加した。BOM の実文字はソースに入れず `chr(0xFEFF)` で作り、ソースに実文字が無いことも検査する
+
 ## 0.12.8
 
 **修正 (patch bump)。** pytest の既定の名前 `test_*.py` が `tests/` の外にあると、テストとして数えられず `## Test Snapshot` が「tests: none detected」になっていたのを直した。

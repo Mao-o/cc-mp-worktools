@@ -97,6 +97,10 @@ claude --plugin-dir /path/to/cc-mp-worktools/plugins/session-facts
 5. **Collector** 群 (priority 昇順) を走らせて各セクションの Markdown を生成
 6. ヘッダーと各セクションを結合して出力
 
+設定ファイル (`package.json` / `pyproject.toml` / `composer.json` / `requirements.txt` /
+`.env.example` / `.tool-versions` など、本体が読むテキスト) は、先頭に BOM (U+FEFF) が
+付いていても BOM なしと同じ出力になる (`core/fs.py` の読み込みが BOM を落とす)。
+
 出力例 (抜粋):
 
 ```markdown
