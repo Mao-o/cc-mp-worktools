@@ -134,6 +134,21 @@ emit に至ったのは 2 件だけだった。role=test は「定義数過多�
 先に直すべきは閾値ではなく抽出側 (型宣言だけのファイルで定義数が点火する /
 `testing`・`logging` のような横断的カテゴリによる水増し / import 語の誤分類)。
 
+抽出側には逆向きの誤り (書き方によって定義・import を取りこぼし、シグナルが
+立たない) もあった。上の実測値はこれらを直す前のもの:
+
+- Go のレシーバ付きメソッド (`func (s *Server) Handle(…)`) を定義に数えて
+  いなかった (0.6.5 で修正)。メソッド中心の Go ファイルで定義数過多が立たず、
+  「大きい定義」の行数もメソッドの前の関数が後続のメソッドを全部含んだ長さに
+  なっていた
+- JS/TS で波括弧を折り返した named import (`import {` で改行し、
+  `} from 'react';` で閉じる形) のモジュール名を読んでいなかった (0.6.6 で
+  修正)。Prettier の出力では普通の形で、import カテゴリ多様性が立たなかった
+- TS / JS で仮引数を折り返したアロー関数 (`export const f = async (` で改行し、
+  `): T => {` で閉じる形) を定義に数えていなかった (0.6.7 で修正)。
+  Prettier が 80 桁を超えたシグネチャを折り返すと 1 件も数えず、定義数過多が
+  立たなかった
+
 制御フロー密度に数える語:
 
 - 全言語共通: `if` / `for` / `while` / `switch` / `case` / `catch` / `except`
@@ -314,7 +329,10 @@ import クラスタ: network(requests, urllib) / db(sqlite) / ui(react) / auth(j
   `def` / `class` / `function` / `func` / `fn` / `fun` / `interface` /
   `struct` / `enum` / `trait` / `impl` / `type` / `object` と、その前に置ける
   `export` / `export default` / `declare` / `abstract` / `pub` / `pub(crate)` /
-  `async`。**関数/メソッド宣言がキーワードで始まらない Java/C# ではほぼ機能
+  `async`。Go のレシーバ付きメソッド (`func (s *Server) Handle(…)`) は、
+  1 桁目から始まる行だけを数える (gofmt はメソッド宣言を必ず 1 桁目に置く。
+  インデントを許すと関数リテラルの継続行まで数えるため)。
+  **関数/メソッド宣言がキーワードで始まらない Java/C# ではほぼ機能
   しない** — アクセス修飾子と戻り値型から始まるため。これらの言語では行数
   (Java/C# 1.5x 係数) と import カテゴリ多様性・制御フロー密度が主戦力になる。
   オブジェクトリテラル/インタフェースのプロパティ名 (`type:` / `enum?:`) と、
@@ -327,7 +345,14 @@ import クラスタ: network(requests, urllib) / db(sqlite) / ui(react) / auth(j
   (`const parse = (x: Input): Output => …`)。注釈に許すのは `=` / 括弧 /
   波括弧 / `;` を含まない字面だけなので、`Promise<void>` のようなジェネリック
   は通り、オブジェクト型 (`{ a: number }`) や関数型 (`(x) => y`) を戻り型に
-  書いた形は数えない
+  書いた形は数えない。
+  仮引数を折り返した形 (`export const f = async (` のように行末が `(` で終わる
+  代入行) は、後続の 30 行以内で対応する閉じ括弧を探し、それが**行頭**にあって
+  `=>` が続く (`): Promise<T> => {` / `) => {`) ときだけ数える。括弧の式
+  (`const total = (\n  a + b\n) * 2;`) や呼び出しは数えない。次の形は数えない側に
+  倒している: `(` の後ろに行末コメントがある / 閉じ括弧の前に仮引数がある
+  (`  a) => a`) / 仮引数の既定値の文字列に括弧がある (`')'`) / 30 行を超える /
+  オブジェクト引数を括弧に寄せた形 (`({` で改行し `}: Props) => {` で閉じる)
 - import カテゴリ分類はキーワード辞書によるヒューリスティックで、精密な import
   resolver ではない。括弧付きの import ブロック (Go の `import ( … )` /
   Python の `from x import ( … )`) は継続行も import 行として扱う。閉じ括弧は
@@ -338,6 +363,13 @@ import クラスタ: network(requests, urllib) / db(sqlite) / ui(react) / auth(j
   として扱わないが、**import 行に付いた行末コメントは対象外** —
   `"net/http" // redis に切り替え予定` のような行では、コメント側の語からも
   カテゴリが立つ
+- JS/TS では、波括弧を折り返した named import (`import {` / `import type {` /
+  `import X, {` で始まり `{` が閉じていない行) を見たら、`}` を含む最初の行
+  (100 行まで) が `} from '…'` の形ならその行も import 行として扱う。途中の
+  名前の行 (`useState,`) は import 行にしない。1 行で書いた import は名前ごと
+  1 行として分類するので、名前の語 (`Logger` 等) から立つカテゴリは折り返した
+  形では立たない (数えない側に倒している)。再 export (`export { … } from '…'`) は
+  1 行でも折り返しても import 行として扱わない
 - JS/TS では**コメント行の中に書かれた `require(…)`** も import 行として数える
   (`// const redis = require('redis')` のようにコメントアウトされた依存)。
   カテゴリが増える = シグナルが増える方向だが、上記のとおり import カテゴリ

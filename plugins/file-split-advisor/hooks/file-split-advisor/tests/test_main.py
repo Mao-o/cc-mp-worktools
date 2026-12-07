@@ -215,6 +215,89 @@ class TestAboveThreshold(BaseMainTest):
         self.assertIn("判定: warn", text)
 
 
+class TestExtractionReachesReviewTier(BaseMainTest):
+    """抽出の取りこぼしを直した形で、review tier の通知が出ること。
+
+    review tier はシグナル 1 個以上を要求するので、抽出が定義・import を
+    取りこぼすと無出力になる。
+    """
+
+    def test_go_receiver_methods_raise_the_def_count_signal(self):
+        # 0.6.5: メソッド 22 個・約 330 行 (go の review=300 / warn=500)。
+        # 旧版は def_count=2 (type + New) で無出力だった。
+        lines = [
+            "package server",
+            "",
+            "type Server struct{ n int }",
+            "",
+            "func New() *Server {",
+            "\treturn &Server{}",
+            "}",
+            "",
+        ]
+        for i in range(22):
+            lines.append(f"func (s *Server) Handle{i}(x int) int {{")
+            lines.append(f"\tif x > {i} {{")
+            lines.append("\t\treturn x")
+            lines.append("\t}")
+            lines.extend(f"\ts.n += {j}" for j in range(7))
+            lines.append("\treturn 0")
+            lines.append("}")
+            lines.append("")
+        path = self._write("server.go", "\n".join(lines) + "\n")
+        out, _ = _run_main(self._envelope(path, tool_name="Write"))
+        text = self._context(out)
+        self.assertIn("判定: review", text)
+        self.assertIn("定義数 24", text)
+
+    def test_wrapped_es_imports_raise_the_import_diversity_signal(self):
+        # 0.6.6: 折り返した named import 4 文 + 本体で約 400 行の .tsx
+        # (tsx の review = 300 × 1.15 = 345)。旧版はカテゴリ 0 件で無出力だった。
+        imports = (
+            "import {\n  useState,\n  useEffect,\n} from 'react';\n"
+            "import {\n  PrismaClient,\n  Prisma,\n} from '@prisma/client';\n"
+            "import {\n  captureException,\n  withScope,\n} from '@sentry/node';\n"
+            "import {\n  sign,\n  verify,\n} from 'jsonwebtoken-jwt';\n"
+        )
+        body = [
+            f"export const v{i} = {i};" if i % 10 else f"if (x === {i}) {{ y(); }}"
+            for i in range(380)
+        ]
+        path = self._write("Page.tsx", imports + "\n".join(body) + "\n")
+        out, _ = _run_main(self._envelope(path, tool_name="Write"))
+        text = self._context(out)
+        self.assertIn("判定: review", text)
+        self.assertIn("import カテゴリ多様性 4種", text)
+
+    def test_wrapped_arrow_functions_raise_the_def_count_signal(self):
+        # 0.6.7: 仮引数を折り返したアロー関数 22 個・約 330 行の .ts
+        # (ts の review = 300)。旧版は def_count=0 で無出力だった。
+        lines = ["import { D1Database } from '@cloudflare/workers-types';", ""]
+        for i in range(22):
+            lines += [
+                f"export const op{i} = async (",
+                "  db: D1Database,",
+                "  id: number,",
+                "): Promise<number> => {",
+                f"  if (id > {i}) {{",
+                "    return id;",
+                "  }",
+                f"  const v = await db.prepare('select {i}').first();",
+                "  return Number(v);",
+                "};",
+                "",
+                "",
+                "",
+                "",
+                "",
+            ]
+        path = self._write("ops.ts", "\n".join(lines) + "\n")
+        out, _ = _run_main(self._envelope(path, tool_name="Write"))
+        text = self._context(out)
+        self.assertIn("判定: review", text)
+        self.assertIn("定義数 22", text)
+
+
 class TestNonCodeFiles(BaseMainTest):
     """0.2.0: 拡張子 allowlist に無いファイルは判定対象外。"""
 

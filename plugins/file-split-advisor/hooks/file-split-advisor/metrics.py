@@ -46,6 +46,19 @@ _DEF_KEYWORDS_RE = re.compile(
     r"\b(?!\s*\??\s*:)(?!\s*[.(\[])"
 )
 
+# Go のレシーバ付きメソッド宣言 (``func (s *Server) Handle(``)。上の否定先読み
+# ``(?!\s*[.(\[])`` は ``func`` の直後の ``(`` も弾くため、別の分岐で数える
+# (0.6.5)。数えるのは「レシーバの括弧 → メソッド名 → 仮引数の ``(`` か型引数の
+# ``[``」の並びだけ。
+#
+# **行頭にインデントを許さない**。Go のメソッド宣言はパッケージ直下にしか
+# 書けず、gofmt は常に 1 桁目に置く。インデントを許すと、関数リテラルの継続行
+# (``\tfunc(x int) List[int] {`` のように戻り型が型引数を持つ形) まで数える。
+# ``func(w http.ResponseWriter, r *http.Request) {`` のような関数リテラルは、
+# 閉じ括弧の後が名前ではないので 1 桁目にあっても当たらない。レシーバの括弧は
+# 空を許さない (Go のレシーバは必ず型を持つ)。
+_GO_METHOD_DEF_RE = re.compile(r"^func\s*\(\s*[^()\s][^()]*\)\s*([A-Za-z_]\w*)\s*[\[(]")
+
 # `const foo = (a, b) => {` 形のアロー関数。**矢印が右辺の最上位**であること
 # を要求する — `=` と `=>` の間に許すのは仮引数リスト (括弧で囲まれた 1 組、
 # 入れ子なし) か識別子 1 個だけ。これを緩めると
@@ -68,6 +81,26 @@ _ARROW_DEF_RE = re.compile(
     r"(?:\s*:[^=(){};]*)?"
     r"\s*=>"
 )
+
+# 仮引数を折り返したアロー関数 (Prettier が 80 桁を超えたシグネチャを折り返した
+# 形) の 1 行目。``export const f = async (`` のように行末が仮引数の ``(`` で
+# 終わる代入行 (0.6.7)。この行だけでは括弧の式
+# (``const total = (\n  a + b\n) * 2;``) と区別できないので、
+# ``_is_wrapped_arrow_def`` が後続の行で対応する閉じ括弧を探し、それが行頭に
+# あって ``=>`` (戻り型注釈を挟んでよい) が続くときだけ定義として数える。
+# 代入の左辺と ``async`` / ジェネリック仮引数の形は ``_ARROW_DEF_RE`` と同じ。
+_WRAPPED_ARROW_OPEN_RE = re.compile(
+    r"^\s*(?:export\s+)?(?:const|let|var)\s+\w+\s*(?::[^=]*)?=\s*"
+    r"(?:async\s+)?"
+    r"(?:<[^<>()]*>\s*)?"
+    r"\(\s*$"
+)
+# 対応する閉じ括弧の位置から当てる。戻り型注釈に許す字面は ``_ARROW_DEF_RE`` と
+# 同じ (``Promise<void>`` は通り、オブジェクト型・関数型は通らない)。
+_WRAPPED_ARROW_CLOSE_RE = re.compile(r"\)(?:\s*:[^=(){};]*)?\s*=>")
+# 閉じ括弧を探す行数。仮引数 1 個につき 1 行が普通なので、これを超える
+# シグネチャは数えない側に倒す。
+_WRAPPED_ARROW_MAX_LINES = 30
 
 # 制御フロー密度に数える語。どの言語でも同じ綴りが同じ意味で使われる基本集合。
 _BASE_CONTROL_FLOW_KEYWORDS = (
@@ -386,6 +419,31 @@ _REQUIRE_CALL_LANGUAGES = frozenset(
 # ための安全弁。
 _IMPORT_BLOCK_MAX_LINES = 100
 
+# 波括弧を折り返した ES の named import (``import {`` / ``import type {`` /
+# ``import React, {``) の 1 行目。モジュール名は閉じ行 (``} from 'react';``) に
+# あるので、1 行目だけを import 行として扱うとカテゴリが 1 つも立たない
+# (0.6.6 で修正)。行末コメントを落とした後の行に当て、``{`` の後ろに ``}`` が
+# 無いときだけブロックの始まりとみなす。
+#
+# ``export { … } from '…'`` (再 export) は対象にしない。1 行で書いた形も
+# import 行として数えていないので、折り返した形だけ数えると書き方で結果が割れる。
+_ES_BRACE_IMPORT_OPEN_RE = re.compile(r"^\s*import\s+(?:type\s+)?(?:[\w$]+\s*,\s*)?\{[^}]*$")
+# 上のブロックの閉じ行。ブロックは ``}`` を含む最初の行で終わり、その行が
+# ``} from '…'`` の形のときだけ import 行として yield する。
+_ES_BRACE_IMPORT_CLOSE_RE = re.compile(r"^[^}]*\}\s*from\s*['\"]")
+# 折り返した named import を追う言語 (CommonJS の ``require(`` と同じ JS/TS 系)。
+# Scala の ``import a.{`` のような別言語の波括弧は追わない。
+_ES_BRACE_IMPORT_LANGUAGES = frozenset(
+    {
+        "javascript",
+        "typescript",
+        "javascriptreact",
+        "typescriptreact",
+        "vue",
+        "svelte",
+    }
+)
+
 # import 文を分類する 7 カテゴリのキーワード辞書。「うっかり露出予防」と同種の
 # ヒューリスティックであり、完全な import resolver ではない (既知の限界)。
 IMPORT_CATEGORY_KEYWORDS: dict[str, tuple[str, ...]] = {
@@ -615,6 +673,59 @@ _NOT_A_DEF_NAME = frozenset(
 )
 
 
+def _paren_profile(line: str) -> tuple[int, int]:
+    """行の括弧の ``(増減, 走査中の最小値)``。行頭の深さを 0 とする。"""
+    if ")" not in line:
+        return line.count("("), 0
+    depth = lowest = 0
+    for char in line:
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+            if depth < lowest:
+                lowest = depth
+    return depth, lowest
+
+
+def _is_wrapped_arrow_def(
+    lines: list[str], index: int, profiles: dict[int, tuple[int, int]]
+) -> bool:
+    """``lines[index]`` が仮引数を折り返したアロー関数の 1 行目か。
+
+    1 行目の ``(`` から括弧の深さを数え、深さが**最初に** 0 に戻る閉じ括弧が
+    (1) ``_WRAPPED_ARROW_MAX_LINES`` 行以内にあり、(2) その行の行頭
+    (空白だけが前にある) にあり、(3) ``=>`` が続く (戻り型注釈を挟んでよい)
+    ときだけ真。括弧の式 (``) * 2;``)・呼び出しの式 (``);``)・閉じを見つけられ
+    ないものは数えない。
+
+    行ごとの括弧の増減は ``profiles`` (行番号 → ``_paren_profile``) に覚えて
+    使い回す。開き行が続く入力で同じ長い行を何度も文字単位で数えると、1 ファイル
+    で秒単位かかる (2MB の括弧の行で実測 2 秒)。
+
+    文字列・コメントの中の括弧も数える (言語を受け取らない近似)。仮引数の
+    既定値に ``')'`` のような文字列があると閉じ括弧の位置を誤るが、誤った位置は
+    行頭にならないか ``=>`` が続かないので、数えない側に倒れる。
+    """
+    if not _WRAPPED_ARROW_OPEN_RE.match(lines[index]):
+        return False
+    depth = 1
+    for offset in range(index + 1, min(len(lines), index + 1 + _WRAPPED_ARROW_MAX_LINES)):
+        profile = profiles.get(offset)
+        if profile is None:
+            profile = profiles[offset] = _paren_profile(lines[offset])
+        net, lowest = profile
+        if depth + lowest > 0:
+            # この行の中では深さが 0 に戻らない
+            depth += net
+            continue
+        # この行で初めて 0 に戻る。それが行頭の ``)`` であるのは、深さ 1 で
+        # 行頭 (空白の後) が ``)`` のときだけ。
+        body = lines[offset].lstrip()
+        return depth == 1 and bool(_WRAPPED_ARROW_CLOSE_RE.match(body))
+    return False
+
+
 def _top_level_defs_generic(lines: list[str]) -> tuple[TopLevelDef, ...]:
     """インデントの無い定義行から ``(name, start_line, span)`` を近似する。
 
@@ -623,16 +734,28 @@ def _top_level_defs_generic(lines: list[str]) -> tuple[TopLevelDef, ...]:
     概算であり、定義の間にあるモジュールレベルの文も含まれる。
     """
     starts: list[tuple[str, int]] = []
+    profiles: dict[int, tuple[int, int]] = {}
     for index, line in enumerate(lines):
         if not line[:1].strip():
             # 行頭が空白 (ネストした定義) か空行。トップレベルのみ見る。
             continue
-        if not (_DEF_KEYWORDS_RE.match(line) or _ARROW_DEF_RE.match(line)):
-            continue
-        match = _DEF_NAME_RE.search(line) or _ASSIGNED_DEF_NAME_RE.search(line)
-        if match is None or match.group(1) in _NOT_A_DEF_NAME:
-            continue
-        starts.append((match.group(1), index + 1))
+        go_method = _GO_METHOD_DEF_RE.match(line)
+        if go_method is not None:
+            # 名前はメソッド名。``_DEF_NAME_RE`` に任せると、仮引数に
+            # ``fn Handler`` のような語があるとそちらを名前として拾う。
+            name = go_method.group(1)
+        else:
+            if not (
+                _DEF_KEYWORDS_RE.match(line)
+                or _ARROW_DEF_RE.match(line)
+                or _is_wrapped_arrow_def(lines, index, profiles)
+            ):
+                continue
+            match = _DEF_NAME_RE.search(line) or _ASSIGNED_DEF_NAME_RE.search(line)
+            if match is None or match.group(1) in _NOT_A_DEF_NAME:
+                continue
+            name = match.group(1)
+        starts.append((name, index + 1))
         # 上限より 1 件多く集める: 打ち切った最後の定義の ``span`` を「次の定義
         # まで」で出すには、その次の開始行が必要になる (1 件多く見ないと最後の
         # 定義だけファイル末尾までの長さになり、実際より大きく見える)。
@@ -650,15 +773,20 @@ def _top_level_defs_generic(lines: list[str]) -> tuple[TopLevelDef, ...]:
 
 
 def _count_defs_generic(lines: list[str]) -> int:
-    """行頭キーワード + アロー関数代入による近似カウント。
+    """行頭キーワード + アロー関数代入 + Go のメソッド宣言による近似カウント。
 
+    アロー関数は仮引数を折り返した形 (``_is_wrapped_arrow_def``) も数える。
     Java/C# のメソッド宣言はアクセス修飾子と戻り値型から始まりキーワードを
     伴わないため、依然として拾えない (既知の限界)。
     """
+    profiles: dict[int, tuple[int, int]] = {}
     return sum(
         1
-        for line in lines
-        if _DEF_KEYWORDS_RE.match(line) or _ARROW_DEF_RE.match(line)
+        for index, line in enumerate(lines)
+        if _DEF_KEYWORDS_RE.match(line)
+        or _ARROW_DEF_RE.match(line)
+        or _GO_METHOD_DEF_RE.match(line)
+        or _is_wrapped_arrow_def(lines, index, profiles)
     )
 
 
@@ -699,12 +827,29 @@ def _iter_import_lines(lines: list[str], language: str):
     clients`` のような見出しコメントを import 行として扱うと、カテゴリ辞書に
     一致する語 (``http``) からカテゴリが立ち ``import_category_count`` を
     水増しする。
+
+    JS/TS 系では**波括弧を折り返した named import** も追う (0.6.6)。
+    ``import {`` で始まり ``{`` が閉じていない行を見たら、``}`` を含む最初の行
+    までをブロックとし、その行が ``} from '…'`` なら import 行として yield する。
+    途中の名前の行 (``useState,``) は yield しない。ブロックの中の行は通常の
+    判定にもそのまま通す — 閉じを見失った ``import {`` の後ろにある本物の
+    import 行を、従来どおり拾うため (足すのは閉じ行だけ)。
     """
     block_remaining = 0
+    brace_remaining = 0
     require_call_is_import = language in _REQUIRE_CALL_LANGUAGES
     using_is_import = language in _USING_IMPORT_LANGUAGES
+    brace_import_is_tracked = language in _ES_BRACE_IMPORT_LANGUAGES
     for line in lines:
         stripped = line.strip()
+        if brace_remaining > 0:
+            brace_remaining -= 1
+            code = _strip_trailing_comment(stripped, language)
+            if "}" in code:
+                brace_remaining = 0
+                if _ES_BRACE_IMPORT_CLOSE_RE.match(code):
+                    yield line
+                    continue
         if block_remaining > 0:
             block_remaining -= 1
             if stripped.startswith(")"):
@@ -727,8 +872,11 @@ def _iter_import_lines(lines: list[str], language: str):
             or (using_is_import and _USING_IMPORT_RE.match(line))
         ):
             yield line
-            if _strip_trailing_comment(stripped, language).endswith("("):
+            code = _strip_trailing_comment(stripped, language)
+            if code.endswith("("):
                 block_remaining = _IMPORT_BLOCK_MAX_LINES
+            elif brace_import_is_tracked and _ES_BRACE_IMPORT_OPEN_RE.match(code):
+                brace_remaining = _IMPORT_BLOCK_MAX_LINES
 
 
 def _clean_module_token(token: str) -> str:

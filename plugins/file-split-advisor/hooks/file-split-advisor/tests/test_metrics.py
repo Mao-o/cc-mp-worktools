@@ -7,6 +7,7 @@ import unittest
 import warnings
 from dataclasses import dataclass
 from pathlib import Path
+from unittest import mock
 
 import _testutil  # noqa: F401
 
@@ -205,6 +206,220 @@ class TestCountDefsGenericExtended(unittest.TestCase):
             "def grault():\n"
         )
         self.assertEqual(self._defs(text, "go", "foo.go"), 7)
+
+
+def _go_source(methods: int, body: int) -> str:
+    """``type Server`` + 3 行の ``New`` + レシーバ付きメソッド ``methods`` 個。"""
+    out = [
+        "package server",
+        "",
+        "type Server struct{ n int }",
+        "",
+        "func New() *Server {",
+        "\treturn &Server{}",
+        "}",
+        "",
+    ]
+    for i in range(methods):
+        out.append(f"func (s *Server) Handle{i}(x int) int {{")
+        out.append(f"\tif x > {i} {{")
+        out.append("\t\treturn x")
+        out.append("\t}")
+        for j in range(body):
+            out.append(f"\ts.n += {j}")
+        out.append("\treturn 0")
+        out.append("}")
+        out.append("")
+    return "\n".join(out) + "\n"
+
+
+class TestGoReceiverMethods(unittest.TestCase):
+    """0.6.5: Go のレシーバ付きメソッドを定義に数える。
+
+    旧版は ``_DEF_KEYWORDS_RE`` の否定先読み (``func`` の直後の ``(``) で
+    メソッド宣言をすべて弾き、def_count に 1 件も入れていなかった。
+    """
+
+    def _defs(self, text: str) -> int:
+        return metrics.compute(_loaded(text), "go", Path("/repo/server.go")).def_count
+
+    def test_receiver_methods_are_counted(self):
+        # type Server + New + メソッド 3 個
+        self.assertEqual(self._defs(_go_source(3, 2)), 5)
+
+    def test_receiver_forms(self):
+        cases = {
+            "pointer receiver": "func (s *Server) Handle(x int) {}\n",
+            "value receiver": "func (s Server) Name() string {}\n",
+            "unnamed receiver": "func (Server) Name() string {}\n",
+            "generic receiver": "func (s *Stack[T]) Push(v T) {}\n",
+            "no space after func": "func(s *Server) Handle(x int) {}\n",
+            "space before params": "func (s *Server) Handle (x int) {}\n",
+            "type parameter bracket": "func (s *Server) Map[U any](x U) {}\n",
+        }
+        for label, text in cases.items():
+            with self.subTest(label):
+                self.assertEqual(self._defs(text), 1)
+
+    def test_function_literals_and_comments_are_not_counted(self):
+        # 数えすぎを足さない (床テスト)。
+        cases = {
+            "literal at column 0": "func(w http.ResponseWriter, r *http.Request) {\n",
+            "literal with result type": "func(x int) int {\n",
+            "literal with tuple result": "func(x int) (int, error) {\n",
+            "indented literal with generic result": "\tfunc(x int) List[int] {\n",
+            "indented method form": "\tfunc (s *Server) Handle(x int) {}\n",
+            "comment": "// func (s *Server) Handle(x int) {}\n",
+            "receiver without a name after it": "func (s *Server) {\n",
+            "empty receiver": "func () name(x int) {}\n",
+            "go statement": "go func(x int) Run(x)\n",
+        }
+        for label, text in cases.items():
+            with self.subTest(label):
+                self.assertEqual(self._defs(text), 0)
+
+    def test_methods_bound_the_span_of_the_preceding_function(self):
+        lines = _go_source(30, 10).splitlines()
+        defs = metrics._top_level_defs_generic(lines)
+        names = [d.name for d in defs]
+        self.assertIn("New", names)
+        new = defs[names.index("New")]
+        # New は 3 行の関数。旧版は後続の 30 メソッドを飲み込み 400 行超になった。
+        self.assertEqual(new.span, 4)
+        self.assertEqual(names[names.index("New") + 1], "Handle0")
+
+    def test_method_name_is_not_taken_from_the_parameters(self):
+        lines = ["func (s *Server) Use(fn Handler) {", "}", ""]
+        defs = metrics._top_level_defs_generic(lines)
+        self.assertEqual([d.name for d in defs], ["Use"])
+
+
+class TestWrappedArrowFunctions(unittest.TestCase):
+    """0.6.7: 仮引数を折り返したアロー関数を定義に数える。
+
+    旧版は仮引数の括弧が 1 行の中で閉じることを求め、Prettier が折り返した
+    ``export const f = async (\\n  db,\\n): T => {`` を 1 件も数えなかった。
+    """
+
+    def _defs(self, text: str) -> int:
+        return metrics.compute(_loaded(text), "typescript", Path("/repo/ops.ts")).def_count
+
+    def test_wrapped_forms_are_counted(self):
+        cases = {
+            "async with return type": (
+                "export const f = async (\n  db: D1Database,\n  id: number,\n"
+                "): Promise<number> => {\n};\n"
+            ),
+            "plain": "const f = (\n  a,\n  b,\n) => a + b;\n",
+            "let": "let f = (\n  a: string,\n) => {\n};\n",
+            "var": "var f = (\n  a,\n) => a;\n",
+            "typed variable": "export const h: Handler = async (\n  req,\n  res,\n) => {\n};\n",
+            "generic": "export const id = <T,>(\n  x: T,\n): T => x;\n",
+            "function type parameter": (
+                "export const run = (\n  cb: (x: number) => void,\n): void => {\n};\n"
+            ),
+            "wrapped function type parameter": (
+                "export const run = (\n  cb: (\n    x: number,\n  ) => void,\n): void => {\n};\n"
+            ),
+            "no parameters": "export const f = async (\n): Promise<void> => {\n};\n",
+            "trailing spaces after the paren": "const f = (  \n  a,\n) => a;\n",
+            "no space before the arrow": "const f = (\n  a,\n)=> a;\n",
+            "generic return type": (
+                "export const f = (\n  a: string,\n): Record<string, number> => ({});\n"
+            ),
+        }
+        for label, text in cases.items():
+            with self.subTest(label):
+                self.assertEqual(self._defs(text), 1)
+
+    def test_expressions_and_unsupported_forms_are_not_counted(self):
+        # 数えすぎを足さない (床テスト)。曖昧な形は数えない側に倒す。
+        cases = {
+            "parenthesized expression": "const total = (\n  a + b\n) * 2;\n",
+            "expression then an unrelated arrow": (
+                "const x = (\n  1\n);\nitems.map((\n  item\n) => item.id);\n"
+            ),
+            "call": "const cb = useCallback(\n  () => {},\n  [],\n);\n",
+            # 対応する閉じ括弧の後ろは見ない (後ろにある別の `) =>` で数えない)
+            "ternary between arrows": "const pick = (\n  isProd\n) ? (\n  req\n) => prod(req) : dev;\n",
+            "jsx": "const el = (\n  <div>\n    {items.map((i) => i)}\n  </div>\n);\n",
+            "object return type": "export const f = (\n  a: string,\n): { a: number } => ({ a: 1 });\n",
+            "function return type": (
+                "export const f = (\n  a: string,\n): ((x: number) => void) => () => {};\n"
+            ),
+            "close after content on the same line": "export const f = (\n  a) => a;\n",
+            "close after a nested type on the same line": (
+                "export const f = (\n  cb: (\n  ) => void) => cb;\n"
+            ),
+            "unterminated": "export const f = (\n  a,\n  b,\n",
+            "string with a paren in a default value": (
+                "export const f = (\n  a = ')',\n  b,\n) => a;\n"
+            ),
+            "comment after the paren": "export const f = ( // params\n  a,\n) => a;\n",
+            "object parameter hugged by the paren": (
+                "export const C = ({\n  a,\n}: Props) => {\n};\n"
+            ),
+        }
+        for label, text in cases.items():
+            with self.subTest(label):
+                self.assertEqual(self._defs(text), 0)
+
+    def test_closing_paren_search_is_bounded(self):
+        # 行数は定数から導出せず固定する (定数を動かす mutation を検出するため)。
+        self.assertLess(metrics._WRAPPED_ARROW_MAX_LINES, 60)
+        self.assertGreater(metrics._WRAPPED_ARROW_MAX_LINES, 25)
+        for params, expected in ((25, 1), (60, 0)):
+            with self.subTest(params=params):
+                text = "export const f = (\n" + "".join(
+                    f"  a{i},\n" for i in range(params)
+                ) + ") => a0;\n"
+                self.assertEqual(self._defs(text), expected)
+
+    def test_paren_profile(self):
+        cases = {
+            "only opening": ("  cb: (", (1, 0)),
+            "balanced": ("()()", (0, 0)),
+            "closing first": ("  ), x) => 1", (-2, -2)),
+            "dips then rises": (")(", (0, -1)),
+            "no parens": ("  a,", (0, 0)),
+        }
+        for label, (line, expected) in cases.items():
+            with self.subTest(label):
+                self.assertEqual(metrics._paren_profile(line), expected)
+
+    def test_each_line_is_profiled_once(self):
+        # 開き行が続くと同じ行を何度も見る。行ごとの括弧の数え直しを覚えて
+        # 使い回さないと、2MB の括弧の行で 1 ファイル 2 秒かかった。
+        lines = ["const a = ("] * 30 + ["()" * 1000]
+        real = metrics._paren_profile
+        for label, call in (
+            ("count", metrics._count_defs_generic),
+            ("top level", metrics._top_level_defs_generic),
+        ):
+            with self.subTest(label):
+                calls: list[str] = []
+
+                def counting(line: str, calls=calls) -> tuple[int, int]:
+                    calls.append(line)
+                    return real(line)
+
+                with mock.patch.object(metrics, "_paren_profile", counting):
+                    call(lines)
+                self.assertGreater(len(calls), 0)
+                self.assertLessEqual(len(calls), len(lines))
+
+    def test_top_level_defs_list_wrapped_arrows(self):
+        text = (
+            "export const first = async (\n  a: number,\n): Promise<number> => {\n"
+            "  return a;\n};\n"
+            "export const second = (\n  b: string,\n) => b;\n"
+            "function inner() {\n  const nested = (\n    c,\n  ) => c;\n}\n"
+        )
+        defs = metrics._top_level_defs_generic(text.splitlines())
+        self.assertEqual(
+            [(d.name, d.start_line, d.span) for d in defs],
+            [("first", 1, 5), ("second", 6, 3), ("inner", 9, 5)],
+        )
 
 
 class TestImportCategories(unittest.TestCase):
@@ -671,6 +886,95 @@ class TestImportExtractionExtended(unittest.TestCase):
             "require('fs')",
         ]
         self.assertEqual(list(metrics._iter_import_lines(lines, "javascript")), lines)
+
+
+WRAPPED_ES_IMPORTS = (
+    "import {\n  useState,\n  useEffect,\n} from 'react';\n"
+    "import {\n  PrismaClient,\n  Prisma,\n} from '@prisma/client';\n"
+    "import {\n  captureException,\n  withScope,\n} from '@sentry/node';\n"
+    "import {\n  sign,\n  verify,\n} from 'jsonwebtoken-jwt';\n"
+)
+
+
+class TestWrappedEsImports(unittest.TestCase):
+    """0.6.6: 波括弧を折り返した ES の named import の閉じ行を import 行にする。
+
+    旧版は 1 行目の ``import {`` だけを import 行とし、モジュール名のある
+    ``} from '…'`` を読まなかった。
+    """
+
+    def _cats(self, text: str, language: str = "typescript") -> list[str]:
+        return [c for c, _ in metrics._collect_import_categories(text.splitlines(), language)]
+
+    def test_module_on_the_closing_line_is_classified(self):
+        self.assertEqual(self._cats(WRAPPED_ES_IMPORTS), ["db", "ui", "logging", "auth"])
+
+    def test_wrapped_and_single_line_imports_agree(self):
+        single = (
+            "import { useState, useEffect } from 'react';\n"
+            "import { PrismaClient, Prisma } from '@prisma/client';\n"
+            "import { captureException, withScope } from '@sentry/node';\n"
+            "import { sign, verify } from 'jsonwebtoken-jwt';\n"
+        )
+        self.assertEqual(self._cats(single), self._cats(WRAPPED_ES_IMPORTS))
+
+    def test_opening_forms(self):
+        cases = {
+            "type import": "import type {\n  A,\n} from 'axios';\n",
+            "default and named": "import Client, {\n  A,\n} from 'axios';\n",
+            "comment after the brace": "import { // grouped\n  A,\n} from 'axios';\n",
+            "comment after the closing line": "import {\n  A,\n} from 'axios'; // pinned\n",
+            "double quotes": 'import {\n  A,\n} from "axios";\n',
+            "brace inside a comment of a name line": "import {\n  A, // }\n} from 'axios';\n",
+            "no spaces around from": "import {\n  A,\n}from'axios';\n",
+        }
+        for label, text in cases.items():
+            with self.subTest(label):
+                self.assertEqual(self._cats(text), ["network"])
+
+    def test_js_family_languages(self):
+        for language in ("javascript", "javascriptreact", "typescriptreact", "vue", "svelte"):
+            with self.subTest(language):
+                self.assertEqual(self._cats("import {\n  A,\n} from 'axios';\n", language), ["network"])
+
+    def test_forms_that_are_not_counted(self):
+        # 数えすぎを足さない (床テスト)。
+        cases = {
+            "names inside the block": ("import {\n  Session,\n  Logger,\n} from './local';\n", "typescript"),
+            "re-export": ("export {\n  A,\n} from 'axios';\n", "typescript"),
+            "re-export after a single-line import": (
+                "import { a } from './a';\nexport {\n  A,\n} from 'axios';\n", "typescript"
+            ),
+            "brace inside the module string": ("import x from 'a{b';\n} from 'axios';\n", "typescript"),
+            "closing line without from": ("import {\n  A,\n} // axios\n", "typescript"),
+            "first closing brace ends the block": (
+                "import {\n  A,\n} = x;\n} from 'axios';\n", "typescript"
+            ),
+            "kotlin": ("import {\n  A,\n} from 'axios'\n", "kotlin"),
+            "scala selector": ("import akka.{\n  Session }\nobject A\n", "scala"),
+        }
+        for label, (text, language) in cases.items():
+            with self.subTest(label):
+                self.assertEqual(self._cats(text, language), [])
+
+    def test_imports_after_an_unclosed_brace_are_still_read(self):
+        # 閉じを見失った ``import {`` の後ろにある本物の import 行を落とさない
+        # (旧版が拾っていた行。失ってよい挙動は無い)。
+        text = "import {\n  a,\nimport axios from 'axios';\nimport redis from 'redis';\n"
+        self.assertEqual(self._cats(text), ["network", "db"])
+
+    def test_unclosed_brace_block_is_bounded(self):
+        # 行位置は定数から導出せず固定する (定数を緩める mutation を検出するため)。
+        self.assertLess(metrics._IMPORT_BLOCK_MAX_LINES, 400)
+        body = [f"  name{i}," for i in range(500)]
+        body[400] = "} from 'axios';"
+        text = "import {\n" + "\n".join(body) + "\n"
+        self.assertEqual(self._cats(text), [])
+
+    def test_closing_line_within_the_bound_is_read(self):
+        body = [f"  name{i}," for i in range(90)]
+        text = "import {\n" + "\n".join(body) + "\n} from 'axios';\n"
+        self.assertEqual(self._cats(text), ["network"])
 
 
 class TestMaskCommentsAndStrings(unittest.TestCase):
