@@ -130,6 +130,13 @@ claude --plugin-dir /path/to/cc-mp-worktools/plugins/session-facts
 
 各 Collector が出すセクション粒度は `--max-*` 引数で制限可能。
 
+`## Test Snapshot` がテストと数えるファイルは、テスト用の dir (`tests/` / `__tests__/` /
+`spec/` など) の下にあるもの、名前に `.test.` / `.spec.` / `_test.` / `_spec.` を含むもの、
+そして名前が `test_` で始まる `.py` (pytest の既定の名前。`tests/` の外の `test_core.py` や
+`mypkg/test_util.py` も数える)。この判定は `## Service Entry Points` / Domain Types /
+Hub Files の候補からテストを除くときにも共通で使うので、`test_*.py` はそれらの候補にも
+ならない。
+
 ### Service Entry Points の選び方
 
 2 段の tier で選ぶ (`collectors/services.py`)。**tier 1 = リクエスト/プロセスが入る場所**:

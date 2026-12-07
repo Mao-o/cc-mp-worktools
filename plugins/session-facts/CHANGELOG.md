@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.12.8
+
+**修正 (patch bump)。** pytest の既定の名前 `test_*.py` が `tests/` の外にあると、テストとして数えられず `## Test Snapshot` が「tests: none detected」になっていたのを直した。
+
+- `is_test_path()` がファイル名の `_test.` / `.test.` / `.spec.` とテスト用の dir 名しか見ておらず、名前が `test_` で始まる `.py` を見ていなかった。同じ出力の `## Likely Commands` は pytest の `python_files` の規則で探して `python -m pytest` を出すので、「テストが無い」と「pytest を流せ」が並んで矛盾していた。名前が `test_` で始まる `.py` (大文字小文字は区別しない) もテストとして扱う。`testing.py` / `test.py` / `attest_x.py` / `.py` 以外の `test_a.ts` は対象外のまま
+- `is_test_path()` の呼び出し元で変わる出力: `## Test Snapshot` (`test_files` / `unit_tests` などの数が増え、`code_files` がその分減る)、`## Service Entry Points` (`test_*.py` が候補から外れる)、Domain Types (`--include-domain-types`) と Hub Files (`--include-hub-files`) の候補から `test_*.py` が外れる。ほかの呼び出し元は無い
+- README の `## Test Snapshot` に、テストと数えるファイルの規則を足した
+- 回帰テストを追加した (`is_test_path()` の表、`## Test Snapshot` の数と `## Likely Commands` が矛盾しないこと、4 つの呼び出し元それぞれ)
+
 ## 0.12.7
 
 **修正 (patch bump)。** lockfile が repo の root にだけある JS workspace (pnpm / npm / yarn / bun の workspace の普通の形) で、workspace の package manager が消えていたのを直した。

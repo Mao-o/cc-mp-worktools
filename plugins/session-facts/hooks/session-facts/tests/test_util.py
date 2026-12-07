@@ -45,5 +45,42 @@ class TruncateTextTest(unittest.TestCase):
         self.assertEqual(truncate_text("anything", -5), "")
 
 
+class IsTestPathTest(unittest.TestCase):
+    """pytest の既定の名前 (test_*.py) は tests/ の外にあってもテスト。"""
+
+    def test_cases(self):
+        from core.util import is_code_file, is_test_path
+        cases = (
+            # (path, is_test_path)
+            ("test_core.py", True),
+            ("mypkg/test_util.py", True),
+            ("a/b/c/test_deep.py", True),
+            ("mypkg/Test_Upper.py", True),
+            ("mypkg/test_.py", True),
+            # 既存の規則は変わらない
+            ("tests/a.py", True),
+            ("src/a.test.ts", True),
+            ("src/a_test.go", True),
+            ("src/a.spec.js", True),
+            # test_ で始まらない / .py でない名前は対象外
+            ("mypkg/testing.py", False),
+            ("mypkg/test.py", False),
+            ("mypkg/attest_x.py", False),
+            ("mypkg/contest_y.py", False),
+            ("mypkg/latest_z.py", False),
+            ("mypkg/mytest_w.py", False),
+            ("src/test_a.ts", False),
+            ("src/test_b.go", False),
+            ("mypkg/test_data.json", False),
+            ("mypkg/core.py", False),
+        )
+        for path, expected in cases:
+            with self.subTest(path):
+                self.assertEqual(is_test_path(path), expected)
+                # code ファイルかどうかは、テストでないことと表裏
+                if path.endswith(".py"):
+                    self.assertEqual(is_code_file(path), not expected)
+
+
 if __name__ == "__main__":
     unittest.main()
