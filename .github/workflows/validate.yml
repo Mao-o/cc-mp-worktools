@@ -79,6 +79,12 @@ jobs:
       - name: Check skill allowed-tools (no Bash wildcard)
         run: python3 scripts/check_skill_allowed_tools.py
 
+      # シェルのコマンドの読み (shellread) は、正本を shared/ に置き、同じ中身のコピーを各 plugin に配る
+      # (plugin は自分のディレクトリの外を実行時に参照できない)。コピーの一部だけが古い・手で編集された、
+      # を CI で止める。コピーがまだ無い間は何も確かめずに通る。
+      - name: Check shellread copies match the canonical source
+        run: python3 scripts/check_shellread_sync.py
+
       - name: Test root check scripts
         run: python3 -m unittest discover -s scripts/tests
 
@@ -142,6 +148,7 @@ jobs:
       # 列挙ロジックは scripts/test-all.sh に一本化してあり、ローカルでも
       # 同じコマンドで再現できる (`scripts/test-all.sh` または `make test`)。
       # setup-python が PATH 先頭に置く python3 をそのまま使う。
+      # 共有部品 (shared/shellread) の suite も、同じスクリプトが拾う。
       - name: Run plugin unit tests
         run: scripts/test-all.sh
 
@@ -212,6 +219,12 @@ jobs:
           - suite: cloud-account-guard
             dir: plugins/cloud-account-guard/hooks/cloud-account-guard
             target: tests.test_windows_config_dir
+          # shellread (シェルのコマンドの読みの正本) は、Windows で動く plugin にもコピーして配る。
+          # 読みそのものと、実シェルの記録との照合 (記録ファイルを読むだけで、シェルは起動しない) を
+          # Windows で確かめる。実シェルを使うテストは、bash 3.2 と zsh が無い環境では skip する (2026-12-07 追加)。
+          - suite: shellread
+            dir: shared/shellread
+            target: discover tests
     steps:
       # GH の Windows runner は Git for Windows 既定で core.autocrlf=true。この repo に
       # .gitattributes は無いため、放置すると tests/fixtures/** が CRLF で展開され、

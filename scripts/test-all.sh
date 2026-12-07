@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 全 plugin の unit test suite を 1 コマンドで実行する。
+# 全 plugin と共有部品 (shared/) の unit test suite を 1 コマンドで実行する。
 #
 # .github/workflows/validate.yml の "Run plugin unit tests" ステップは
 # このスクリプトを呼ぶだけにしてあるため、列挙ロジックは二重管理にならない
@@ -29,10 +29,10 @@ fi
 count=0
 while IFS= read -r tdir; do
   count=$((count + 1))
-done < <(find plugins -type d -name tests | sort)
+done < <(find plugins shared -type d -name tests | sort)
 echo "検出したテストディレクトリ件数: $count"
 if [ "$count" -eq 0 ]; then
-  echo "ERROR: テストディレクトリが見つかりません (plugins/*/hooks/*/tests)" >&2
+  echo "ERROR: テストディレクトリが見つかりません (plugins/*/hooks/*/tests, shared/*/tests)" >&2
   exit 1
 fi
 
@@ -45,10 +45,10 @@ while IFS= read -r tdir; do
     echo "FAILED: $pkg_root" >&2
     fail=1
   fi
-done < <(find plugins -type d -name tests | sort)
+done < <(find plugins shared -type d -name tests | sort)
 
 if [ "$fail" -ne 0 ]; then
-  echo "::error::1 つ以上の plugin unit test スイートが失敗しました" >&2
+  echo "::error::1 つ以上の unit test スイートが失敗しました" >&2
   exit 1
 fi
 echo "全 unit test スイートが green でした"
