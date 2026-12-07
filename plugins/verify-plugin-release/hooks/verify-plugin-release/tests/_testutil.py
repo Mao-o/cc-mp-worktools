@@ -222,7 +222,11 @@ def sh(cwd: Path, *args: str) -> str:
     return r.stdout
 
 
-_HOOK_DROP = ("VERIFY_PLUGIN_RELEASE_MODE", "GH_HOST")
+# hook (subprocess でも in-process でも) に持ち込まない外側の env。mode の指定、gh の宛先の指定 (GH_HOST / GH_REPO)、
+# cd の探索先 (CDPATH)。subprocess の `hook_process_env` と in-process の `RoutingTest` の両方がこの定数から外す
+# (別々に書くと、片方にだけ足して食い違う: 外側に GH_REPO があると subprocess の E2E だけが偽の赤になった)
+HOOK_ENV_DROP = ("VERIFY_PLUGIN_RELEASE_MODE", "GH_HOST", "GH_REPO", "CDPATH")
+_HOOK_DROP = HOOK_ENV_DROP
 
 
 def path_without_claude(path: str | None = None) -> str:

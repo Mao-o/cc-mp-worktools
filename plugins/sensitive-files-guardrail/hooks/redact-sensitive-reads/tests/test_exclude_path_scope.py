@@ -23,7 +23,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from _testutil import FIXTURES  # noqa: F401
+from _testutil import FIXTURES, skip_if_git_dir_above  # noqa: F401
 
 from core import output
 from handlers import bash_handler, edit_handler, read_handler
@@ -197,6 +197,7 @@ class TestEditHandlerPathRule(BaseProjectScoped):
         self.assertIn("`!.env`", reason)
 
     def test_deny_reason_without_root_is_basename_only(self):
+        skip_if_git_dir_above(self, self.tmp)
         os.environ.pop("CLAUDE_PROJECT_DIR")
         resp = self._write(self.root / "other" / "prod.pem")
         self.assertEqual(_decision(resp), "deny")

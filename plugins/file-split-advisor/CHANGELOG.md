@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.6.4
+
+テスト整理 (挙動の変更なし、patch bump)。製品コードは変えていない。
+
+- `tests/test_metrics.py` のコメント中の `# noqa` の書き方が、lint (ruff) に
+  「Invalid `# noqa` directive」の warning を出させていた。コメントの例示を
+  `# コメント` に書き換え、`make lint` が warning なしで通るようにした
+  (テストの中身・assert は変えていない)
+
 ## 0.6.3
 
 テスト整理 (挙動の変更なし、patch bump)。製品コードは変えていない。

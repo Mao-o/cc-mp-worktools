@@ -11,7 +11,7 @@ from unittest import mock
 
 import _testutil  # noqa: F401
 
-from core import workdir  # noqa: E402
+from core import cli_config, workdir  # noqa: E402
 from core.dispatcher import dispatch  # noqa: E402
 from services import aws, firebase, gcloud  # noqa: E402
 
@@ -340,6 +340,113 @@ class TestUnregisteredButPinned(_Base):
         self.assertLess(len(reason.encode("utf-8")), 8192)
         for value in ("prod-p", "x@example.com", "a@example.com"):
             self.assertNotIn(value, reason)
+
+    def test_pin_hint_names_prefix_assignment_and_preceding_change(self):
+        """固定の案内に、前置きの代入と前段の変更で固定が外れることを書いた (v0.37.4)。
+
+        文面は静的で、判定は変えない。判定 (`dispatcher._pinned`) は、service の identity の環境変数 (固定に使う変数に
+        限らない。aws は `AWS_` で始まる全部と `HOME`) を起動時と違う値にする前置きの代入と、前段の export / unset /
+        代入で固定を外す。固定のある世界 (期待値は未登録) で、3 service それぞれ、そうして deny したときの文面がその
+        原因に触れ、案内どおりに書き直した形 (代入と前段を外し、option で渡す) が通ることを見る。3 service を並べた
+        最長の形も 8192 バイトに収まり、値は出さない。
+        """
+        self._write_accounts({"github": "me"})
+        self._env(AWS_PROFILE="dev", CLOUDSDK_CORE_ACCOUNT="a@example.com")
+        store = Path(os.environ["XDG_CONFIG_HOME"]) / "configstore"
+        store.mkdir(parents=True, exist_ok=True)
+        (store / "firebase-tools.json").write_text(
+            json.dumps({"activeProjects": {str(self.project_dir.resolve()): "my-proj"}}),
+            encoding="utf-8",
+        )
+        # 案内どおりに書き直した形と、起動時と同じ値の前置きの代入は、固定のまま通る
+        for control in (
+            "AWS_PROFILE=dev aws s3 rm s3://b/k",
+            "aws --region us-west-2 s3 rm s3://b/k",
+            "aws --no-cli-pager s3 rm s3://b/k",
+            "CLOUDSDK_CORE_ACCOUNT=a@example.com gcloud run deploy svc",
+            "gcloud run deploy svc --quiet",
+            "firebase deploy",
+        ):
+            with self.subTest(control=control), mock.patch("subprocess.run", side_effect=FileNotFoundError):
+                self.assertIsNone(dispatch(control, str(self.project_dir)))
+        causes = {
+            "aws": "(AWS_PROFILE=<値> / AWS_REGION=<値> / AWS_PAGER= など、AWS_ で始まる環境変数と HOME) が起動時と違う値のとき",
+            "gcloud": "CLOUDSDK_ で始まる環境変数と HOME / GOOGLE_CLOUD_PROJECT",
+            "firebase": "(XDG_CONFIG_HOME / HOME / FIREBASE_TOKEN / GOOGLE_APPLICATION_CREDENTIALS) が起動時と違う値のとき",
+        }
+        fixes = {
+            "aws": "region などは option (--region など) で指定してください",
+            "gcloud": "プロパティは option (--quiet など) で指定してください",
+            "firebase": "その代入と前段の export / unset / 代入は外してください",
+        }
+        commands = {
+            "AWS_REGION=us-west-2 aws s3 rm s3://b/k": "aws",
+            "AWS_PAGER= aws s3 rm s3://b/k": "aws",
+            "export AWS_REGION=us-west-2; aws s3 rm s3://b/k": "aws",
+            "AWS_PROFILE=prod aws s3 rm s3://b/k": "aws",
+            "export AWS_PROFILE=prod; aws s3 rm s3://b/k": "aws",
+            "unset AWS_PAGER; aws s3 rm s3://b/k": "aws",
+            "HOME=/tmp/h aws s3 rm s3://b/k": "aws",
+            "CLOUDSDK_CORE_DISABLE_PROMPTS=1 gcloud run deploy svc": "gcloud",
+            "export CLOUDSDK_CORE_ACCOUNT=x@example.com; gcloud run deploy": "gcloud",
+            "GOOGLE_CLOUD_PROJECT=x gcloud run deploy svc": "gcloud",
+            "FIREBASE_TOKEN=t firebase deploy": "firebase",
+            "GOOGLE_APPLICATION_CREDENTIALS=/k.json firebase deploy": "firebase",
+            "export XDG_CONFIG_HOME=/tmp/x; firebase deploy": "firebase",
+        }
+        prior = "同じコマンドの前段でそれらを export / unset / 代入しているときも固定とみなされません"
+        same = "(起動時と同じ値の代入は固定のままです)"
+        for command, service in commands.items():
+            with self.subTest(command=command), mock.patch("subprocess.run", side_effect=FileNotFoundError):
+                result = dispatch(command, str(self.project_dir))
+                self.assertEqual(_decision(result), "deny")
+                reason = _reason(result)
+                self.assertEqual(reason.count(causes[service]), 1, reason)
+                self.assertEqual(reason.count(prior), 1, reason)
+                self.assertEqual(reason.count(fixes[service]), 1, reason)
+                self.assertEqual(reason.count(same), 1, reason)
+        longest = (
+            "sudo AWS_PROFILE=prod aws s3 rm s3://b/k; sudo CLOUDSDK_CORE_ACCOUNT=x@example.com gcloud run deploy svc; "
+            "sudo FIREBASE_TOKEN=t firebase deploy; kubectl delete po x; gh pr create"
+        )
+        with mock.patch("subprocess.run", side_effect=FileNotFoundError):
+            result = dispatch(longest, str(self.project_dir))
+        self.assertEqual(_decision(result), "deny")
+        reason = _reason(result)
+        self.assertEqual(reason.count(prior), 3, reason)
+        self.assertEqual(reason.count(same), 3, reason)
+        self.assertLess(len(reason.encode("utf-8")), 8192)
+        # 固定の値は出さない (起動時の env の値)
+        self.assertNotIn("a@example.com", reason)
+
+    def test_pin_hint_names_every_identity_env(self):
+        """固定の案内が、判定が固定を外す環境変数 (service の `IDENTITY_ENV_PREFIXES` / `IDENTITY_ENV_VARS`) を全部挙げている
+        (v0.37.4)。identity の変数を足したら、案内も一緒に直す。gcloud は Windows の集合 (`APPDATA`) も見る。"""
+        cases = [
+            ("aws", aws.PIN_HINT, aws.IDENTITY_ENV_PREFIXES, aws.IDENTITY_ENV_VARS),
+            ("firebase", firebase.PIN_HINT, firebase.IDENTITY_ENV_PREFIXES, firebase.IDENTITY_ENV_VARS),
+        ]
+        for rule in (cli_config.POSIX, cli_config.WINDOWS, None):
+            cases.append(
+                (f"gcloud-{rule}", gcloud.PIN_HINT, gcloud.IDENTITY_ENV_PREFIXES, gcloud._identity_env_vars(rule))
+            )
+        for service, hint, prefixes, names in cases:
+            self.assertTrue(prefixes or names, service)
+            for prefix in prefixes:
+                with self.subTest(service=service, prefix=prefix):
+                    self.assertIn(f"{prefix} で始まる環境変数", hint)
+            for name in names:
+                with self.subTest(service=service, name=name):
+                    self.assertIn(name, hint)
+
+    def test_skill_lists_the_causes_the_hint_names(self):
+        """project-accounts skill の「固定したのに deny される」が、案内の挙げる 4 つの原因を載せている (v0.37.4)。"""
+        skill = (Path(__file__).resolve().parents[3] / "skills" / "project-accounts" / "SKILL.md").read_text(encoding="utf-8")
+        start = skill.index("**固定したのに deny される**")
+        section = skill[start:start + 2000]
+        for cause in ("context option", "前置きの代入", "`AWS_*`", "起動時と違う値", "前段で", "`unset`", "`sudo` の後ろ"):
+            with self.subTest(cause=cause):
+                self.assertIn(cause, section)
 
     def test_gh_has_no_pinning_and_still_requires_a_key(self):
         self._write_accounts({"aws": "123456789012"})

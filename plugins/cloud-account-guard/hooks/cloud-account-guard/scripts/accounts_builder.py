@@ -157,7 +157,7 @@ _PKG_ROOT = _HERE.parent
 if str(_PKG_ROOT) not in sys.path:
     sys.path.insert(0, str(_PKG_ROOT))
 
-from core import auto_switch, mode, paths, shell_word, tiers  # noqa: E402
+from core import auto_switch, cli_config, mode, paths, shell_word, tiers  # noqa: E402
 from scripts import pin_env  # noqa: E402
 from services import ALL as SERVICES  # noqa: E402
 
@@ -366,10 +366,11 @@ def _hook_reads_instead(target: _Target, project_dir: str) -> Path | None:
 def _global_default_keys(global_path: Path) -> list[str]:
     """グローバル既定ファイルのトップレベルキー (読めない / 壊れていれば空)。"""
     try:
-        data = json.loads(global_path.read_text(encoding="utf-8"))
+        data = json.loads(cli_config.read_bounded_text(global_path))
     except (OSError, ValueError, RecursionError):
-        # ValueError は不正な JSON・UTF-8 でない (UnicodeDecodeError)・桁の多すぎる整数、
-        # RecursionError は入れ子が深すぎるファイル。hook は同じ扱いで deny する。
+        # ValueError は不正な JSON・UTF-8 でない (UnicodeDecodeError)・大きすぎる (FileTooLargeError。
+        # parse の前に弾く)・桁の多すぎる整数、RecursionError は入れ子が深すぎるファイル。
+        # hook は同じ扱いで deny する。
         return []
     if not isinstance(data, dict) or paths.nested_deeper_than(data, paths.MAX_ACCOUNTS_DEPTH):
         # hook は deny する深さのファイルも、読めないものとして扱う
@@ -502,11 +503,17 @@ def _load_existing(path: Path) -> dict[str, Any]:
     if not os.path.isfile(path):
         return {}
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(cli_config.read_bounded_text(path))
     except json.JSONDecodeError as e:
         raise _BuilderError(
             f"既存 {_p(path)} の JSON が不正です: {e.msg} (行 {e.lineno})。"
             "手動で修正してから再実行してください。"
+        )
+    except cli_config.FileTooLargeError:
+        # parse の前に弾く (Python 3.9 は桁の多い整数の parse が桁数の二乗の時間で止まる)。
+        raise _BuilderError(
+            f"既存 {_p(path)} は大きすぎます ({cli_config.MAX_FILE_BYTES // 1024} KiB を超えています)。"
+            "内容を確認し、手動で修正してから再実行してください。"
         )
     except (ValueError, RecursionError) as e:
         # UTF-8 でない (UnicodeDecodeError) / 桁の多すぎる整数 (ValueError) / 入れ子が深すぎる

@@ -15,6 +15,29 @@
 (更新判定のキーは各 plugin の `plugin.json` の `version`)、semver を振ると
 「plugin のバージョン」と混同されるため採っていません。
 
+## 2026-12-07
+
+### Changed
+
+- `scripts/check_skill_allowed_tools.py` の frontmatter の切り出しを、Claude Code の読み方 (CLI 2.1.337 の `claude plugin validate` の実測。skill の読み込みも同じ正規表現を使う) に揃えた。
+  先頭の `---` から最初に現れる `---` までを frontmatter とし、その `---` が単独の行でない形 (`---x`・`----`・`--- x`・値の途中の `---`) は、
+  以前は丸ごと skip されて `allowed-tools` が素通りしていたので、読んだうえでずれとして FAIL にする。
+  開きの `---` の後ろの空白は JavaScript の `\s` に合わせ (U+FEFF も空白として読む)、先頭の BOM は 1 つだけ落とす
+- 開きの `---` の後ろに `---` が 1 つも無い SKILL.md (`...` で終えて本文にも `---` が無い形・閉じ無し) は、skip せずに FAIL にする。
+  Claude Code は frontmatter として読まないので、name も description も `allowed-tools` も効かない壊れた skill になる。
+  `...` は閉じにならず、本文のどこかに `---` (水平線など) があれば Claude Code はそこまでを frontmatter として読むので、検査も同じ範囲を読む。
+  閉じの候補が無い入力では照合の前に判定し、長い入力で照合が二乗の時間になるのを避ける
+- 行頭に空白がある ` ---` は、Claude Code と同じく開きと読まない (以前は開きと読んでいた)。
+  現在の SKILL.md 20 件はすべて通る
+- 同じ検査で、検査が読めない形の frontmatter を `allowed-tools` の有無に関係なく FAIL にする。
+  検査が読めるのは、空行・コメント・字下げなしの `key: value` の行 (key は語か、それを引用符で囲んだもの)・最初の key の後ろの字下げした行・字下げなしの `- ` の行・閉じ括弧 (`]`・`}`) だけの行でできた frontmatter。
+  全部の key を字下げした形 (タブも)・flow mapping `{...}`・エスケープした key (`"allowed\x2dtools"`)・merge key `<<` の `allowed-tools` は、
+  Claude Code (CLI 2.1.337 の `claude plugin validate` の実測) が読むのに、以前の検査は読まずに PASS にしていた。
+  `...` の行と、語でない key (`x.y` など) も読める形に入れない。現在の SKILL.md 20 件はすべて通る
+- 同じ検査で、frontmatter に改行でない行区切り (VT・FF・U+001C〜U+001E・U+0085・U+2028・U+2029) があれば FAIL にする。
+  Python は行を分けるが YAML は分けないので、`# x<U+2028>name: s` の後ろに字下げした `allowed-tools` を書くと、
+  Claude Code (CLI 2.1.335〜2.1.337 の validate の実測) はトップレベルの key と読むのに、検査は値の続きとして PASS にしていた
+
 ## 2026-12-01
 
 ### Added

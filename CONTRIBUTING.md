@@ -59,7 +59,7 @@ make test       # 全 plugin と共有部品 (shared/) の unit test (= scripts/
 | `claude plugin validate plugins/<name>` | 各 plugin manifest のスキーマ |
 | `scripts/check_codex_manifest_version.py` | Codex 向け manifest がある plugin の version 一致 |
 | `scripts/check_marketplace_entry_sync.py` | entry と `plugin.json` の `description` / `keywords` 一致 |
-| `scripts/check_skill_allowed_tools.py` | skill の allowed-tools に Bash の `*` / 単独付与が無い |
+| `scripts/check_skill_allowed_tools.py` | skill の allowed-tools に Bash の `*` / 単独付与が無い (frontmatter は検査が読める形で書く。閉じていない・読めない形は allowed-tools が無くても FAIL) |
 | `scripts/check_shellread_sync.py` | plugin が持つ shellread のコピーが、正本 (`shared/shellread/shellread/`) と同じ |
 
 **warning もゼロに保ってください。** warning を許容すると本当の欠落 (version /

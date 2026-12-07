@@ -797,7 +797,8 @@ class TestGrepGlobSplitLikeCli(BaseGrep):
     def test_exclusion_pieces_do_not_deny(self):
         """``!`` で始まる片は ripgrep の除外で、検索対象を足さない (片としては判定しない)。
 
-        文字列全体の読み (0.36.8) は残すので、``!.env`` 単独と ``a.txt,!.env`` は 0.36.8 と同じ deny。
+        文字列全体の読みの deny も、除外の片だけで当たったものは外す (0.36.12。
+        ``!.env`` 単独と ``a.txt,!.env`` は 0.36.11 まで deny。``TestGrepGlobExclusionsOnly``)。
         """
         for glob, expected in (
             ("*.py,!.env", "ask"),
@@ -805,10 +806,12 @@ class TestGrepGlobSplitLikeCli(BaseGrep):
             ("*,!.env", "ask"),
             ("a.txt,!*.py", "ask"),
             ("README.md,!.env ", None),
-            ("!.env", "deny"),
-            ("a.txt,!.env", "deny"),
+            ("!.env", None),
+            ("a.txt,!.env", None),
             ("!.env,.env", "deny"),
             (".env,!.env", "deny"),
+            # 除外の片が単独では機密名でなく、連結でだけ当たる形は 0.36.11 と同じ deny
+            ("credentials,!x.json", "deny"),
             # 先頭でない ``!`` (文字クラスの否定) は除外ではないので、片として判定する
             ("*.py,.e[!x]v", "deny"),
         ):
@@ -855,6 +858,249 @@ class TestGrepGlobSplitLikeCli(BaseGrep):
                 r = self._grep({"pattern": "x", "glob": glob}, mode="auto")
                 self.assertTrue(output.is_allow(r))
                 self.assertTrue(output.additional_context_of(r))
+
+
+class TestGrepGlobExclusionsOnly(BaseGrep):
+    """除外の片だけで当たる、文字列全体の読みの deny を外す (0.36.12)。
+
+    ripgrep の ``--glob '!x'`` は x を検索から外す指定で、検索対象を足さない。0.36.11 までは
+    文字列全体を 1 つの名前として読む判定 (0.36.8 の読みの名残り) が ``!.env`` を ``*.env``
+    に当たる名前と読み、全 mode で deny にしていた (除外の案内も ``!!.env`` を勧めていた)。
+    全体の読みが deny で、片が全部除外のとき、または除外の片だけで当たるとき (除外の片の
+    どれかが単独で当たり、除外の片だけを残した文字列でも当たる) は、除外の片を除いた文字列で
+    読み直し、空なら名前として判定しない。それ以外の deny は 0.36.11 と同じ。
+    """
+
+    # (glob, (除外の片を除いた文字列, 除外の片だけを残した文字列))。``None`` は除外の片が無い
+    EXCLUSION_PARTS = (
+        ("a.txt", None),
+        (" a.txt , b ", None),
+        ("{a,!b}", None),
+        ("a!b", None),
+        ("!.env", ("", "!.env")),
+        (" !.env ", ("", "!.env")),
+        ("!.env,!x.pem", ("", "!.env,!x.pem")),
+        ("a.txt,!.env", ("a.txt", "!.env")),
+        ("!.env,a.txt", ("a.txt", "!.env")),
+        ("a,!x,b", ("a,b", "!x")),
+        ("a !x, b", ("a, b", "!x")),
+        (" !x , a ", ("a", "!x")),
+        ("credentials !x a.json", ("credentials a.json", "!x")),
+        ("a　!x", ("a", "!x")),
+        ("{a,!b},!c", ("{a,!b}", "!c")),
+        ("a,!x b !y,c", ("a b,c", "!x !y")),
+        # 前の片の終わりから探す (``aa`` の中の ``a`` を次の片と取り違えない)
+        ("aa,!a,a", ("aa,a", "!a")),
+        ("!a,aa,a", ("aa,a", "!a")),
+        ("!a,!aa,a", ("a", "!a,!aa")),
+    )
+
+    def test_exclusion_parts(self):
+        self.assertTrue(self.EXCLUSION_PARTS)
+        for glob, expected in self.EXCLUSION_PARTS:
+            with self.subTest(glob=glob):
+                pieces = grep_handler._split_like_cli(glob, windows=False)
+                self.assertEqual(grep_handler._exclusion_parts(glob, pieces), expected)
+
+    @unittest.skipIf(os.name == "nt", "POSIX の分け方 (``\\{`` をエスケープと読む)")
+    def test_reread_splits_like_the_piece_loop(self):
+        """読み直しは片の判定と同じ分け方を使う。
+
+        POSIX では ``a\\{b,!.env,c}`` の ``\\{`` はエスケープで、片は ``a\\{b`` /
+        ``!.env`` / ``c}`` (除外の片 ``!.env`` が単独で機密名)。読み直すと
+        ``a\\{b,c}`` で ask。Windows の分け方 (``\\,`` だけを 1 組と読む) では 1 片で
+        除外の片が無いので、それで読み直しを決めると全体の読み (``a\\!.env`` が
+        ``*.env`` に当たる) の deny が残る。
+        """
+        glob = "a\\{b,!.env,c}"
+        self.assertEqual(
+            grep_handler._split_like_cli(glob, windows=False), ["a\\{b", "!.env", "c}"]
+        )
+        self.assertEqual(grep_handler._split_like_cli(glob, windows=True), [glob])
+        self.assertEqual(_decision(self._grep({"pattern": "x", "glob": glob})), "ask")
+
+    # (glob, default の判定)。0.36.11 まではどれも全 mode で deny。片が全部除外か、
+    # 除外の片のどれかが単独で機密名に当たる
+    LOOSENED = (
+        ("!.env", None),
+        ("a.txt,!.env", None),
+        (" !.env", None),
+        ("!.env ", None),
+        ("a.txt !.env", None),
+        ("!.env,!x.pem", None),
+        ("!**/.env", None),
+        ("!sub/.env", None),
+        ("a.txt,!sub/.env", None),
+        ("!x.pem", None),
+        ("!!.env", None),
+        ("!{.env,a}", None),
+        ("!x.secret,a", None),
+        ("rsa !x.key", None),
+        # 除外の片が 2 つ以上で、単独で当たるのがそのうちの 1 つだけでも読み直す (any)。
+        # 先頭の除外の片 (``!node_modules``) は単独では当たらない
+        ("a.txt,!node_modules,!.env", None),
+        ("*.py,!node_modules,!sub/.env", "ask"),
+        # 片が全部除外なら、除外の片だけの文字列が当たらなくても名前として判定しない
+        # (末尾の区切りで ``!*.example`` の除外が外れ、全体は ``*.secret*`` に当たる)
+        ("!x.secret,!a.example,", None),
+        # 残りの片が ask の形は ask (auto で allow)。``*.py`` 単独と同じ
+        ("*.py,!sub/.env", "ask"),
+    )
+
+    def test_exclusion_only_matches_are_not_judged_as_names(self):
+        """DoD: ``!.env`` 単独と ``a.txt,!.env`` が deny にならない。
+
+        rg 16.0.0 の実測で、``--glob '!.env'`` と ``--glob a.txt --glob '!.env'`` は
+        ``.env`` を返さない (``--hidden`` の有無・``.gitignore`` の有無の 4 通り)。
+        """
+        self.assertTrue(self.LOOSENED)
+        for glob, default in self.LOOSENED:
+            with self.subTest(glob=glob):
+                self.assertEqual(_decision(self._grep({"pattern": "x", "glob": glob})), default)
+                for mode in ("auto", "bypassPermissions"):
+                    self.assertTrue(
+                        output.is_allow(self._grep({"pattern": "x", "glob": glob}, mode=mode))
+                    )
+
+    def test_globs_of_exclusions_only_never_deny(self):
+        """片が全部除外の glob は、どの組み合わせでも deny にならない。"""
+        excl = ("!.env", "!*.env", "!.env*", "!**/.env", "!x.pem", "!id_rsa", "!.npmrc",
+                "!credentials.json", "!x.secret", "!*", "!", "!!.env", "!{.env,a}", "!\\.env")
+        seps = (",", " ", ", ", ",,", "　")
+        globs = list(excl)
+        globs += [a + sep + b for a in excl for b in excl for sep in seps]
+        for glob in globs:
+            with self.subTest(glob=glob):
+                self.assertNotEqual(
+                    _decision(self._grep({"pattern": "x", "glob": glob}, mode="bypassPermissions")),
+                    "deny",
+                )
+
+    def test_rule_matching_everything_does_not_judge_the_empty_rest(self):
+        """除外の片を除くと空になる glob は、利用者の rule が何でも名前として判定しない。
+
+        空の文字列を判定に掛けると、``*`` のような rule が当たって deny に倒れる。
+        """
+        local = Path(self.home) / ".claude" / "sensitive-files-guardrail"
+        local.mkdir(parents=True)
+        (local / "patterns.local.txt").write_text("*\n")
+        self.assertEqual(_decision(self._grep({"pattern": "x", "glob": "README.md"})), "deny")
+        for glob in ("!.env", " !x , !y "):
+            with self.subTest(glob=glob):
+                self.assertTrue(output.is_allow(self._grep({"pattern": "x", "glob": glob})))
+
+    # (glob, deny の文面が名指す形)。除外の片だけで当たる形でも、除外の片を除いた全体の
+    # 読みが当たるなら deny のまま (文面は除いた後の形)
+    KEPT = (
+        ("credentials,!x.pem,a.json", "credentials,a.json"),
+        ("credentials !x.key a.json", "credentials a.json"),
+        ("!x.secret,credentials,a.json", "credentials,a.json"),
+        # 片が当たる形は 0.36.11 と同じ
+        ("!.env,.env", ".env"),
+    )
+
+    def test_whole_reading_without_the_exclusions_is_kept(self):
+        self.assertTrue(self.KEPT)
+        for glob, target in self.KEPT:
+            for mode in ("default", "auto"):
+                with self.subTest(glob=glob, mode=mode):
+                    r = self._grep({"pattern": "x", "glob": glob}, mode=mode)
+                    self.assertEqual(_decision(r), "deny")
+                    self.assertIn(f"matched_target: {target}\n", _reason(r))
+
+    # 除外の片だけでは当たらない形。読み直さず、判定も文面 (書いたままの glob を名指す)
+    # も 0.36.11 と同じ deny
+    NOT_REREAD = (
+        # 除外の片を単独で読んでも機密名でない。除外でない片との連結でだけ当たる
+        # (``credentials*.json`` / ``service-account*.json``)
+        "credentials,!x.json",
+        "credentials,!credentials.json",
+        "service-account,!x.json",
+        "credentials,!x,a.json",
+        "credentials !x a.json",
+        # 全体の末尾が ``.example`` でなくなり、``!*.example`` の除外が外れて ``.env.*`` に当たる
+        ".env.example,!node_modules",
+        ".env.example !.git",
+        # 片は ``!{.env`` と ``}``。全体は ``{.env, }`` を展開して ``!.env`` に当たる
+        "!{.env, }",
+        # 機密名の除外の片 (``!x.pem``) はあるが、除外の片だけの文字列 (``!x.pem,!x.json`` /
+        # ``!x.pem,!a``) は当たらない。全体の deny は上と同じ連結で起きている
+        "credentials,!x.pem,!x.json",
+        ".env.example,!x.pem,!a",
+    )
+
+    def test_deny_made_by_joining_with_other_pieces_is_kept(self):
+        self.assertTrue(self.NOT_REREAD)
+        for glob in self.NOT_REREAD:
+            for mode in ("default", "auto"):
+                with self.subTest(glob=glob, mode=mode):
+                    r = self._grep({"pattern": "x", "glob": glob}, mode=mode)
+                    self.assertEqual(_decision(r), "deny")
+                    self.assertIn(f"matched_target: {glob}\n", _reason(r))
+
+    def test_exclusions_only_string_without_a_sensitive_piece_is_kept(self):
+        """除外の片だけの文字列が当たっても、単独で機密名に当たる除外の片が無ければ読み直さない。
+
+        利用者の rule ``*.bak,!tmp`` は ``!x.bak,!tmp`` に当たるが、``!x.bak`` と ``!tmp`` の
+        どちらも単独では当たらない。緩めるのは、片が全部除外のときと、除外の片が単独で
+        機密名に当たるときだけ。
+        """
+        local = Path(self.home) / ".claude" / "sensitive-files-guardrail"
+        local.mkdir(parents=True)
+        (local / "patterns.local.txt").write_text("*.bak,!tmp\n")
+        glob = "notes.txt,!x.bak,!tmp"
+        r = self._grep({"pattern": "x", "glob": glob})
+        self.assertEqual(_decision(r), "deny")
+        self.assertIn(f"matched_target: {glob}\n", _reason(r))
+        # 片が全部除外なら、同じ rule でも名前として判定しない
+        self.assertTrue(output.is_allow(self._grep({"pattern": "x", "glob": "!x.bak,!tmp"})))
+
+    def test_uncertain_path_with_an_exclusion_only_glob_is_the_path_verdict(self):
+        """path が symlink で判定できないとき、除外の片だけで当たる glob は path 単独と同じ。
+
+        0.36.11 は deny。ripgrep は明示したファイルに ``--glob`` の除外を当てないので、
+        0.36.11 の deny は除外の片を名前として読んだ結果だった。除外でない片との連結で
+        当たる形は 0.36.11 と同じ deny。
+        """
+        target = Path(self.tmp) / "real.txt"
+        target.write_text("JWT_SECRET=dummy\n")
+        os.symlink(target, Path(self.tmp) / "link.env")
+        alone = {
+            mode: _decision(self._grep({"pattern": "x", "path": "link.env"}, mode=mode))
+            for mode in ("default", "auto", "bypassPermissions")
+        }
+        self.assertEqual(alone, {"default": "ask", "auto": "ask", "bypassPermissions": "deny"})
+        for glob in ("!.env", "a.txt,!.env"):
+            for mode, expected in alone.items():
+                with self.subTest(glob=glob, mode=mode):
+                    r = self._grep(
+                        {"pattern": "x", "path": "link.env", "glob": glob}, mode=mode
+                    )
+                    self.assertEqual(_decision(r), expected)
+        r = self._grep({"pattern": "x", "path": "link.env", "glob": "credentials,!x.json"})
+        self.assertEqual(_decision(r), "deny")
+        self.assertIn("matched_target: credentials,!x.json\n", _reason(r))
+
+    def test_exclude_hint_does_not_recommend_double_bang(self):
+        """DoD: 除外の案内が ``!!`` を勧めない。案内どおりに足すと外れる。
+
+        0.36.11 は ``!x.secret,credentials,a.json`` で ``!!x.secret,credentials,a.json`` を
+        勧めていた (``!`` で始まる文字列全体を名指していた)。
+        """
+        glob = "!x.secret,credentials,a.json"
+        reason = _reason(self._grep({"pattern": "x", "glob": glob}))
+        self.assertNotIn("`!!", reason)
+        self.assertIn("`!credentials,a.json`", reason)
+        local = Path(self.home) / ".claude" / "sensitive-files-guardrail"
+        local.mkdir(parents=True)
+        (local / "patterns.local.txt").write_text("!credentials,a.json\n")
+        self.assertTrue(output.is_allow(self._grep({"pattern": "x", "glob": glob})))
+
+    def test_whole_reading_pause_is_kept(self):
+        """全体の読みが ask の形は 0.36.11 と同じ ask (deny だけを外す。チケットの決定の範囲)。"""
+        for glob in ("!*.py", "a.txt,!*.py", "!.env*", "!*"):
+            with self.subTest(glob=glob):
+                self.assertEqual(_decision(self._grep({"pattern": "x", "glob": glob})), "ask")
 
 
 class TestGrepGlobEscapes(BaseGrep):

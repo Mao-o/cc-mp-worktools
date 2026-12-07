@@ -395,6 +395,24 @@ path 形を既定に、basename 形を併記して案内する。
   `!` で始まる片は ripgrep の除外なので、片としては判定しない。Claude Code は片ごとに
   `--glob` を ripgrep に渡し、明示した `--glob` は `.gitignore` を上書きする。gitignore 済みの `.env` は、リポジトリの root の走査では返らないが、
   この形では返っていた
+- 除外の指定だけの `glob` (`!.env`) と、除外の片だけで機密名に当たる `glob`
+  (`a.txt,!.env`。除外の片 `!.env` が単独で機密名に当たる) は deny しない (0.36.12。
+  0.36.11 までは全 mode で deny し、除外の案内も `!!.env` を勧めていた)。ripgrep の
+  `--glob '!.env'` は `.env` を検索から外す指定で、`.env` を返さない (rg 16.0.0 で実測)。
+  除外の指定だけの `glob` の検索対象は、`glob` の無い Grep (ディレクトリ走査) から除外した
+  名前を引いたもので、`.env.local` / `.envrc` / `credentials.json` などはディレクトリ走査と
+  同じく返る (ディレクトリ走査は allow。下の「`ask` を作らないのはディレクトリ走査だけ」)。
+  外したのは deny だけで、ask の形は変えない (`*.py,!.env` / `!*.py` は 0.36.11 と同じ ask)。
+  次の形は deny のまま:
+  - 除外の片を単独で読んでも機密名に当たらず、除外でない片との連結でだけ当たる形
+    (`credentials,!x.json` が `credentials*.json` に、`.env.example,!node_modules` が
+    末尾の `.example` を失って `.env.*` に当たる)。除外の片の無い `credentials,x.json` /
+    `.env.example,a.txt` と同じ扱いで、判定も文面も 0.36.11 と同じ
+  - 機密名の除外の片はあるが、除外の片だけを並べた文字列では当たらない形
+    (`credentials,!x.pem,!x.json`。全体の deny は上と同じ連結で起きている)。判定も文面も
+    0.36.11 と同じ
+  - 除外の片だけで当たる形でも、除外の片を除いた全体の読みが当たる形
+    (`credentials,!x.pem,a.json` → `credentials,a.json`)。文面は除いた後の形を名指す
 - 片は ripgrep と同じくバックスラッシュのエスケープを解いた形でも判定する (0.36.10。
   macOS / Linux のみ): ripgrep は `\.npmrc` / `.np\mrc` を `.npmrc` と、`*\.env` を
   `*.env` と読むので、それぞれと同じ deny。ワイルドカード・波括弧・文字クラスの記号の

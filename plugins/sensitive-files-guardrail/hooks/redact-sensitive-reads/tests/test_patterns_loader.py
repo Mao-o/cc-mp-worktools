@@ -20,7 +20,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from _testutil import FIXTURES, checker_dir_on_path  # noqa: F401
+from _testutil import FIXTURES, checker_dir_on_path, skip_if_git_dir_above  # noqa: F401
 
 
 class BaseWithIsolatedHome(unittest.TestCase):
@@ -323,6 +323,7 @@ class TestResolveProjectKey(BaseWithIsolatedHome):
 
     def test_no_git_dir_found_returns_none(self):
         from _shared.patterns import _resolve_project_key
+        skip_if_git_dir_above(self, self.tmp)
         lone = Path(self.tmp) / "lonely"
         lone.mkdir()
         self.assertIsNone(_resolve_project_key(str(lone)))

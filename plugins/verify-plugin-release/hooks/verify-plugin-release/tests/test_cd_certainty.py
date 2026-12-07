@@ -800,6 +800,13 @@ class RealShellTest(unittest.TestCase):
     """読みが実際の $PWD と合うことを、手元のシェルで確かめる。"""
 
     def setUp(self):
+        # 読み (in-process) は外側の CDPATH を見て、相対の cd を「行き先が決まらない」にする。実シェル側の env は
+        # `ran_batch` が明示して組むので、ここで外すのは読みの側だけ
+        env = mock.patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        for name in _testutil.HOOK_ENV_DROP:
+            os.environ.pop(name, None)
         self._tmp = tempfile.TemporaryDirectory()
         self.top = Path(os.path.realpath(self._tmp.name))
         self.fake = self.top / "fake"

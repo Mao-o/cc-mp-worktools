@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.2.2
+
+- 同梱の `loopctl.py`: 外部コマンドに期限を付けた。`integrate` は `merge.lock` を持ったまま git と検査を流すので、どれかが終わらないと
+  ロックが外れず、以後の `integrate` が BUSY (exit 6) を返し続けていた
+  - `sh()` が `timeout` (秒) を受け、過ぎたら子を process group ごと止めて終了コード 124 で返す (`check` ありなら失敗で終える)。
+    孫 process が pipe を持ったまま残って読み取りが終わらない形も止める
+  - 既定: git 1 回あたり 300 秒 (`GIT_TIMEOUT`)、検査の unittest と script は 1 本あたり 1800 秒 (`CHECK_TIMEOUT`)。プロジェクトの suite に合わせて直す
+  - 検査の期限切れは exit 4 (ログに TIMEOUT)、git の期限切れは exit 2。main への push の期限切れは届いたか分からないので、再試行せず exit 5。
+    いずれもロックを外して終わるので、次の `integrate` は BUSY にならない
+  - `ci-wait` の `gh run watch` は長さが決まらないので、期限を付けない
+- `references/parallel-lane-loop.md`: BUSY が続くときの持ち主の探し方 (`lsof` でロックファイルを指す。書き込みで開いたロックも、
+  読み取りで開き直したロックも pid が出る) と、持ち主が終わるのを待ってファイルを消さないことを書いた。外部コマンドの期限の節も足した。
+  `loopctl.py` の BUSY の文は変えない (定常の動作なので、毎 tick の文に調べ方を出さない)
+- テスト: 終わらない検査 (孫 process つき)・plugin の tests・push・worktree 作成・merge が期限で止まり、ロックが外れて次の `integrate` が通ることを見る
+
 ## 0.2.1
 
 テスト整理 (挙動の変更なし)。製品コードは変えていない。

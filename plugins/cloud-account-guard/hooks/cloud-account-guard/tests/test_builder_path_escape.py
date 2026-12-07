@@ -24,7 +24,7 @@ from unittest import mock
 
 import _testutil  # noqa: F401
 
-from core import paths, shell_word  # noqa: E402
+from core import cli_config, paths, shell_word  # noqa: E402
 from scripts import accounts_builder as builder  # noqa: E402
 from scripts import pin_env  # noqa: E402
 
@@ -296,14 +296,14 @@ class TestLoadExisting(_Base):
 
     def test_unreadable_file_carries_the_os_error(self):
         path = self._write(self.project, _ACCOUNTS_REL, {"github": "u"}).resolve()
-        real_read_text = Path.read_text
+        real_read = cli_config.read_bounded_text
 
-        def read_text(p, *args, **kwargs):
+        def read_bounded_text(p, *args, **kwargs):
             if p == path:
                 raise OSError(_OS_MESSAGE)
-            return real_read_text(p, *args, **kwargs)
+            return real_read(p, *args, **kwargs)
 
-        with mock.patch.object(Path, "read_text", read_text):
+        with mock.patch.object(cli_config, "read_bounded_text", read_bounded_text):
             _out, err = self._check(["set", "--service", "aws", "--value", "111", "--commit"], code=1)
         self.assertIn("読み込みに失敗しました", err)
         self.assertIn(_OS_ESCAPED, err)

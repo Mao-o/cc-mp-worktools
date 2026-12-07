@@ -193,7 +193,11 @@ class TestWorktreeRoot(GitScanTestCase):
     def test_outside_repo_returns_none(self):
         outside = os.path.join(self._tmp.name, "plain")
         os.makedirs(outside)
-        self.assertIsNone(gitscan.worktree_root(outside))
+        # TMPDIR が git repo の中にあると、git は一時ディレクトリの親へ辿って repo を見つける。
+        # 一時ディレクトリより上は探させない (ceiling 自体は探索の対象に入らない)
+        ceiling = os.path.realpath(self._tmp.name)
+        with mock.patch.dict(os.environ, {"GIT_CEILING_DIRECTORIES": ceiling}):
+            self.assertIsNone(gitscan.worktree_root(outside))
 
 
 class TestToRelative(GitScanTestCase):
