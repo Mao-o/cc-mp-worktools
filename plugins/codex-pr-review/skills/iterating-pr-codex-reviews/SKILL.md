@@ -74,6 +74,12 @@ HOOK="${CLAUDE_PLUGIN_ROOT}/scripts"
 "$HOOK/pr-commit-safe.sh" /tmp/r4_commit.txt
 ```
 
+サマリのファイルのパスを渡すときは、先に `Write` でファイルを作る。パスに見える引数 (空白も改行も
+含まない 1 語で、`/`・`~`・`./`・`../` で始まる、または `.md` / `.txt` / `.markdown` で終わる) なのに
+ファイルが無いと、`pr-codex-trigger.sh` は何も投稿せずに exit 2 で止まる (パスの文字列を PR に投稿しない)。
+その場合はファイルを作り直してから打ち直す。空白を含む引数 (`/simplify の指摘に対応` など) は本文として
+投稿するので、空白を含むパスは渡さない。
+
 `allowed-tools` の `Bash` を完全一致の `Bash(<コマンド>)` に絞らず単独で付与しているのは、この skill が打つコマンドのどれにも呼び出しごとに変わる引数が付き、事前に列挙できないため (絞ると、寝かせている間の状態確認や往復ごとの commit・再 trigger が確認待ちで止まる):
 
 - 同梱スクリプトは引数を必須にしている: `pr-codex-status.sh` は PR 番号 (と任意の since)、`pr-codex-trigger.sh` は PR 番号 (と任意のサマリの本文かファイルパス)、`pr-commit-safe.sh` は commit message のファイルパス
@@ -89,7 +95,9 @@ Codex の挙動を見落とすミスを防ぐため、ad-hoc polling より `pr-
 
 手順:
 
-1. `gh pr ready <N>` で draft → ready (Codex auto review が trigger される)
+1. `gh pr ready <N>` で draft → ready (Codex auto review が trigger される)。draft のうちに commit を
+   足したなら、ready にした後に `pr-codex-trigger.sh <N>` で依頼を出す (しないと 👍 だけでは `STALE`
+   のまま。理由は「verdict の読み方」)
 2. `pr-codex-status.sh <N>` で全 surface (reviews / inline comments /
    PR body / issue comments / review comments のリアクション) を 1 コマンドで集計
 3. 👍 reaction が PR/issue/review いずれかに付き、新 review/comment 無し →
@@ -113,15 +121,34 @@ PR 作成以降) の Codex connector の応答だけで決まる。PR 本文の 
 |---|---|---|
 | `ERROR` | Codex がエラー・利用上限・環境未設定を返した | 内容を確認して再 trigger (利用上限なら回復待ち) |
 | `STALE` | 最新の review 依頼より後に commit を push した (最新 head への review も無い) | `pr-codex-trigger.sh` で再 trigger |
-
-依頼時の head は `pr-codex-trigger.sh` がサマリに `<!-- codex-review-head: <sha> -->` として書き添える
-(サマリが無ければ SHA だけの短いコメントを投稿する)。手で `@codex review` を投稿すると書き添えが
-残らず、STALE の判定は commit の日時頼みになる (前に作った commit を後から push すると見逃す)。
-再 trigger は必ずスクリプト経由で行う。
-| `REVIEWED` | 最新サイクルの review がある | inline 指摘を読んで対応 |
+| `REVIEWED` | 最新サイクルの review がある。または最新の依頼は 👍 だが、依頼時より前の head への review が最新の依頼の後に届いた | inline 指摘を読んで対応 |
 | `PASSED` | 👍 のみ | CI を確認してマージ判断 |
 | `PROCESSING` | 👀 のみ | 待機 |
 | `NO REACTION` | まだ何も無い | 待機 (長く続けば trigger を確認) |
+
+何を最新のサイクルの応答と数えるか:
+
+- 👍 / 👀 は、最新の `@codex review` コメントに Codex の reaction があれば、それだけで判定する。
+  まだ無ければ、最新の trigger より後のコメントと inline 指摘に、trigger より後に付いたものを数える。
+  PR 本文の reaction は、trigger が無い (初回の自動レビュー) ときだけ数える
+- 前の `@codex review` への 👍 と、依頼時より前の head への review は、最新の trigger より後に届いても
+  最新の依頼の結果とは数えない。Codex の応答 (5〜15 分) を待たずに次の修正を push して再 trigger
+  すると、前の依頼の結果が後から届く。最新の依頼が 👀 の間は `PROCESSING` のまま
+- 依頼時の head は `pr-codex-trigger.sh` がサマリに `<!-- codex-review-head: <sha> -->` として書き添える
+  (サマリが無ければ SHA だけの短いコメントを投稿する)。書き添えは最新のサイクル (1 つ前の trigger より後、
+  最新の trigger より前) の中だけを見る。手で `@codex review` を投稿すると書き添えが残らず、STALE の判定は
+  commit の日時頼みになる (前に作った commit を後から push すると見逃す)。再 trigger は必ずスクリプト経由で行う
+- 書き添えが無く commit の日時で判定したときは、`latest cycle:` の行の末尾に
+  `依頼時の head 不明: commit 日時で判定` と出る。head の commit 日時も取れないときは `STALE` と出す
+- trigger が無いときの STALE の基準は PR を作った時刻。draft で作って commit を足してから ready に
+  した PR は、Codex の 👍 だけでは `STALE` のままになる (ready の前に足した commit と、ready の後に
+  push した commit を commit の日時では区別できない)。ready にした後に `pr-codex-trigger.sh` で依頼を
+  出す。依頼時の head が書き添えられ、その head への 👍 で `PASSED` になる
+
+判定が拠っている仮定 (本物の GitHub / Codex では確かめておらず、テストの fixture で置いている):
+Codex は処理した `@codex review` コメントに 👀 / 👍 を付ける、issue comment の id は投稿順に増える、
+API の時刻は `Z` 付きの ISO 8601。迷う形は `PASSED` を出さない側 (`PROCESSING` / `STALE` / `REVIEWED`)
+に倒してある。例外は書き添えの無い依頼で、commit の日時で代用する (上の `latest cycle:` の表示)。
 
 ### Codex がエラーを返した場合
 
@@ -208,6 +235,8 @@ hook の検査対象外なので block を回避できる。
 - [ ] `gh pr checks <N>` SUCCESS
 - [ ] `gh pr view <N> --json mergeable,mergeStateStatus` で `MERGEABLE` / `CLEAN`
 - [ ] `pr-codex-status.sh <N>` の `Codex verdict` が `PASSED` (最新サイクルで 👍、新しい review なし)
+- [ ] `latest cycle:` の行に `依頼時の head 不明: commit 日時で判定` が出ている `PASSED` は、依頼の後に
+      push していないことを自分で確かめる (心当たりがあれば `pr-codex-trigger.sh` で依頼を出し直す)
 
 マージ:
 ```bash
