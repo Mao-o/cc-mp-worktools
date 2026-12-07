@@ -35,6 +35,11 @@ from language import is_vague_filename
 # これらの記号だけを弾けば分離できる。Go の ``interface{}`` / ``struct{}``
 # (型リテラル) は ``{`` が続くのでこの否定先読みには掛からず、従来どおり
 # 数える。
+#
+# 1 の ``?`` の前後の空白は ``\s*(?:\?\s*)?`` と書く。0.6.7 までの
+# ``\s*\??\s*`` は ``?`` の無い行で ``\s*`` が 2 つ並び、キーワードの後ろに
+# 空白が長く続く行で照合の時間が空白の長さの 2 乗になった (空白 70,000 個の
+# 1 行で hook の時間切れの 5 秒を超える)。当たる字面は同じ。
 _DEF_KEYWORDS_RE = re.compile(
     r"^\s*"
     r"(?:export\s+(?:default\s+)?)?"
@@ -43,7 +48,7 @@ _DEF_KEYWORDS_RE = re.compile(
     r"(?:pub(?:\([^)]*\))?\s+)?"  # Rust: pub / pub(crate)
     r"(?:async\s+)?"
     r"(?:def|class|function|func|fn|fun|interface|struct|enum|trait|impl|type|object)"
-    r"\b(?!\s*\??\s*:)(?!\s*[.(\[])"
+    r"\b(?!\s*(?:\?\s*)?:)(?!\s*[.(\[])"
 )
 
 # Go のレシーバ付きメソッド宣言 (``func (s *Server) Handle(``)。上の否定先読み
@@ -735,6 +740,8 @@ def _is_wrapped_arrow_def(
     文字列・コメントの中の括弧も数える (言語を受け取らない近似)。仮引数の
     既定値に ``')'`` / ``'}'`` のような文字列があると閉じ括弧の位置を誤るが、
     誤った位置は行頭にならないか ``=>`` が続かないので、数えない側に倒れる。
+    例外は複数行のテンプレートリテラルの中の閉じ括弧で、その行頭に ``) =>`` /
+    ``}) =>`` があると、式を定義に数えうる。
     """
     opened = _WRAPPED_ARROW_OPEN_RE.match(lines[index])
     if opened is None:

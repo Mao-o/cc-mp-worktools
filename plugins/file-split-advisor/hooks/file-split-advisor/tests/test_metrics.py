@@ -540,12 +540,14 @@ class TestHuggedObjectParameterArrows(unittest.TestCase):
 
 
 class TestArrowPatternsAreLinear(unittest.TestCase):
-    """矢印の判定が、長い空白の続く行で空白の長さの 2 乗の時間にならない (0.6.8)。
+    """定義の判定が、長い空白の続く行で空白の長さの 2 乗の時間にならない (0.6.8)。
 
     戻り型注釈の字面は空白も含むので、注釈の後ろにも ``\\s*`` を置く書き方
     (0.6.7 まで) では、``=>`` の無い行の照合が 2 乗になった (空白 8,000 個で
-    0.04 秒、2MB の行なら推定 40 分)。hook の時間切れは 5 秒。線形なら下の幅で
-    1 ミリ秒前後、2 乗なら数秒かかる。
+    0.04 秒、2MB の行なら推定 40 分)。定義キーワードの直後の否定先読み
+    (``\\s*\\??\\s*:``) も、``?`` の無い行で ``\\s*`` が 2 つ並んで同じ 2 乗に
+    なった。hook の時間切れは 5 秒。線形なら下の幅で 1 ミリ秒前後、2 乗なら
+    数秒かかる。
     """
 
     WIDTH = 60_000
@@ -569,6 +571,46 @@ class TestArrowPatternsAreLinear(unittest.TestCase):
                 elapsed = time.perf_counter() - start
                 self.assertEqual(count, 0)
                 self.assertLess(elapsed, self.BUDGET_SECONDS)
+
+    def test_long_whitespace_after_a_def_keyword(self):
+        # 定義キーワードの後ろに空白が長く続き、``:`` の無い行。どれも定義として
+        # 数える行なので、上の ``count == 0`` の表には混ぜない。
+        pad = " " * self.WIDTH
+        cases = {
+            "class": ["class" + pad],
+            "type": ["type" + pad],
+            "def": ["def" + pad],
+            "function then a name": ["function" + pad + "x"],
+            "class with tabs": ["class" + "\t" * self.WIDTH],
+            "export type then a name": ["export type" + pad + "x"],
+        }
+        for label, lines in cases.items():
+            with self.subTest(label):
+                start = time.perf_counter()
+                count = metrics._count_defs_generic(lines)
+                elapsed = time.perf_counter() - start
+                self.assertEqual(count, 1)
+                self.assertLess(elapsed, self.BUDGET_SECONDS)
+
+    def test_property_names_stay_excluded_after_long_whitespace(self):
+        # 否定先読みを書き換えても、``:`` / ``?:`` が続くプロパティ名は数えない
+        # (空白が ``?`` の前・後・両方にある形と、空白の無い形)。
+        pad = " " * 50
+        cases = {
+            "colon": ("type" + pad + ": string;", 0),
+            "space before and after the question mark": (
+                "type" + pad + "?" + pad + ": string;",
+                0,
+            ),
+            "space before the question mark": ("type" + pad + "?: string;", 0),
+            "space after the question mark": ("enum?" + pad + ": string[];", 0),
+            "no space": ("class?: string;", 0),
+            "declaration": ("type Foo = string;", 1),
+            "question mark without a colon": ("type" + pad + "?", 1),
+        }
+        for label, (line, expected) in cases.items():
+            with self.subTest(label):
+                self.assertEqual(metrics._count_defs_generic([line]), expected)
 
 
 class TestImportCategories(unittest.TestCase):
