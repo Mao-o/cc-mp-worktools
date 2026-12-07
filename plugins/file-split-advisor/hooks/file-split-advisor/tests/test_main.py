@@ -269,6 +269,34 @@ class TestExtractionReachesReviewTier(BaseMainTest):
         self.assertIn("判定: review", text)
         self.assertIn("import カテゴリ多様性 4種", text)
 
+    def test_wrapped_arrow_functions_raise_the_def_count_signal(self):
+        # 0.6.7: 仮引数を折り返したアロー関数 22 個・約 330 行の .ts
+        # (ts の review = 300)。旧版は def_count=0 で無出力だった。
+        lines = ["import { D1Database } from '@cloudflare/workers-types';", ""]
+        for i in range(22):
+            lines += [
+                f"export const op{i} = async (",
+                "  db: D1Database,",
+                "  id: number,",
+                "): Promise<number> => {",
+                f"  if (id > {i}) {{",
+                "    return id;",
+                "  }",
+                f"  const v = await db.prepare('select {i}').first();",
+                "  return Number(v);",
+                "};",
+                "",
+                "",
+                "",
+                "",
+                "",
+            ]
+        path = self._write("ops.ts", "\n".join(lines) + "\n")
+        out, _ = _run_main(self._envelope(path, tool_name="Write"))
+        text = self._context(out)
+        self.assertIn("判定: review", text)
+        self.assertIn("定義数 22", text)
+
 
 class TestNonCodeFiles(BaseMainTest):
     """0.2.0: 拡張子 allowlist に無いファイルは判定対象外。"""

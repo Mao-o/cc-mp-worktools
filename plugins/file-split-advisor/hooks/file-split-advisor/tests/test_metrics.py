@@ -7,6 +7,7 @@ import unittest
 import warnings
 from dataclasses import dataclass
 from pathlib import Path
+from unittest import mock
 
 import _testutil  # noqa: F401
 
@@ -291,6 +292,134 @@ class TestGoReceiverMethods(unittest.TestCase):
         lines = ["func (s *Server) Use(fn Handler) {", "}", ""]
         defs = metrics._top_level_defs_generic(lines)
         self.assertEqual([d.name for d in defs], ["Use"])
+
+
+class TestWrappedArrowFunctions(unittest.TestCase):
+    """0.6.7: 仮引数を折り返したアロー関数を定義に数える。
+
+    旧版は仮引数の括弧が 1 行の中で閉じることを求め、Prettier が折り返した
+    ``export const f = async (\\n  db,\\n): T => {`` を 1 件も数えなかった。
+    """
+
+    def _defs(self, text: str) -> int:
+        return metrics.compute(_loaded(text), "typescript", Path("/repo/ops.ts")).def_count
+
+    def test_wrapped_forms_are_counted(self):
+        cases = {
+            "async with return type": (
+                "export const f = async (\n  db: D1Database,\n  id: number,\n"
+                "): Promise<number> => {\n};\n"
+            ),
+            "plain": "const f = (\n  a,\n  b,\n) => a + b;\n",
+            "let": "let f = (\n  a: string,\n) => {\n};\n",
+            "var": "var f = (\n  a,\n) => a;\n",
+            "typed variable": "export const h: Handler = async (\n  req,\n  res,\n) => {\n};\n",
+            "generic": "export const id = <T,>(\n  x: T,\n): T => x;\n",
+            "function type parameter": (
+                "export const run = (\n  cb: (x: number) => void,\n): void => {\n};\n"
+            ),
+            "wrapped function type parameter": (
+                "export const run = (\n  cb: (\n    x: number,\n  ) => void,\n): void => {\n};\n"
+            ),
+            "no parameters": "export const f = async (\n): Promise<void> => {\n};\n",
+            "trailing spaces after the paren": "const f = (  \n  a,\n) => a;\n",
+            "no space before the arrow": "const f = (\n  a,\n)=> a;\n",
+            "generic return type": (
+                "export const f = (\n  a: string,\n): Record<string, number> => ({});\n"
+            ),
+        }
+        for label, text in cases.items():
+            with self.subTest(label):
+                self.assertEqual(self._defs(text), 1)
+
+    def test_expressions_and_unsupported_forms_are_not_counted(self):
+        # 数えすぎを足さない (床テスト)。曖昧な形は数えない側に倒す。
+        cases = {
+            "parenthesized expression": "const total = (\n  a + b\n) * 2;\n",
+            "expression then an unrelated arrow": (
+                "const x = (\n  1\n);\nitems.map((\n  item\n) => item.id);\n"
+            ),
+            "call": "const cb = useCallback(\n  () => {},\n  [],\n);\n",
+            # 対応する閉じ括弧の後ろは見ない (後ろにある別の `) =>` で数えない)
+            "ternary between arrows": "const pick = (\n  isProd\n) ? (\n  req\n) => prod(req) : dev;\n",
+            "jsx": "const el = (\n  <div>\n    {items.map((i) => i)}\n  </div>\n);\n",
+            "object return type": "export const f = (\n  a: string,\n): { a: number } => ({ a: 1 });\n",
+            "function return type": (
+                "export const f = (\n  a: string,\n): ((x: number) => void) => () => {};\n"
+            ),
+            "close after content on the same line": "export const f = (\n  a) => a;\n",
+            "close after a nested type on the same line": (
+                "export const f = (\n  cb: (\n  ) => void) => cb;\n"
+            ),
+            "unterminated": "export const f = (\n  a,\n  b,\n",
+            "string with a paren in a default value": (
+                "export const f = (\n  a = ')',\n  b,\n) => a;\n"
+            ),
+            "comment after the paren": "export const f = ( // params\n  a,\n) => a;\n",
+            "object parameter hugged by the paren": (
+                "export const C = ({\n  a,\n}: Props) => {\n};\n"
+            ),
+        }
+        for label, text in cases.items():
+            with self.subTest(label):
+                self.assertEqual(self._defs(text), 0)
+
+    def test_closing_paren_search_is_bounded(self):
+        # 行数は定数から導出せず固定する (定数を動かす mutation を検出するため)。
+        self.assertLess(metrics._WRAPPED_ARROW_MAX_LINES, 60)
+        self.assertGreater(metrics._WRAPPED_ARROW_MAX_LINES, 25)
+        for params, expected in ((25, 1), (60, 0)):
+            with self.subTest(params=params):
+                text = "export const f = (\n" + "".join(
+                    f"  a{i},\n" for i in range(params)
+                ) + ") => a0;\n"
+                self.assertEqual(self._defs(text), expected)
+
+    def test_paren_profile(self):
+        cases = {
+            "only opening": ("  cb: (", (1, 0)),
+            "balanced": ("()()", (0, 0)),
+            "closing first": ("  ), x) => 1", (-2, -2)),
+            "dips then rises": (")(", (0, -1)),
+            "no parens": ("  a,", (0, 0)),
+        }
+        for label, (line, expected) in cases.items():
+            with self.subTest(label):
+                self.assertEqual(metrics._paren_profile(line), expected)
+
+    def test_each_line_is_profiled_once(self):
+        # 開き行が続くと同じ行を何度も見る。行ごとの括弧の数え直しを覚えて
+        # 使い回さないと、2MB の括弧の行で 1 ファイル 2 秒かかった。
+        lines = ["const a = ("] * 30 + ["()" * 1000]
+        real = metrics._paren_profile
+        for label, call in (
+            ("count", metrics._count_defs_generic),
+            ("top level", metrics._top_level_defs_generic),
+        ):
+            with self.subTest(label):
+                calls: list[str] = []
+
+                def counting(line: str, calls=calls) -> tuple[int, int]:
+                    calls.append(line)
+                    return real(line)
+
+                with mock.patch.object(metrics, "_paren_profile", counting):
+                    call(lines)
+                self.assertGreater(len(calls), 0)
+                self.assertLessEqual(len(calls), len(lines))
+
+    def test_top_level_defs_list_wrapped_arrows(self):
+        text = (
+            "export const first = async (\n  a: number,\n): Promise<number> => {\n"
+            "  return a;\n};\n"
+            "export const second = (\n  b: string,\n) => b;\n"
+            "function inner() {\n  const nested = (\n    c,\n  ) => c;\n}\n"
+        )
+        defs = metrics._top_level_defs_generic(text.splitlines())
+        self.assertEqual(
+            [(d.name, d.start_line, d.span) for d in defs],
+            [("first", 1, 5), ("second", 6, 3), ("inner", 9, 5)],
+        )
 
 
 class TestImportCategories(unittest.TestCase):
