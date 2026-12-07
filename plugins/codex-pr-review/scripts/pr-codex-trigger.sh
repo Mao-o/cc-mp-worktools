@@ -15,11 +15,42 @@
 #   STALE と出す (GitHub の API からは push の時刻が取れないため)。サマリが無いときは SHA だけの
 #   短いコメントを投稿する。
 #
+#   第 2 引数は、ファイルがあればその中身を、無ければ文字列そのものをサマリにする。ただしパスに
+#   見える引数 (1 行で、`/`・`~`・`./`・`../` で始まる、または空白を含まず .md / .txt / .markdown で
+#   終わる) でファイルが無いときは、何も投稿せずに exit 2 で止まる。Write の失敗やパスの打ち間違いで、
+#   手元のパスの文字列が PR に投稿される (取り消せない) のを防ぐ。
+#
 # 依存: gh
 set -euo pipefail
 
 PR="${1:?Usage: pr-codex-trigger.sh <PR_NUMBER> [SUMMARY_TEXT_OR_FILE]}"
 SUMMARY="${2:-}"
+
+looks_like_path() {
+  local s="$1"
+  [[ "$s" == *$'\n'* ]] && return 1
+  if [[ "$s" == /* || "$s" == "~"* || "$s" == ./* || "$s" == ../* ]]; then
+    return 0
+  fi
+  [[ "$s" =~ [[:space:]] ]] && return 1
+  case "$s" in
+    *.md | *.MD | *.txt | *.TXT | *.markdown) return 0 ;;
+  esac
+  return 1
+}
+
+# 投稿の前 (gh を呼ぶ前) にサマリを決める
+BODY=""
+if [[ -n "$SUMMARY" ]]; then
+  if [[ -f "$SUMMARY" ]]; then
+    BODY=$(cat "$SUMMARY")
+  elif looks_like_path "$SUMMARY"; then
+    echo "pr-codex-trigger.sh: サマリのファイルがありません: $SUMMARY (何も投稿していません)" >&2
+    exit 2
+  else
+    BODY="$SUMMARY"
+  fi
+fi
 
 HEAD_SHA=$(gh pr view "$PR" --json headRefOid --jq '.headRefOid' 2>/dev/null || true)
 MARKER=""
@@ -28,11 +59,6 @@ if [[ -n "$HEAD_SHA" ]]; then
 fi
 
 if [[ -n "$SUMMARY" ]]; then
-  if [[ -f "$SUMMARY" ]]; then
-    BODY=$(cat "$SUMMARY")
-  else
-    BODY="$SUMMARY"
-  fi
   if [[ -n "$MARKER" ]]; then
     BODY="$BODY"$'\n\n'"$MARKER"
   fi

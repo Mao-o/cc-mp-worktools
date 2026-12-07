@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.2.0
+
+`pr-codex-status.sh` の verdict の誤りと、`pr-codex-trigger.sh` がサマリのファイルの無いパスを投稿していた
+不具合を直した (挙動の変更あり、minor bump)。
+
+- `pr-codex-status.sh`: Codex の応答を待たずに次の修正を push して再 trigger したとき、前の
+  `@codex review` への 👍 が最新の trigger より後に届くと、新しい head がまだ 👀 でも `PASSED` と出ていた。
+  前の trigger コメントへの reaction は数えないようにした。あわせて:
+  - 最新の trigger コメントに Codex の reaction があれば、それだけで 👍 / 👀 を判定する。まだ無いときは
+    ほかのコメントと inline 指摘に trigger より後に付いたものを数える。PR 本文の reaction は trigger が無い
+    (初回の自動レビュー) ときだけ数える
+  - review は、依頼時の head (書き添え) が分かるときは、その head か現在の head への review だけを最新の
+    サイクルの review と数える。依頼時より前の head への review が後から届いても、最新の依頼が 👀 の間は
+    `REVIEWED` ではなく `PROCESSING` と出す。最新の依頼が 👍 でも、その review の指摘は読まれていない
+    ので `PASSED` にせず `REVIEWED` と出す
+  - 最新の trigger の reaction が取れないときは、verdict を出さずに止まる (ほかの箇所の 👍 で `PASSED` と
+    出さない)
+- `pr-codex-status.sh`: 最新の trigger に書き添え (`codex-review-head`) が無いと、前のサイクルの書き添え
+  (古い head) と比べて `STALE` のまま残っていた。書き添えは最新のサイクル (1 つ前の trigger より後、最新の
+  trigger より前) の中だけを見て、無ければ commit の日時で判定する
+- `pr-codex-status.sh`: draft で作って commit を足してから ready にした PR が、Codex の 👍 だけで終わると
+  `STALE` のまま残っていた。trigger が無いときは、draft で作った PR なら ready にした時刻 (issue の events の
+  最初の `ready_for_review`) を基準にする。draft でなく作った PR、events が取れないときは従来どおり PR を
+  作った時刻
+- `pr-codex-status.sh`: trigger と書き添えのサイクルは、API の並び順ではなく comment の id の順で決める
+- `pr-codex-trigger.sh`: サマリのファイルのパスを渡す使い方で、ファイルが無いとそのパスの文字列を PR に
+  投稿して exit 0 で終わっていた。パスに見える引数 (1 行で `/`・`~`・`./`・`../` で始まる、または空白を
+  含まず `.md` / `.txt` / `.markdown` で終わる) でファイルが無いときは、gh を呼ばずに exit 2 で止まる
+- verdict が拠っている仮定 (Codex は処理した trigger コメントに 👀 / 👍 を付ける、comment の id は投稿順に
+  増える、Codex は draft を自動レビューせず ready にしたときに走る、など) を SKILL.md と README に書いた。
+  本物の GitHub / Codex では確かめておらず、テストの fixture で置いている
+- SKILL.md の verdict の表が段落で途切れていたのを直した
+- テスト: 上の各場合 (前の trigger への遅れた 👍・前の head への遅れた review・書き添えの無い最新の trigger・
+  draft → ready・パスに見える引数) を足した。gh は既存のテストと同じ偽物で、取得の失敗も偽物で作る
+
 ## 0.1.2
 
 skill の `allowed-tools` が `Bash` を単独で付与している理由を書いた (挙動の変更なし、patch bump)。
