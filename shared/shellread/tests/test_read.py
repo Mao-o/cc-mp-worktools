@@ -247,6 +247,13 @@ class Substitutions(unittest.TestCase):
         for cmd in ("a $x['a]' | b '] x'", 'a $x["a]" ; b "] x"', 'a "$x[1" | b "]"', "a $x['$(b)'] c",
                     "a $x[1,'$(b)']", 'a "$x[\'$(b)\']"', "a $x[a\\] | b ]"):
             self.assertIn(sr.UNPARSED, reasons(cmd, sr.ZSH), cmd)
+        # 添字の中で `${`・`(`・バッククォートが閉じない形も、zsh の添字の範囲と合わない
+        self.assertEqual(words("a ${z:-$x[${y:-]}] c}", sr.ZSH), [["a", None]])
+        self.assertIn(sr.UNPARSED, reasons("a ${z:-$x[${y:-]}] c}", sr.ZSH))
+        self.assertEqual(words("a $(f $x[(r)(a]$(b))] c)", sr.ZSH), [["f", None], ["a", None]])
+        self.assertIn(sr.UNPARSED, reasons("a $x[`b]` c` d", sr.ZSH))
+        # 範囲の中で閉じている形は読める
+        self.assertEqual(words("a $x[${y:-1}] $x[(r)(ab)] $x[$((1+2))] $x[`b`] c", sr.ZSH), [["b"], ["a", None, None, None, None, "c"]])
         # bash 3.2 は `$x` の後ろの `[` を文字として読む
         self.assertEqual(words('a $x[1 | b ]'), [["a", None], ["b", "]"]])
 

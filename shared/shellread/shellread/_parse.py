@@ -52,6 +52,7 @@ _ARG_TILDE_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=(?:[^'\"\\$`]*:)?~")
 _FD_VAR_RE = re.compile(r"\{[A-Za-z_][A-Za-z0-9_]*\}(?=(?:[ \t]|\\\n)*[<>])")
 # zsh の `$name[添字]` の添字に現れたら、添字の閉じを決めない文字 (語の区切り・引用符・エスケープ)
 _SUB_STOP_RE = re.compile(r"[ \t\n;&|<>'\"\\]")
+_SUB_NEST_RE = re.compile(r"[(){}`]")
 _CHILD_RE = re.compile(r"[$`\\]")
 _PARAM_RE = re.compile(r"[{}\\'\"$`]")
 _PARAM_ZSH_RE = re.compile(r"[{}\\'\"$`\[\]]")
@@ -91,6 +92,28 @@ _STOP_FI = frozenset({"fi"})
 _STOP_DO = frozenset({"do"})
 _STOP_DONE = frozenset({"done"})
 _STOP_CASE = frozenset({";;", "esac"})
+
+
+def _sub_balanced(s: str, a: int, b: int) -> bool:
+    """添字の範囲 [a, b) で、丸括弧と波括弧が範囲の中で閉じ、バッククォートが対になっているか。"""
+    paren = brace = ticks = 0
+    for m in _SUB_NEST_RE.finditer(s, a, b):
+        c = m.group()
+        if c == "(":
+            paren += 1
+        elif c == ")":
+            paren -= 1
+            if paren < 0:
+                return False
+        elif c == "{":
+            brace += 1
+        elif c == "}":
+            brace -= 1
+            if brace < 0:
+                return False
+        else:
+            ticks ^= 1
+    return not (paren or brace or ticks)
 
 
 class Parser:
@@ -584,9 +607,11 @@ class Parser:
                 # zsh の `$name[添字]`: 添字は算術として読まれ、中の置換は実行される。
                 # 対応する `]` は括弧の数だけで探しているので、間に語の区切り・引用符・エスケープがあると、
                 # zsh が読む添字の範囲と合わない (`cmd $x[1 | cmd2 ]`・`cmd $x['a]' | cmd2 '] x'` は cmd2 を
-                # 起動する)。その形は読まない
+                # 起動する)。`]` が入れ子の `${…}`・`(…)`・バッククォートの中にある形も合わない
+                # (`cmd ${z:-$x[${y:-]}] arg}`)。その形は読まない
                 end = self._bracket_end(self.i + 1)
-                if end >= 0 and _SUB_STOP_RE.search(s, self.i + 1, end):
+                if end >= 0 and (_SUB_STOP_RE.search(s, self.i + 1, end)
+                                 or not _sub_balanced(s, self.i + 1, end)):
                     self.stop()
                     return [Part("param", Span(i, self.N), None, quoted)]
                 if end >= 0:

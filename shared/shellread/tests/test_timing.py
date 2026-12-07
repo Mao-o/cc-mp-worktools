@@ -85,6 +85,19 @@ class ReadingTime(unittest.TestCase):
                 slow.append((round(dt, 2), unit))
         self.assertEqual(slow, [])
 
+    def test_nested_subscripts_fit_the_shortest_hook_timeout(self):
+        # 開きを並べてから閉じを並べる形 (同じ単位の繰り返しでは作れない)。添字の範囲の検査が、開きごとに
+        # 範囲の全体をなめても、入れ子の深さの上限で止まる
+        slow = []
+        for unit in ("$x[a", "$x[()", "$x[{}", "\"${x[a}\" ", "${x[a]#", "$[1+"):
+            k = SIZE // (len(unit) + 1)
+            cmd = "a " + unit * k + "]" * k
+            for d in sr.DIALECTS:
+                dt = under(LIMIT_64K, lambda: sr.read(cmd, d))
+                if dt >= LIMIT_64K:
+                    slow.append((round(dt, 2), d, unit))
+        self.assertEqual(slow, [])
+
     def test_time_grows_about_linearly(self):
         bad = []
         for unit in SCALING:

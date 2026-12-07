@@ -247,8 +247,7 @@ def run_shell(world, shell, cmd, env):
             if k in NOISE_ENV:
                 continue
             if cenv.get(k) != env.get(k):
-                if k in cenv and cenv[k] == mine.get(k) and f"={cenv[k]}" not in cmd:
-                    # コマンドが自分で入れた値 (`export USERNAME=root`) は、機械の値と同じでもそのまま残す
+                if k in cenv and cenv[k] == mine.get(k):
                     delta[k] = MACHINE_ENV[k]
                 else:
                     delta[k] = world.short(cenv[k]) if k in cenv else None
@@ -311,6 +310,11 @@ def main(argv):
     if len(argv) == 2 and argv[0] == "record":
         if not shells_ready():
             print("bash 3.2 と zsh が要る", file=sys.stderr)
+            return 2
+        if os.geteuid() == 0:
+            # uid 0 とログイン名 root は、コーパスのコマンドが入れる値 (`export USERNAME=root`・`UID=0`) と
+            # 区別できず、記録が走らせた機械で変わる
+            print("root では記録を作らない (機械の値とコマンドが入れた値を区別できない)", file=sys.stderr)
             return 2
         sys.path.insert(0, HERE)
         import corpus  # noqa: E402
