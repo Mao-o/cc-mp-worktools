@@ -125,13 +125,39 @@ def _mcp_json(name: str) -> dict:
     return {"mcpServers": {name: {"command": "TODO-server-command", "args": [], "env": {}}}}
 
 
-def _plugin_location(root: Path, marketplace: dict, name: str) -> tuple[Path, str]:
-    """(plugin を作るディレクトリ, entry の source) を返す。"""
+def _is_plain_plugin_root(plugin_root: str) -> bool:
+    """名前だけの source を CLI が解決する pluginRoot か (2.1.337 の実測)。
+
+    解決するのは、`/` で区切った各段が空・`.`・`..` でなく、バックスラッシュも絶対パスでもない相対パス
+    (先頭の `./` と末尾の `/` は 1 つだけ可。`.` と `./` だけの指定も可)。それ以外 (`./x/../plugins`・
+    root の内側を指す絶対パス・`a//b`・`./a/./b` など) では `Bare source name ... cannot resolve` の error になる。
+    """
+    if plugin_root in (".", "./"):
+        return True
+    text = plugin_root[2:] if plugin_root.startswith("./") else plugin_root
+    if text.endswith("/"):
+        text = text[:-1]
+    if not text or "\\" in text or os.path.isabs(plugin_root):
+        return False
+    return all(seg not in ("", ".", "..") for seg in text.split("/"))
+
+
+def _plugin_location(root: Path, marketplace: dict, name: str) -> tuple[Path, str | None]:
+    """(plugin を作るディレクトリ, entry の source) を返す。
+
+    source が None のときは、実体のパスが決まってから ``_entry_source`` で root からの相対パスにする
+    (名前だけの source を CLI が解決しない pluginRoot)。
+    """
     meta = marketplace.get("metadata")
     plugin_root = meta.get("pluginRoot") if isinstance(meta, dict) else None
     if isinstance(plugin_root, str) and plugin_root.strip():
-        return root / plugin_root / name, name
+        return root / plugin_root / name, (name if _is_plain_plugin_root(plugin_root) else None)
     return root / "plugins" / name, f"./plugins/{name}"
+
+
+def _entry_source(root: Path, target: Path) -> str:
+    """root から target への `./` で始まる相対パス (CLI は `./` で始まる source を pluginRoot に関係なく root から解決する)。"""
+    return "./" + target.relative_to(os.path.realpath(root)).as_posix()
 
 
 def create_plugin(
@@ -197,6 +223,8 @@ def create_plugin(
             raise ValueError(f"marketplace.json を書き換えられない: {exc}") from None
     if os.path.lexists(target):
         raise ValueError(f"既に在る: {target}")
+    if source is None:
+        source = _entry_source(root, target)
 
     if author is None:
         owner = marketplace.get("owner")

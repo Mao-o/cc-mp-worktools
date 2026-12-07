@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.1.2
+
+- 修正: `new_plugin.py` が、`metadata.pluginRoot` に `..` を含む指定 (`./x/../plugins`)・絶対パス・空の段や `.` の段・
+  バックスラッシュがあるとき、entry の `source` を名前だけにして書き、exit 0 で終わっていた。CLI (2.1.337 で確認) は
+  そういう pluginRoot では名前だけの `source` を解決せず、作る前に通っていた `claude plugin validate` が error になる。
+  その場合は、実体の置き場所への root からの相対パス (`./plugins/<名前>`) を書く (`./` で始まる `source` は pluginRoot に
+  関係なく root から解決される)。素直な pluginRoot (`./plugins` など) と pluginRoot なしの出力は変わらない。
+  README と scaffolding-plugins skill に反映
+- 修正: plugin 名の検査 (`kit_common.check_plugin_name`) が、CLI が `is reserved` の error にする名前を通していた
+  (`claudecode` / `clau-de` / `claudeofficial` / `x-claudeofficial` / `official-claudecode` / `ccplugin-kit`)。CLI は
+  ハイフンを除いた形でも照合するので、名前全体・接頭辞 (字の間のハイフンは有っても無くても同じ)・`official` との組を
+  ハイフンを除いて見る。`claudenotes` / `my-claudecode` / `cc-pluginx` など、CLI が何も出さない名前は通す。
+  確かめた CLI の版は 2.1.337。`probe_cli_spec.py` の plugin 名の試料に `claudecode` / `clau-de` / `claudeofficial` /
+  `ccplugin-kit` を足し、仕様リファレンスの記述を合わせた
+
 ## 0.1.1
 
 0.1.0 の再レビューで残った軽微な指摘 7 件を直した。

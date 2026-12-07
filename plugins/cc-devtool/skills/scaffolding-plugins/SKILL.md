@@ -35,8 +35,8 @@ description: |
   公式の偽装と見なせる名前や別綴りまでは見ない。`claude plugin validate` も予約名を網羅しない
 - plugin 名は、Anthropic 自身の plugin と見間違える名前が validate で指摘される。`claude-` / `cc-plugin-` などで
   始まる名前は error、`claude` / `anthropic` / `anthropics` がハイフンで区切った語としてどこかに入る名前
-  (`my-claude-notes` など) は warning。スクリプトはどちらも作らない (warning を 0 に保つため)。検査は実測で確かめた
-  規則だけで、CLI はそれより広く弾く (別綴りなど) ので、最後は validate の結果に任せる
+  (`my-claude-notes` など) は warning。スクリプトはどちらも作らない (warning を 0 に保つため)。検査は実測 (CLI 2.1.337) で確かめた
+  規則だけで、ハイフンを除いた形 (`claudecode` / `clau-de` など) も見る。網羅ではないので、最後は validate の結果に任せる
 - 規則の根拠と確認した版は checking-plugin-manifest-spec skill の references (`marketplace-schema.md` の
   「名前の予約」) にある
 
@@ -68,7 +68,8 @@ python3 "${CLAUDE_PLUGIN_ROOT}/scripts/new_plugin.py" <plugin 名> --root <marke
 
 - `--root` の既定は cwd。root に `.claude-plugin/marketplace.json` が要る
 - 置き場所は `<root>/plugins/<名前>`。marketplace.json に `metadata.pluginRoot` があれば、その下に置き、entry の
-  `source` は名前だけにする。書き込み先の実体が `--root` の外になる (`pluginRoot` の `..`・絶対パス、外を指す
+  `source` は、名前だけの source を CLI が解決する pluginRoot (`..`・`.`・空の段・絶対パス・バックスラッシュを含まない相対パス) なら
+  名前だけ、それ以外 (`./x/../plugins`・root の内側を指す絶対パスなど) なら実体の置き場所への `./` 始まりの相対パスにする。書き込み先の実体が `--root` の外になる (`pluginRoot` の `..`・絶対パス、外を指す
   `plugins/` の symlink、外を指す `.claude-plugin/marketplace.json` や `.claude-plugin/` の symlink) なら、何も作らず
   何も書かずに止まる。root の内側を指す symlink はリンク先を更新する
 - 書き込み先は、何かに触る前に実体のパス (symlink と `..` を解決した先) にしてから使う。plugin のディレクトリが
