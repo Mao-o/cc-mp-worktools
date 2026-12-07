@@ -29,6 +29,14 @@
   閉じの候補が無い入力では照合の前に判定し、長い入力で照合が二乗の時間になるのを避ける
 - 行頭に空白がある ` ---` は、Claude Code と同じく開きと読まない (以前は開きと読んでいた)。
   現在の SKILL.md 20 件はすべて通る
+- 同じ検査で、検査が読めない形の frontmatter を `allowed-tools` の有無に関係なく FAIL にする。
+  検査が読めるのは、空行・コメント・字下げなしの `key: value` の行 (key は語か、それを引用符で囲んだもの)・最初の key の後ろの字下げした行・字下げなしの `- ` の行・閉じ括弧 (`]`・`}`) だけの行でできた frontmatter。
+  全部の key を字下げした形 (タブも)・flow mapping `{...}`・エスケープした key (`"allowed\x2dtools"`)・merge key `<<` の `allowed-tools` は、
+  Claude Code (CLI 2.1.337 の `claude plugin validate` の実測) が読むのに、以前の検査は読まずに PASS にしていた。
+  `...` の行と、語でない key (`x.y` など) も読める形に入れない。現在の SKILL.md 20 件はすべて通る
+- 同じ検査で、frontmatter に改行でない行区切り (VT・FF・U+001C〜U+001E・U+0085・U+2028・U+2029) があれば FAIL にする。
+  Python は行を分けるが YAML は分けないので、`# x<U+2028>name: s` の後ろに字下げした `allowed-tools` を書くと、
+  Claude Code (CLI 2.1.335〜2.1.337 の validate の実測) はトップレベルの key と読むのに、検査は値の続きとして PASS にしていた
 
 ## 2026-12-01
 

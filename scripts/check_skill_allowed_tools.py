@@ -27,6 +27,19 @@ frontmatter は YAML の部分集合として自前で読む (CI に YAML ライ
 ため)。読み方が YAML とずれると、違反が黙って通る。そこで、次の形は違反とは別に
 FAIL にする:
 
+- 検査が読めない形の frontmatter。検査が読めるのは、空行・`#` のコメント・字下げなしの
+  `key: value` の行 (key は語 (`\\w` と `-`) か、それを引用符で囲んだもの)・最初の key の
+  後ろの字下げした行・字下げなしの `- ` の行・閉じ括弧 (`]`・`}`) だけの行 (直前の key の値の
+  続き) だけでできた frontmatter。
+  それ以外の行があれば、`allowed-tools` の有無に関係なく FAIL にする。Claude Code は YAML として
+  読むので、全部の key を字下げした形 (タブも)・flow mapping `{...}`・エスケープした key
+  (`"allowed\\x2dtools"`)・merge key `<<` の `allowed-tools` も読む (CLI 2.1.337 の
+  `claude plugin validate` で実測)
+- 改行 (LF) でない行区切り (VT・FF・U+001C〜U+001E・U+0085・U+2028・U+2029) を含む frontmatter。
+  Python の splitlines() はそこで行を分けるが YAML は分けないので、コメントの中に「最初の key」を
+  隠すと、字下げした allowed-tools を Claude Code はトップレベルの key と読む (CLI 2.1.335〜2.1.337
+  の validate で実測)。値の中の U+2028 / U+2029 / U+0085 も行の区切りとして読む (YAML では正当な
+  値でも FAIL になる)
 - 付与の形 (`Tool` か `Tool(...)`) に合わない項目 (読み違えの兆候)
 - 括弧の中に ` #` を含む項目 (YAML ではそこからコメントになる)
 - `allowed-tools` のキーが 2 回以上ある (YAML では後勝ちで、どちらを読むかで結果が変わる)
@@ -94,6 +107,54 @@ _BASH_WORD_RE = re.compile(r"\bBash\b")
 # block list の項目 (`- X`。`-` の後は空白かタブ)
 _ITEM_RE = re.compile(r"-(?:\s+|$)")
 
+# 検査が読める形のトップレベルの key の行 (字下げなしの `key:` の後ろが空白か行末)。key は語
+# (`\w` と `-`) か、それを引用符で囲んだもの。引用符の中にエスケープを書けないので、key の綴りが
+# YAML の読む key と一致する。先頭の BOM は `_KEY_RE` と同じく認める
+_WORD_KEY = r"\w[\w-]*"
+_TOP_KEY_RE = re.compile(rf"""\ufeff?(?:{_WORD_KEY}|"{_WORD_KEY}"|'{_WORD_KEY}')[ \t]*:(?:[ \t]|$)""")
+_SHAPE = "検査が読めない形の frontmatter"
+# 複数行の flow list / mapping の閉じ括弧だけの行 (字下げなし。後ろは空白とコメントだけ)
+_FLOW_CLOSE_RE = re.compile(r"[\]}]+(?:[ \t]+#.*)?")
+
+
+def _shape_problem(frontmatter: list[str]) -> str | None:
+    """検査が読めない形の frontmatter なら、その理由を返す (最初の 1 行だけ)。
+
+    Claude Code (CLI 2.1.337 の `claude plugin validate` で実測) は frontmatter を YAML として読むので、
+    全部の key を字下げした形 (タブも。タブを空白に置き換えて読み直す)・flow mapping `{...}`・
+    エスケープした key (`"allowed\\x2dtools"`)・merge key `<<`・tag (`!!str`)・anchor (`&a`)・`?` の
+    key の `allowed-tools` も読む。検査は行単位で読むので、これらを読めずに通してしまう。そこで、
+    検査が読める行 (空行・コメント・字下げなしの key の行・最初の key の後ろの字下げした行・
+    字下げなしの `- ` の行・閉じ括弧だけの行) 以外を含む frontmatter は、`allowed-tools` の有無に
+    関係なく FAIL にする
+    """
+    seen_key = False
+    for line in frontmatter:
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if stripped.startswith("#"):
+            continue
+        if line[0].isspace():
+            if not seen_key:
+                return (
+                    f"{_SHAPE} (最初の key の行が字下げされている `{stripped}`)。YAML では全部の key を"
+                    "字下げしてもトップレベルの key になる。key は字下げせずに書く"
+                )
+            continue
+        if _TOP_KEY_RE.match(line):
+            seen_key = True
+            continue
+        if seen_key and (_ITEM_RE.match(line) or _FLOW_CLOSE_RE.fullmatch(line.rstrip())):
+            continue
+        return (
+            f"{_SHAPE} (字下げなしの `key: value` の行ではない `{stripped}`)。検査が読める key は語 "
+            "(英数字・`_`・`-`) か、それを引用符で囲んだもので、`:` の後ろは空白か行末。"
+            "flow mapping・merge key `<<`・エスケープを含む key・tag・anchor・`?` の key なども YAML の"
+            "トップレベルの key になりうるので読まない。`...` の行は消し、key は字下げなしの `key: value` の行で書く"
+        )
+    return None
+
 
 # Claude Code が frontmatter を切り出す形 (CLI 2.1.337 の `claude plugin validate` で実測。
 # validate も skill の読み込みも同じ正規表現 `^---\s*\n([\s\S]*?)---\s*\n?` を使う)。
@@ -119,6 +180,9 @@ _UNCLOSED = (
     "frontmatter が閉じていない (開きの `---` の後ろに `---` が無い。`...` は閉じにならない)。"
     "Claude Code は frontmatter として読まないので、name も description も allowed-tools も効かない"
 )
+# Python の `str.splitlines()` は行を分けるのに、YAML (Claude Code) は行を分けない文字 (`\r` は
+# Path.read_text で `\n` にそろう)。frontmatter にあると、検査の行頭と YAML の行頭がずれる
+_PY_ONLY_BREAKS = frozenset("\x0b\x0c\x1c\x1d\x1e\x85\N{LINE SEPARATOR}\N{PARAGRAPH SEPARATOR}")
 
 
 def _frontmatter_lines(text: str) -> tuple[list[str] | None, list[str]]:
@@ -147,7 +211,14 @@ def _frontmatter_lines(text: str) -> tuple[list[str] | None, list[str]]:
             "frontmatter の閉じが `---` だけの行ではない (Claude Code は最初に現れる `---` "
             f"で閉じる): `{text[line_start:line_end].strip()}`"
         )
-    return m.group(1).splitlines(), problems
+    body = m.group(1)
+    breaks = sorted({f"U+{ord(c):04X}" for c in body if c in _PY_ONLY_BREAKS})
+    if breaks:
+        problems.append(
+            f"{_SHAPE} (改行でない行区切り {', '.join(breaks)} を含む)。検査はそこで行を分けるが YAML は"
+            "分けないので、コメントや値の中に key の行を隠せる。改行 (LF) 以外の行区切りを消す"
+        )
+    return body.splitlines(), problems
 
 
 def _strip_comment(line: str) -> str:
@@ -228,9 +299,10 @@ def parse_allowed_tools(frontmatter: list[str]) -> tuple[list[str], list[str]]:
     """frontmatter から `allowed-tools` の各付与と、読めなかった理由を取り出す。
 
     YAML の block list (`- X`)、flow list (`[X, Y]`。複数行も)、空白区切りの scalar
-    (引用符付きも) を扱う。キーが無ければ両方とも空 list。
+    (引用符付きも) を扱う。キーが無ければ付与は空 list (検査が読めない形なら理由は残る)。
     """
-    problems: list[str] = []
+    shape = _shape_problem(frontmatter)
+    problems: list[str] = [] if shape is None else [shape]
     # キーの読み方そのものの保険: トップレベルに `allowed-tools` の語があるのに、キーとして
     # 読めない行は FAIL にする (読めないキーは値の保険も素通りする)
     for line in frontmatter:
