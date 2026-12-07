@@ -99,6 +99,8 @@ def _allow_covers(scope: str, rel: str) -> bool:
     return rel == scope
 
 
+# コロンの前の `allowed-tools` の語 (語の境界つき。`disallowed-tools` は別のフィールドなので当てない)
+_KEY_WORD_RE = re.compile(r"(?<![\w-])allowed-tools")
 # `allowed-tools:` のキー行 (引用符付きのキー、コロンの前の空白も同じキーとして扱う)
 _KEY_RE = re.compile(r"""^\ufeff?["']?allowed-tools["']?\s*:""")
 # 付与 1 件の形。これに合わない項目は読み違えの兆候として FAIL にする
@@ -307,7 +309,7 @@ def parse_allowed_tools(frontmatter: list[str]) -> tuple[list[str], list[str]]:
     # 読めない行は FAIL にする (読めないキーは値の保険も素通りする)
     for line in frontmatter:
         if (
-            "allowed-tools" in line.split(":", 1)[0]
+            _KEY_WORD_RE.search(line.split(":", 1)[0])
             and line[:1].strip()
             and not line.startswith("#")
             and not _KEY_RE.match(line)
