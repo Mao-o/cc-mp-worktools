@@ -635,12 +635,59 @@ class NormalizationStemmingTest(unittest.TestCase):
                 self.assertEqual(_common.score_entry(plural, "", [singular]), 10)
                 self.assertEqual(_common.score_entry(singular, "", [plural]), 10)
 
+    def test_ie_plurals_fold_to_their_singular(self):
+        """``-ies`` is ``-ie`` + ``s`` for the words of ``_IE_PLURALS``:
+        "cookie" and "cookies" find each other (before, "cookies" folded
+        to "cooky" and neither direction scored)."""
+        for plural, singular in [
+            ("Cookies", "cookie"), ("Movies", "movie"), ("Calories", "calorie"),
+            ("Zombies", "zombie"), ("Selfies", "selfie"), ("Rookies", "rookie"),
+            ("Newbies", "newbie"), ("Freebies", "freebie"), ("Smoothies", "smoothie"),
+            ("Brownies", "brownie"), ("Hoodies", "hoodie"), ("Techies", "techie"),
+        ]:
+            with self.subTest(plural=plural):
+                self.assertEqual(_common.score_entry(plural, "", [singular]), 10)
+                self.assertEqual(_common.score_entry(singular, "", [plural]), 10)
+        # in a phrase, in the description, and both directions
+        self.assertEqual(_common.score_entry("Set a cookie", "", ["cookies"]), 5)
+        self.assertEqual(_common.score_entry("x", "Reads the request cookies", ["cookie"]), 2)
+
+    def test_ie_plural_at_the_end_of_an_identifier(self):
+        # the list is matched at the end of the token: an identifier that
+        # ends in "cookies" is found by either spelling at its word part
+        # (camelCase is never stemmed, so "cookie" starts its last part)
+        for title in ["requestCookies", "getAllCookies", "unsafe_unwrapped_cookies", "set-cookies"]:
+            for kw in ["cookie", "cookies"]:
+                with self.subTest(title=title, kw=kw):
+                    self.assertEqual(_common.score_entry(title, "", [kw]), 5)
+
+    def test_y_plurals_still_fold_to_y(self):
+        """The ``-y`` reading stays the default for ``-ies``."""
+        for plural, singular in [
+            ("Policies", "policy"), ("Queries", "query"), ("Libraries", "library"),
+            ("Categories", "category"), ("Entities", "entity"),
+            ("Properties", "property"), ("Dependencies", "dependency"),
+            ("Directories", "directory"), ("Retries", "retry"),
+            ("Capabilities", "capability"), ("Summaries", "summary"),
+        ]:
+            with self.subTest(plural=plural):
+                self.assertEqual(_common.score_entry(plural, "", [singular]), 10)
+                self.assertEqual(_common.score_entry(singular, "", [plural]), 10)
+        self.assertEqual(_common.score_entry("additional_properties", "", ["property"]), 5)
+
     def test_norm_examples(self):
         for tok, expected in [
             ("responses", "response"), ("matches", "match"), ("caches", "cache"),
             ("classes", "class"), ("aliases", "alias"), ("sizes", "size"),
             ("hashes", "hash"), ("uses", "use"), ("status", "status"),
             ("process", "process"), ("iOS", "ios"),
+            ("cookies", "cookie"), ("set-cookies", "setcookie"),
+            ("unsafe_unwrapped_cookies", "unsafeunwrappedcookie"),
+            ("movies", "movie"), ("policies", "policy"), ("queries", "query"),
+            # camelCase is not stemmed at all (the mixed-case guard)
+            ("requestCookies", "requestcookies"),
+            # 4 letters: the generic trailing-"s" strip, as before
+            ("ties", "tie"), ("pies", "pie"),
         ]:
             with self.subTest(tok=tok):
                 self.assertEqual(_common._norm(tok), expected)

@@ -2,6 +2,17 @@
 
 All notable changes to this plugin will be documented here.
 
+## [0.57.6] - 2026-12-07
+
+### 修正: 索引の点数で `cookie` と `cookies` が互いに当たらない
+
+- **症状**: 索引の点数 (`search-index` と `search` の候補選び) の複数形の畳み方が、`-ies` をいつも `-y` に戻していた。そのため `cookies` が `cooky` になり、`cookie` で引くと `cookies` のページが 0 点、`cookies` で引くと `cookie` を含むタイトルが 0 点だった。手元のキャッシュの Next.js の写しでは、`search-index cookie` で `cookies` の API ページが上位 5 件に出なかった (`cookies` で引くと 13 点の 1 位)。`movies` / `calories` も同じ形
+- **変更**: 単数形が `-ie` で終わる語の短い表 (`cookies` / `movies` / `calories` / `zombies` / `selfies` / `rookies` / `newbies` / `freebies` / `smoothies` / `brownies` / `hoodies` / `techies`) を持ち、語の末尾がこれらのどれかなら `s` だけを外す (`cookies` → `cookie`)。末尾で照合するので、`set-cookies` や `unsafe_unwrapped_cookies` のような識別子も同じに畳む (camelCase の識別子はもともと畳まない)。`-y` の語 (`policies` / `queries` / `libraries` など) は今までどおり `-y` に戻す。表には、末尾が `-y` の語の複数形と重ならない語だけを入れた (`genies` は `progenies` と、`goodies` / `hippies` は単数形が `-y` の語とも重なるので入れない)
+- 手元のキャッシュ (67 ファイル) の `-ies` で終わる語 276 種のうち、単数形が `-ie` の綴りでだけ現れるのは `cookies` / `movies` / `calories` の 3 つだった
+- 旧版との比較: 手元のキャッシュの索引のタイトルと H1・H2 (33,165 件) × 検索語 27,853 (タイトルの語と、その単数・複数・`-ies`・`-es`・先頭 3〜5 字の形) の約 202 万組で、点が変わったのは 109 組。上がった 101 組はすべて `cookie` / `cookies` / `movie` の系統 (大文字の綴りと、`cooki` / `movi` のような頭の部分を含む)。下がった 8 組は、語として実在しない `cooky` (`cookies` の旧い畳み先) で引いたものだけ。同梱の fixture の索引では差 0
+- 順位の比較 (Next.js / Cloudflare Workers / AI SDK / Vercel の写し × 対照の 58 クエリ): 上位 5 件が変わったのは 10 組で、どれも `cookie` / `cookies` / `movie` を含むクエリ。旧版の上位 3 件にあって新版の上位 5 件から消えたページは 0
+- テスト: `-ie` の 12 語が単数・複数のどちらからも 10 点で当たること、識別子の末尾の `cookies` に両方の綴りで当たること、`-y` の 11 語が今までどおり当たることを固定した。H1 で分ける `llms-full.txt` を `--file` で読み、`search-index` の `cookie` / `cookies` / `Cookie` / `COOKIES` が `cookies` のページを 1 位に出すことも固定した
+
 ## [0.57.5] - 2026-11-28
 
 ### テスト整理 (挙動の変更なし): suite を速くし、重複 1 件を消す

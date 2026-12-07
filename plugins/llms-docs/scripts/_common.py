@@ -1470,6 +1470,16 @@ _HARD_SES_PLURALS = frozenset({
 _SILENT_E_CHES_PLURALS = frozenset({
     "caches", "niches", "headaches", "mustaches", "avalanches",
 })
+# ``-ies`` plurals whose root is an ``-ie`` word (cookie → cookies); the
+# default for ``-ies`` is a ``-y`` root (policy → policies). Matched at the
+# end of the token, so an identifier that ends in one folds the same way
+# (``set-cookies`` → ``setcookie``). Kept to words no ``-y`` plural
+# ends in (``genies`` would also take ``progenies``; ``goodies`` /
+# ``hippies`` have a ``-y`` singular as well).
+_IE_PLURALS = (
+    "cookies", "movies", "calories", "zombies", "selfies", "rookies",
+    "newbies", "freebies", "smoothies", "brownies", "hoodies", "techies",
+)
 # The singular forms of ``_HARD_SES_PLURALS`` end in ``s`` themselves
 # (alias, status); the generic trailing-``s`` strip would turn them into
 # "alia"/"statu" and break the plural↔singular fold in the other direction.
@@ -1497,6 +1507,8 @@ def _norm(tok: str) -> str:
     corpora, internal backlog), with tiny exception lists for the
     frequent counter-examples:
 
+    * ``-ies`` → ``-y`` (policy, query, library) unless the token ends in
+      one of ``_IE_PLURALS`` (cookie, movie → strip ``s``)
     * ``-sses`` / ``-zzes`` → strip ``es`` (class, process, address, quiz)
     * ``-ses`` → strip ``s`` (case, response, database, release, use) unless
       in ``_HARD_SES_PLURALS`` (alias, status → strip ``es``)
@@ -1532,7 +1544,7 @@ def _norm(tok: str) -> str:
     if is_acronym_like:
         return t
     if t.endswith("ies") and len(t) > 4:
-        return t[:-3] + "y"
+        return t[:-1] if t.endswith(_IE_PLURALS) else t[:-3] + "y"
     if len(t) > 4:
         if t.endswith(("sses", "zzes")):
             return t[:-2]

@@ -397,5 +397,42 @@ class SearchRoundTripTest(unittest.TestCase):
         self.assertNotIn('"the":', out)
 
 
+class IndexPluralFoldEndToEndTest(unittest.TestCase):
+    """``search-index`` on an H1-split ``llms-full.txt`` (a generic source
+    read with ``--file``): the plural fold of the index score decides which
+    pages are listed."""
+
+    CORPUS = (
+        "# Redirects\n\nSend a 301.\n\n"
+        "# Bulk redirects\n\nMany 301s.\n\n"
+        "# Upstash\n\nConnect to Redis from a Worker with the Upstash Redis client.\n\n"
+        "# cookies\n\n`cookies` is an async function that reads the HTTP incoming request cookies.\n\n"
+        "# Draft Mode\n\nDraft Mode sets a cookie.\n"
+    )
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.full = Path(self.tmp, "llms-full.txt")
+        self.full.write_text(self.CORPUS, encoding="utf-8")
+        self.sources = Path(self.tmp, "sources.json")
+        self.sources.write_text(
+            '{"sources": {"site": {"url": "https://example.com/llms-full.txt", "split": "h1"}}}',
+            encoding="utf-8")
+
+    def _titles(self, query):
+        code, out, err = _loader.run_cli(generic, [
+            SCRIPT, "search-index", query, "--source", "site", "--sources-file", str(self.sources),
+            "--file", str(self.full), "--cache-dir", str(Path(self.tmp, "cache"))])
+        self.assertEqual(code, 0, err)
+        rows = [ln for ln in out.splitlines() if ln.startswith("[")]
+        return [ln.split("] ", 1)[1].split(" (score:", 1)[0] for ln in rows if "] " in ln]
+
+    def test_singular_and_plural_find_the_cookies_page(self):
+        for query in ["cookie", "cookies", "Cookie", "COOKIES"]:
+            with self.subTest(query=query):
+                self.assertEqual(self._titles(query)[:1], ["cookies"])
+
+
 if __name__ == "__main__":
     unittest.main()
