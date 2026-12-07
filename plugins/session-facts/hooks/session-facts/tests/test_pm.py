@@ -52,6 +52,30 @@ class NoSignalTest(unittest.TestCase):
         _run_cases(self, [("test_empty_directory_detects_nothing", {}, None)])
 
 
+class CeilingTest(unittest.TestCase):
+    """``detect_package_manager_at(root, ceiling=...)``: ceiling の外の dir が
+    渡されても (遡る先が無いので) 止まらず、何も継承しない。"""
+
+    def test_dir_outside_the_ceiling_inherits_nothing_and_terminates(self):
+        from core.pm import detect_package_manager_at
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base / "pnpm-lock.yaml").write_text("")
+            (base / "a").mkdir()
+            (base / "a" / "package.json").write_text("{}")
+            (base / "b").mkdir()
+            self.assertIsNone(detect_package_manager_at(base / "a", ceiling=base / "b"))
+            self.assertEqual(detect_package_manager_at(base / "a", ceiling=base), "pnpm")
+
+    def test_dir_without_package_json_inherits_nothing(self):
+        from core.pm import detect_package_manager_at
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            (base / "pnpm-lock.yaml").write_text("")
+            (base / "a").mkdir()
+            self.assertIsNone(detect_package_manager_at(base / "a", ceiling=base))
+
+
 class JsTsPriorityTest(unittest.TestCase):
     def test_priority_order(self):
         _run_cases(self, [

@@ -97,6 +97,10 @@ claude --plugin-dir /path/to/cc-mp-worktools/plugins/session-facts
 5. **Collector** 群 (priority 昇順) を走らせて各セクションの Markdown を生成
 6. ヘッダーと各セクションを結合して出力
 
+設定ファイル (`package.json` / `pyproject.toml` / `composer.json` / `requirements.txt` /
+`.env.example` / `.tool-versions` など、本体が読むテキスト) は、先頭に BOM (U+FEFF) が
+付いていても BOM なしと同じ出力になる (`core/fs.py` の読み込みが BOM を落とす)。
+
 出力例 (抜粋):
 
 ```markdown
@@ -129,6 +133,13 @@ claude --plugin-dir /path/to/cc-mp-worktools/plugins/session-facts
 ```
 
 各 Collector が出すセクション粒度は `--max-*` 引数で制限可能。
+
+`## Test Snapshot` がテストと数えるファイルは、テスト用の dir (`tests/` / `__tests__/` /
+`spec/` など) の下にあるもの、名前に `.test.` / `.spec.` / `_test.` / `_spec.` を含むもの、
+そして名前が `test_` で始まる `.py` (pytest の既定の名前。`tests/` の外の `test_core.py` や
+`mypkg/test_util.py` も数える)。この判定は `## Service Entry Points` / Domain Types /
+Hub Files の候補からテストを除くときにも共通で使うので、`test_*.py` はそれらの候補にも
+ならない。
 
 ### Service Entry Points の選び方
 
@@ -293,6 +304,16 @@ cwd の外のエントリも repo-wide の節に残るので、横断的な作�
 - ヘッダーに `- workspaces: api (uv: python, fastapi), web (pnpm: nextjs, react)` 行を
   足す (最大 8 件、pm と主要タグ。`core/workspaces.py`)。2 件以上あれば stack に
   `monorepo` が付く
+- package manager は workspace ごとに決める。lockfile (`pnpm-lock.yaml` /
+  `pnpm-workspace.yaml` / `package-lock.json` / `yarn.lock` / `bun.lock` / `bun.lockb`)
+  が workspace の dir に無く、その dir に `package.json` があるときは、repo の root まで
+  遡った**最も近い** JS の lockfile から取る (pnpm / npm / yarn / bun の workspace は
+  lockfile を root に 1 つだけ置くため)。root を越えては遡らない。`uv.lock` /
+  `poetry.lock` は workspace 側にあるのが普通なので遡らず、workspace が自分の pm
+  (`deno.json` / `Cargo.toml` など) を持つときもそちらが勝つ。これにより、
+  `apps/web` の中から起動しても `- package_manager:` と `## Scripts (run: pnpm <name>)` と
+  `## Likely Commands` が出て、root から起動したときは `- workspaces:` の行に pm が付き
+  `cd apps/web && pnpm test` の形のコマンドも出る
 - `## Env Keys` は root と全 workspace の `.env.example` 系を合算 (subtree モードでは
   cwd の workspace を先頭に)
 - `## Next.js Facts` は Next.js が置かれた workspace の config / `app/` を読み、

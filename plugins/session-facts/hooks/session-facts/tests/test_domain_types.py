@@ -395,5 +395,20 @@ class DomainTypesScannedFileHardCapTest(unittest.TestCase):
             self.assertIn("Alpha", out)
 
 
+class TestPrefixedPythonFileIsNotScannedTest(unittest.TestCase):
+    def test_test_prefixed_py_in_a_domain_dir_is_skipped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx = _ctx(tmp, {
+                "app/services/order.py": "class Order:\n    pass\nclass Invoice:\n    pass\n",
+                "app/schemas/user.py": "class User:\n    pass\nclass Profile:\n    pass\nclass Address:\n    pass\n",
+                "app/models/test_fixture.py": "class FakeThing:\n    pass\nclass FakeOther:\n    pass\n",
+            })
+            out = DomainTypesCollector().collect(ctx)
+            self.assertIsNotNone(out)
+            self.assertNotIn("test_fixture", out)
+            self.assertNotIn("FakeThing", out)
+            self.assertIn("Order", out)
+
+
 if __name__ == "__main__":
     unittest.main()

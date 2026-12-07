@@ -207,5 +207,13 @@ class ServicesCollectorCwdScopeTest(unittest.TestCase):
         self.assertTrue(ServicesCollector().should_run(ctx))
 
 
+class TestPrefixedPythonFileIsNotAnEntryTest(unittest.TestCase):
+    def test_test_prefixed_py_is_not_a_service_entry(self):
+        files = ["services/user.py", "services/test_user.py", "api/test_routes.py"]
+        self.assertEqual(
+            _collect_service_entries(files, max_items=10), ["services/user.py"]
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

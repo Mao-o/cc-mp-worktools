@@ -99,5 +99,27 @@ class HubFilesCollectorTest(unittest.TestCase):
             self.assertEqual(len(ref_lines), 1)
 
 
+class TestPrefixedPythonFileIsNotAHubTest(unittest.TestCase):
+    def test_test_prefixed_py_is_not_ranked_as_a_hub(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx = _ctx(tmp, {
+                "app/test_helpers.py": "def helper():\n    pass\n",
+                "app/test_a.py": "from app.test_helpers import helper\n",
+                "app/test_b.py": "from app.test_helpers import helper\n",
+            })
+            self.assertIsNone(HubFilesCollector().collect(ctx))
+
+    def test_non_test_neighbour_still_ranked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ctx = _ctx(tmp, {
+                "app/helpers.py": "def helper():\n    pass\n",
+                "app/a.py": "from app.helpers import helper\n",
+                "app/b.py": "from app.helpers import helper\n",
+            })
+            out = HubFilesCollector().collect(ctx)
+            self.assertIsNotNone(out)
+            self.assertIn("app/helpers.py", out)
+
+
 if __name__ == "__main__":
     unittest.main()

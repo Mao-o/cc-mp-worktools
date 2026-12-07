@@ -10,14 +10,16 @@ from typing import Iterable, List, Optional, Tuple
 
 def read_text(path: Path, limit: int = 120_000) -> str:
     try:
-        return path.read_text(encoding="utf-8", errors="ignore")[:limit]
+        # utf-8-sig: 先頭の BOM (U+FEFF) を落とす。Windows のエディタが付ける BOM で
+        # JSON / TOML の先頭が壊れ、設定ファイルが「無い」扱いになるのを防ぐ。
+        return path.read_text(encoding="utf-8-sig", errors="ignore")[:limit]
     except Exception:
         return ""
 
 
 def load_json(path: Path) -> Optional[dict]:
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        return json.loads(path.read_text(encoding="utf-8-sig"))
     except Exception:
         return None
 

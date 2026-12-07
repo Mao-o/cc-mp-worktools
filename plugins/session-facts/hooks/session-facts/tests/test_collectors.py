@@ -307,5 +307,40 @@ class CwdSubtreeFilterTest(unittest.TestCase):
             self.assertIsNone(CwdSubtreeCollector().collect(ctx))
 
 
+class PytestPrefixOutsideTestsDirTest(unittest.TestCase):
+    """tests/ の外の test_*.py も Test Snapshot に数える。Likely Commands の
+    python -m pytest (pytest の python_files の規則) と矛盾しない。"""
+
+    FILES = {
+        "pyproject.toml": '[project]\nname = "mypkg"\n[project.optional-dependencies]\ndev = ["pytest>=8"]\n',
+        "mypkg/__init__.py": "",
+        "mypkg/core.py": "def f():\n    return 1\n",
+        "test_core.py": "from mypkg.core import f\n\ndef test_f():\n    assert f() == 1\n",
+        "mypkg/test_util.py": "def test_g():\n    pass\n",
+    }
+
+    def test_snapshot_counts_test_files_outside_tests_dir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = TestsCollector().collect(_ctx(Path(tmp), list(self.FILES)))
+            self.assertEqual(
+                out.splitlines(),
+                ["## Test Snapshot", "- code_files: 2", "- test_files: 2",
+                 "- test_to_code_ratio: 1.0", "- unit_tests: 2"],
+            )
+
+    def test_snapshot_agrees_with_likely_commands_end_to_end(self):
+        from cli import summarize_repo
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            for rel, content in self.FILES.items():
+                p = root / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(content)
+            out = summarize_repo(root, AnalysisConfig(), is_git=False)
+        self.assertIn("- python -m pytest", out)
+        self.assertNotIn("tests: none detected", out)
+        self.assertIn("- test_files: 2", out)
+
+
 if __name__ == "__main__":
     unittest.main()

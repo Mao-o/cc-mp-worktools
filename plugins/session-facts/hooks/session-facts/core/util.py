@@ -90,6 +90,9 @@ def is_test_path(path_str: str) -> bool:
     name = Path(path_str).name.lower()
     if any(marker in parts for marker in TEST_PATH_MARKERS):
         return True
+    # pytest の既定の名前 (test_*.py) は tests/ の外にも置かれる。
+    if name.startswith("test_") and name.endswith(".py"):
+        return True
     return any(token in name for token in (".test.", ".spec.", "_test.", "_spec."))
 
 

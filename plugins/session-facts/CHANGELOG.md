@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.12.9
+
+**修正 (patch bump)。** 先頭に BOM (U+FEFF) が付いた設定ファイルが「無い」扱いになっていたのを直した。
+
+- `core/fs.py` の `load_json()` が UTF-8 で読んでいたため、BOM 付きの `package.json` は `JSONDecodeError` で「無い」扱いになり、purpose・`nextjs` / `react` のタグ・`major_dependencies`・`## Scripts`・script の `## Likely Commands` への昇格が消えていた (Node はこのファイルを読める)。`load_json()` と `read_text()` を `utf-8-sig` で読む。ファイルの途中にある U+FEFF は触らない
+- `read_text()` を通る読み込みも同じ理由で影響を受けていたので、まとめて直る: `pyproject.toml` の description と主要依存・firebase 判定 (tomllib)、`composer.json`、`requirements*.txt`、`.env.example` の最初のキー、`.tool-versions` / `.python-version` の値 (BOM の文字が出力にそのまま混ざっていた)、`pytest.ini` の `python_files` など
+- 読み込みの棚卸し: 設定ファイルを読むのは `core/fs.py` の 2 関数だけ。`core/dotnet.py` の `.sln` の読みは部分文字列の検索なので BOM に影響されず、対象外
+- BOM なしのファイルの出力は変わらない。README に BOM の扱いを 1 段落足した
+- 回帰テスト (`tests/test_bom.py`) を追加した。BOM の実文字はソースに入れず `chr(0xFEFF)` で作り、ソースに実文字が無いことも検査する
+
+## 0.12.8
+
+**修正 (patch bump)。** pytest の既定の名前 `test_*.py` が `tests/` の外にあると、テストとして数えられず `## Test Snapshot` が「tests: none detected」になっていたのを直した。
+
+- `is_test_path()` がファイル名の `_test.` / `.test.` / `.spec.` とテスト用の dir 名しか見ておらず、名前が `test_` で始まる `.py` を見ていなかった。同じ出力の `## Likely Commands` は pytest の `python_files` の規則で探して `python -m pytest` を出すので、「テストが無い」と「pytest を流せ」が並んで矛盾していた。名前が `test_` で始まる `.py` (大文字小文字は区別しない) もテストとして扱う。`testing.py` / `test.py` / `attest_x.py` / `.py` 以外の `test_a.ts` は対象外のまま
+- `is_test_path()` の呼び出し元で変わる出力: `## Test Snapshot` (`test_files` / `unit_tests` などの数が増え、`code_files` がその分減る)、`## Service Entry Points` (`test_*.py` が候補から外れる)、Domain Types (`--include-domain-types`) と Hub Files (`--include-hub-files`) の候補から `test_*.py` が外れる。ほかの呼び出し元は無い
+- README の `## Test Snapshot` に、テストと数えるファイルの規則を足した
+- 回帰テストを追加した (`is_test_path()` の表、`## Test Snapshot` の数と `## Likely Commands` が矛盾しないこと、4 つの呼び出し元それぞれ)
+
+## 0.12.7
+
+**修正 (patch bump)。** lockfile が repo の root にだけある JS workspace (pnpm / npm / yarn / bun の workspace の普通の形) で、workspace の package manager が消えていたのを直した。
+
+- `detect_package_manager()` と workspace ごとの要約 (`describe_workspace()`) が lockfile を workspace の dir の中だけで探していたため、`apps/web` の中から起動すると `- package_manager:` の行・`## Scripts` の見出しの `(run: pnpm <name>)`・`## Likely Commands` の節が出なかった。root から起動したときも `- workspaces:` の行に pm が付かず、`cd apps/web && pnpm test` の形のコマンドも出なかった (README の記述・例と食い違っていた)
+- workspace の dir に `package.json` があり、その dir 自身では pm が決まらないとき、repo の root まで遡った最も近い JS の lockfile (`pnpm-lock.yaml` / `pnpm-workspace.yaml` / `package-lock.json` / `yarn.lock` / `bun.lock` / `bun.lockb`) から取る。root を越えては遡らない。`uv.lock` / `poetry.lock` は遡らない (Python の project 自身の dir にあるのが普通)。workspace が自分の lockfile や他の pm (deno / cargo など) を持つ形の出力は変わらない
+- README の workspace の節に、この解決の規則を足した
+- 回帰テストを追加した (pnpm / npm / yarn / bun の lockfile × workspace の中から起動 / root から起動、入れ子、最も近い lockfile が勝つこと、workspace 自身の lockfile が変わらないこと、JS 以外の lockfile と package.json の無い dir は遡らないこと、repo の外へ遡らないこと)
+
 ## 0.12.6
 
 **ドキュメントの修正 (patch bump)。** README を実際の出力に合わせた。実装・hooks・出力は変わらない。
