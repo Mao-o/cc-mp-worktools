@@ -2,6 +2,29 @@
 
 All notable changes to this plugin will be documented here.
 
+## [0.57.7] - 2026-12-07
+
+### 修正: 末尾の `s` を外した略語・名前が別の語の頭に当たる (`redis` が `Redirects` に当たる)
+
+- **症状**: 索引の点数 (`search-index` と `search` の候補選び) は、検索語の末尾の `s` を複数形として外してから語の頭で照合する。そのため `s` が複数形でない語も、縮めた形で別の語の頭に当たっていた。`redis` (`redi`) が `Redirects` に、`CORS` (`cor`) が `Core` / `correct` に、`AWS` (`aw`) が `Await` / `aware` に当たる。手元のキャッシュの Next.js / Cloudflare Workers / Vercel の写しでは、`search-index redis` の上位 5 件が redirect のページで埋まり、Vercel の `Redis on Vercel` は圏外だった
+- **変更**: 全部大文字の検索語 (`CORS` / `AWS` / `REDIS`) と、`-is` / `-us` で終わる検索語 (`redis` / `axis`) は、`s` を外した形では別の語の頭に当たらないようにした。当たるのは次の 2 つ。1 つは、語 (または camelCase・`-` / `_` で区切った語の部分) がその形で終わるとき (`Redis` / `Hook events` / `useHooks`)。もう 1 つは、語が書かれたとおりの綴りで続くとき (`redisClient` / `cors-anywhere` / `DNSSEC`)。単数と複数の対応 (`HOOKS` と `Hook`) は変わらない
+- それ以外の検索語は、今までどおり縮めた形で語の頭に当たる (`tests` → `Testing`、`configs` → `Configuration`、`apps` → `application`、`envs` → `Environment variables`)。縮めた検索語すべてに同じ扱いを当てる案は採らない。手元のキャッシュの順位の比較で、旧版の上位 3 件にあったページが 112 行消え、その多くがこれらの正しい一致だった
+- **残した限界**: 小文字で書いた略語 (`aws` / `cors`) と `news` は、語の形だけでは `apps` / `envs` と区別できない。そのため今までどおり `Await` / `Core` / `Newer` に当たる。大文字で書けば当たらないので、3 つの SKILL.md の検索語の案内に「略語は大文字で書く」を 1 行足した。全部大文字の複数形は、別の形の長い語に当たらなくなる (`TESTS` → `Testing`、`OPTIONS` → `Optional`。小文字なら当たる)。`-is` / `-us` で終わる複数形 (`menus` / `apis`) は、閉じた複合語の頭に当たらなくなる (`menus` → `Menubar`。`Menu bar` には当たる)
+- 旧版との比較 (点数): 手元のキャッシュの索引のタイトルと H1・H2 (25,048 件) × 縮めた形を持つ検索語 2,572 (タイトルの語と、その `s` を足した形) で、点が変わったのは 16 語・4,985 組だった。すべて下がる側で、すべて全部大文字か `-is` / `-us` で終わる語だった (`RES` → `Reference`、`CAS` → `cache`、`redis` → `redirect`、`CORS` → `Core`、`AWS` → `away`、`OPTIONS` → `optional`、`AGENTS` → `agentic`、`TLS` → `TLDs` など)。検索語を機械的に作った比較 (タイトル・説明・H1〜H4 の 52,398 件 × 語とその複数形・先頭 3〜5 字などの 47,038 語、約 377 万組) でも、変わった 54,247 組はすべて下がる側で、すべて全部大文字か `-is` / `-us` で終わる語だった (多くは `fis` / `confis` のような、語の頭に `s` を付けた作り物の語)。同梱の fixture の索引では 38 組で、同じくすべて対象の語だった
+- 順位の比較 (Next.js / Cloudflare Workers / AI SDK / Vercel の写し × 対照の 58 クエリ): 上位 5 件が変わったのは 19 組で、どれも `redis` / `Redis` / `CORS` / `AWS` を含むクエリだった。旧版の上位 3 件にあって新版の上位 5 件から消えた 39 行は、どれも `redi|rect`・`cor|e`・`cor|rect`・`aw|ait`・`aw|are` の誤一致で当たっていたページだった (Next.js の `redis cache` の Glossary は、`Redirect` の見出しで得ていた全語一致の加点を失った)。正しい一致で消えたページは 0。Vercel の `redis` では `Redis on Vercel` が 1 位になった
+- テスト: `redis` / `Redis` / `REDIS` / `CORS` / `AWS` / `axis` / `thus` が別の語の頭に当たらないことを、タイトル・tags・description・H1-H2・H3 の各欄で固定した。名前そのもの、語の部分、書かれた綴りで続く語 (`redisClient` / `my-redis-client` / `cors-anywhere`) には当たることも固定した。`tests` → `Testing`・`configs` → `Configuration`・`apps` → `application`・`hooks` / `hook`・`auth` → `Authentication`・`cookie` / `cookies` は当たったままであること、小文字の `aws` / `cors` / `news` が今までどおり当たること (残した限界) も固定した。H1 で分ける `llms-full.txt` を `--file` で読み、`search-index` の `redis` / `Redis` / `REDIS` が redirect のページを出さないことも固定した
+
+## [0.57.6] - 2026-12-07
+
+### 修正: 索引の点数で `cookie` と `cookies` が互いに当たらない
+
+- **症状**: 索引の点数 (`search-index` と `search` の候補選び) の複数形の畳み方が、`-ies` をいつも `-y` に戻していた。そのため `cookies` が `cooky` になり、`cookie` で引くと `cookies` のページが 0 点、`cookies` で引くと `cookie` を含むタイトルが 0 点だった。手元のキャッシュの Next.js の写しでは、`search-index cookie` で `cookies` の API ページが上位 5 件に出なかった (`cookies` で引くと 13 点の 1 位)。`movies` / `calories` も同じ形
+- **変更**: 単数形が `-ie` で終わる語の短い表 (`cookies` / `movies` / `calories` / `zombies` / `selfies` / `rookies` / `newbies` / `freebies` / `smoothies` / `brownies` / `hoodies` / `techies`) を持ち、語の末尾がこれらのどれかなら `s` だけを外す (`cookies` → `cookie`)。末尾で照合するので、`set-cookies` や `unsafe_unwrapped_cookies` のような識別子も同じに畳む (camelCase の識別子はもともと畳まない)。`-y` の語 (`policies` / `queries` / `libraries` など) は今までどおり `-y` に戻す。表には、末尾が `-y` の語の複数形と重ならない語だけを入れた (`genies` は `progenies` と、`goodies` / `hippies` は単数形が `-y` の語とも重なるので入れない)
+- 手元のキャッシュ (67 ファイル) の `-ies` で終わる語 276 種のうち、単数形が `-ie` の綴りでだけ現れるのは `cookies` / `movies` / `calories` の 3 つだった
+- 旧版との比較: 手元のキャッシュの索引のタイトルと H1・H2 (33,165 件) × 検索語 27,853 (タイトルの語と、その単数・複数・`-ies`・`-es`・先頭 3〜5 字の形) の約 202 万組で、点が変わったのは 109 組。上がった 101 組はすべて `cookie` / `cookies` / `movie` の系統 (大文字の綴りと、`cooki` / `movi` のような頭の部分を含む)。下がった 8 組は、語として実在しない `cooky` (`cookies` の旧い畳み先) で引いたものだけ。同梱の fixture の索引では差 0
+- 順位の比較 (Next.js / Cloudflare Workers / AI SDK / Vercel の写し × 対照の 58 クエリ): 上位 5 件が変わったのは 10 組で、どれも `cookie` / `cookies` / `movie` を含むクエリ。旧版の上位 3 件にあって新版の上位 5 件から消えたページは 0
+- テスト: `-ie` の 12 語が単数・複数のどちらからも 10 点で当たること、識別子の末尾の `cookies` に両方の綴りで当たること、`-y` の 11 語が今までどおり当たることを固定した。H1 で分ける `llms-full.txt` を `--file` で読み、`search-index` の `cookie` / `cookies` / `Cookie` / `COOKIES` が `cookies` のページを 1 位に出すことも固定した
+
 ## [0.57.5] - 2026-11-28
 
 ### テスト整理 (挙動の変更なし): suite を速くし、重複 1 件を消す
