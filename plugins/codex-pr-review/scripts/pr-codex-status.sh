@@ -94,7 +94,8 @@ fi
 # (最新の head に対する Codex の review があれば別)。依頼時の head は pr-codex-trigger.sh が
 # サマリに書き添える `codex-review-head` で知る。書き添えは最新のサイクル (1 つ前の trigger より後、
 # 最新の trigger より前) の中だけを見る。GitHub の API からは push の時刻が取れないため、
-# 書き添えが無いときだけ commit の日時で代用する (前に作った commit を後から push すると見逃す)。
+# 書き添えが無いときだけ commit の日時で代用する (前に作った commit を後から push すると見逃す。
+# 代用したことは latest cycle の行に出す)。head の commit 日時も取れないときは STALE と出す。
 # 他の bot (CI・Dependabot など) の応答を拾わないよう、Codex の connector に絞る。
 CODEX_BOT="${CODEX_BOT_LOGIN:-chatgpt-codex-connector[bot]}"
 PR_INFO=$(gh api "repos/$REPO/pulls/$PR" --jq '"\(.created_at)\t\(.head.sha)"')
@@ -142,27 +143,20 @@ if [[ -n "$LAST_TRIGGER_ID" ]]; then
       | sort -n | awk -F'\t' 'NF { sha = $2 } END { print sha }'
   )
 fi
-# trigger が無いとき、自動レビューの依頼は PR を作った時刻。ただし draft で作って後から ready に
-# した PR は、ready にした時刻に依頼される (仮定: Codex は draft を自動レビューせず、ready にした
-# ときに走る。issue の events に `ready_for_review` / `convert_to_draft` が時刻つきで載る)。draft で
-# 作ったかは、draft に関わる最初の event が `ready_for_review` かで見る。取れなければ PR を作った時刻
-STALE_BASE="$T"
-if [[ -z "$LAST_TRIGGER_ID" ]]; then
-  FIRST_DRAFT_EVENT=$(
-    gh api --paginate "repos/$REPO/issues/$PR/events?per_page=100" \
-      --jq '.[] | select(.event == "ready_for_review" or .event == "convert_to_draft") | "\(.created_at) \(.event)"' 2>/dev/null \
-      | sort -s -k1,1 | head -1 || true
-  )
-  if [[ "$FIRST_DRAFT_EVENT" == *" ready_for_review" ]]; then
-    STALE_BASE="${FIRST_DRAFT_EVENT%% *}"
-  fi
-fi
+# 依頼時の head が分からないときは、commit の日時を依頼の時刻 (trigger が無ければ PR を作った時刻) と
+# 比べる。commit の日時も取れなければ、依頼の後の push を見分けられないので STALE と出す
 STALE=""
+DATE_NOTE=""
 if [[ "${REVIEWS_ON_HEAD:-0}" -eq 0 ]]; then
   if [[ -n "$REQUESTED_HEAD" ]]; then
     [[ "$REQUESTED_HEAD" != "$HEAD_SHA" ]] && STALE="依頼時 ${REQUESTED_HEAD:0:12} → 現在 ${HEAD_SHA:0:12}"
-  elif [[ -n "$HEAD_AT" && "$HEAD_AT" > "$STALE_BASE" ]]; then
-    STALE="commit 日時 $HEAD_AT"
+  elif [[ -z "$HEAD_AT" ]]; then
+    STALE="依頼時の head も head の commit 日時も取れない"
+  else
+    DATE_NOTE=" / 依頼時の head 不明: commit 日時で判定"
+    if [[ "$HEAD_AT" > "$T" ]]; then
+      STALE="commit 日時 $HEAD_AT"
+    fi
   fi
 fi
 # 最新サイクルの review。依頼時の head が分かるときは、その head か現在の head への review だけを
@@ -186,8 +180,9 @@ done <<<"$REVIEW_COMMITS"
 # 処理した trigger コメントに 👀 / 👍 を付ける)。trigger コメント自体への reaction は必ず trigger より
 # 後なので、同じ秒 (created_at は秒単位) でも数える。前の trigger コメントへの reaction は、最新の
 # trigger より後に付いても前の依頼の結果なので数えない。
-# 最新の trigger にまだ reaction が無いときは、ほかの issue comment と review comment に T 以降に
-# 付いたものを数える。PR body の reaction は trigger が無い (初回の自動レビュー) ときだけ数える。
+# 最新の trigger にまだ reaction が無いときは、最新の trigger より後の issue comment と、review comment
+# に T 以降に付いたものを数える (最新の trigger より前の依頼への応答を、最新の依頼の結果と読まない)。
+# PR body の reaction は trigger が無い (初回の自動レビュー) ときだけ数える。
 # 最新の trigger の reaction が取れないときは、ほかの surface の 👍 で PASSED と出さないよう verdict を
 # 出さずに止める (set -e)
 REACT_JQ=".[] | $BY_BOT | select(.created_at > \"$T\") | .content"
@@ -206,7 +201,7 @@ else
       if [[ -z "$LAST_TRIGGER_ID" ]]; then
         gh api --paginate "repos/$REPO/issues/$PR/reactions?per_page=100" --jq "$REACT_JQ" || true
       fi
-      gh api --paginate "repos/$REPO/issues/$PR/comments?per_page=100" --jq '.[] | select(.body != "@codex review") | .id' 2>/dev/null \
+      gh api --paginate "repos/$REPO/issues/$PR/comments?per_page=100" --jq ".[] | select(.body != \"@codex review\") | select(.id > ${LAST_TRIGGER_ID:-0}) | .id" 2>/dev/null \
         | while read -r CID; do
             gh api --paginate "repos/$REPO/issues/comments/$CID/reactions?per_page=100" --jq "$REACT_JQ" || true
           done
@@ -226,7 +221,7 @@ OLD_NOTE=""
 if [[ "$OLD_REVIEWS_AFTER" -gt 0 ]]; then
   OLD_NOTE=" (+ 依頼時より前の head への review ${OLD_REVIEWS_AFTER} 件)"
 fi
-echo "latest cycle: since ${LAST_TRIGGER_AT:-(PR 作成)} / Codex reviews=${REVIEWS_AFTER}${OLD_NOTE} / reactions=${REACTS_AFTER:-none}"
+echo "latest cycle: since ${LAST_TRIGGER_AT:-(PR 作成)} / Codex reviews=${REVIEWS_AFTER}${OLD_NOTE} / reactions=${REACTS_AFTER:-none}${DATE_NOTE}"
 if [[ -n "$BOT_ERROR" ]]; then
   echo "Codex verdict: ERROR (最新の @codex review 以降に Codex がエラーを返した。内容を確認して再 trigger する)"
   echo "  $BOT_ERROR"

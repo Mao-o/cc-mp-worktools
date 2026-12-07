@@ -9,7 +9,7 @@ GitHub の PR に付く **Codex の自動レビュー** (`chatgpt-codex-connecto
 | スクリプト | 用途 |
 |---|---|
 | `pr-codex-status.sh <PR> [SINCE]` | reviews / inline 指摘 / 全箇所のリアクション / Codex のエラーコメント / mergeable / checks を 1 回で集計する |
-| `pr-codex-trigger.sh <PR> [サマリ本文 or ファイル]` | 修正サマリと `@codex review` を**別々のコメント**で投稿する。パスに見える引数でファイルが無いときは、何も投稿せずに exit 2 で止まる |
+| `pr-codex-trigger.sh <PR> [サマリ本文 or ファイル]` | 修正サマリと `@codex review` を**別々のコメント**で投稿する。パスに見える引数 (空白を含まない 1 語で、`/`・`~`・`./`・`../` で始まるか `.md` / `.txt` / `.markdown` で終わる) でファイルが無いときは、何も投稿せずに exit 2 で止まる。空白を含む引数は本文として投稿する |
 | `pr-commit-safe.sh <メッセージファイル> [--keep]` | `git commit -F` のラッパー。commit メッセージの本文が Bash を検査する hook に引っかかる環境向け |
 
 ## インストール
@@ -38,7 +38,12 @@ GitHub の PR に付く **Codex の自動レビュー** (`chatgpt-codex-connecto
   リアクション / エラーコメント) だけで決める。PR 本文のリアクションは trigger が無い初回だけ数える
 - **応答を待たずに再 trigger すると、前の依頼の結果が後から届く**。前の `@codex review` への 👍 や、
   依頼時より前の head への review は最新の依頼の結果と数えず、最新の依頼が 👀 の間は `PROCESSING` と出す
-- draft で作って commit を足してから ready にした PR は、ready にした時刻を基準に STALE を判定する
+- draft で作って commit を足してから ready にした PR は、Codex の 👍 だけでは `STALE` のままになる
+  (trigger が無いときの基準は PR を作った時刻)。ready にした後に `pr-codex-trigger.sh` で依頼を出すと、
+  依頼時の head が書き添えられ、その head への 👍 で `PASSED` になる
+- 依頼時の head の書き添えが無い依頼 (手で `@codex review` を投稿した、初回の自動レビュー) は commit の
+  日時で STALE を判定し、`latest cycle:` の行に `依頼時の head 不明: commit 日時で判定` と出す。
+  その `PASSED` は、依頼の後に push していないことを確かめてから使う
 - `gh api` は既定で 30 件しか返さず、切られるのは常に最新の応答。スクリプトはすべて
   `--paginate` で取得する
 - `@codex review` にサマリを混ぜたり、review への返信で依頼したりしても再レビューは走らない
@@ -47,8 +52,8 @@ GitHub の PR に付く **Codex の自動レビュー** (`chatgpt-codex-connecto
 
 verdict の判定は、本物の GitHub / Codex では確かめていない仮定に拠っています (テストの fixture で
 置いている): Codex は処理した `@codex review` コメントに 👀 / 👍 を付ける、issue comment の id は
-投稿順に増える、Codex は draft を自動レビューせず ready にしたときに走る、issue の events に
-`ready_for_review` / `convert_to_draft` が載る。迷う形は `PASSED` を出さない側に倒してあります。
+投稿順に増える。迷う形は `PASSED` を出さない側に倒してあります (例外は書き添えの無い依頼で、commit の
+日時で代用します)。
 
 ## 外部送信
 
