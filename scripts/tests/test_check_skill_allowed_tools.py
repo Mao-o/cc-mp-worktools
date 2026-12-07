@@ -71,6 +71,10 @@ FAIL_CASES: dict[str, tuple[str, str]] = {
     "space_before_colon": ("allowed-tools : Bash\n", "`Bash` —"),
     "quoted_key": ('"allowed-tools": Bash\n', "`Bash` —"),
     "complex_key": ("? allowed-tools\n: Bash\n", "キーとして読めない行"),
+    "complex_key_next_to_disallowed": (
+        "disallowed-tools: WebSearch\n? allowed-tools\n: Bash\n",
+        "キーとして読めない行",
+    ),
     "duplicate_key":("allowed-tools: Read\nallowed-tools: Bash\n", "2 回以上"),
     "trailing_space_in_entry": ("allowed-tools:\n  - 'Bash(ls *) '\n", "`Bash(ls *)` —"),
     "tab_after_dash": ("allowed-tools:\n  -\tBash\n", "`Bash` —"),
@@ -96,6 +100,12 @@ PASS_CASES: dict[str, str] = {
     "exact_with_comment": "allowed-tools:\n  - Bash(ls)  # read only\n  - Read\n",
     "flow_exact_multiline": "allowed-tools: [Read,\n  Bash(git status)]\n",
     "key_word_in_other_value": "description: allowed-tools の説明\nallowed-tools:\n  - Read\n",
+    "disallowed_tools_plain": "disallowed-tools: WebSearch\n",
+    "disallowed_tools_quoted": '"disallowed-tools": WebSearch\n',
+    "disallowed_tools_single_quoted": "'disallowed-tools': WebSearch\n",
+    "disallowed_tools_with_allowed": "allowed-tools:\n  - Read\ndisallowed-tools: Bash\n",
+    # 語の境界の前側: `\w` (disallowed の `s`) だけでなく `-` も、別の語の一部として当てない
+    "hyphen_prefixed_key": "x-allowed-tools: WebSearch\n",
     "hash_without_space":"allowed-tools:\n  - Bash(git log --format=#%h)\n",
 }
 

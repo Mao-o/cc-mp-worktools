@@ -43,7 +43,8 @@ FAIL にする:
 - 付与の形 (`Tool` か `Tool(...)`) に合わない項目 (読み違えの兆候)
 - 括弧の中に ` #` を含む項目 (YAML ではそこからコメントになる)
 - `allowed-tools` のキーが 2 回以上ある (YAML では後勝ちで、どちらを読むかで結果が変わる)
-- トップレベルにあるのにキーとして読めない `allowed-tools` の行
+- トップレベルにあるのにキーとして読めない `allowed-tools` の行 (語の前に文字・数字・`_`・`-` が付いた
+  `disallowed-tools` などは別のフィールドで、この検査の対象外。値も検査しない)
 - 閉じていない flow list
 - キーの値の生テキストに `Bash` があるのに、Bash の付与を 1 つも読み取れなかった
 
@@ -99,6 +100,8 @@ def _allow_covers(scope: str, rel: str) -> bool:
     return rel == scope
 
 
+# コロンの前の `allowed-tools` の語 (語の境界つき。`disallowed-tools` は別のフィールドなので当てない)
+_KEY_WORD_RE = re.compile(r"(?<![\w-])allowed-tools")
 # `allowed-tools:` のキー行 (引用符付きのキー、コロンの前の空白も同じキーとして扱う)
 _KEY_RE = re.compile(r"""^\ufeff?["']?allowed-tools["']?\s*:""")
 # 付与 1 件の形。これに合わない項目は読み違えの兆候として FAIL にする
@@ -307,7 +310,7 @@ def parse_allowed_tools(frontmatter: list[str]) -> tuple[list[str], list[str]]:
     # 読めない行は FAIL にする (読めないキーは値の保険も素通りする)
     for line in frontmatter:
         if (
-            "allowed-tools" in line.split(":", 1)[0]
+            _KEY_WORD_RE.search(line.split(":", 1)[0])
             and line[:1].strip()
             and not line.startswith("#")
             and not _KEY_RE.match(line)
