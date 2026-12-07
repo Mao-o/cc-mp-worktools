@@ -23,6 +23,11 @@ SINCE="${2:-}"
 
 REPO=$(gh repo view --json owner,name --jq '"\(.owner.login)/\(.name)"')
 
+# trigger = 本文が `@codex review` だけの issue comment。前後の空白 (半角スペース・タブ・改行) は落として
+# 比べる (手で投稿した `@codex review` の末尾に改行が入ることがある)。ほかの語を含むコメント
+# (`@codex review please` など) は trigger と数えない。本文が文字列でないときも jq を止めない (tostring)
+TRIGGER_DEF='def is_trigger: (.body | tostring | test("\\A[ \\t\\r\\n]*@codex review[ \\t\\r\\n]*\\z"));'
+
 echo "=== reviews (PR #$PR) ==="
 gh api --paginate "repos/$REPO/pulls/$PR/reviews?per_page=100" \
   --jq '.[] | "\(.submitted_at) state=\(.state) commit=\(.commit_id[:10])"'
@@ -44,7 +49,7 @@ gh api --paginate "repos/$REPO/issues/$PR/reactions?per_page=100" \
 
 echo "[issue comments]"
 gh api --paginate "repos/$REPO/issues/$PR/comments?per_page=100" \
-  --jq '.[] | select(.body != "@codex review") | .id' 2>/dev/null | while read -r CID; do
+  --jq "$TRIGGER_DEF"' .[] | select(is_trigger | not) | .id' 2>/dev/null | while read -r CID; do
   REACTIONS=$(gh api "repos/$REPO/issues/comments/$CID/reactions" --jq 'length' 2>/dev/null || echo 0)
   if [[ "$REACTIONS" -gt 0 ]]; then
     echo "  comment $CID:"
@@ -70,7 +75,7 @@ done
 # id で、最新のサイクルの範囲を決める
 TRIGGERS=$(
   gh api --paginate "repos/$REPO/issues/$PR/comments?per_page=100" \
-    --jq '.[] | select(.body == "@codex review") | "\(.id)\t\(.created_at)"' | sort -n
+    --jq "$TRIGGER_DEF"' .[] | select(is_trigger) | "\(.id)\t\(.created_at)"' | sort -n
 )
 LAST_TRIGGER_ID=$(awk -F'\t' 'NF { id = $1 } END { print id }' <<<"$TRIGGERS")
 LAST_TRIGGER_AT=$(awk -F'\t' 'NF { at = $2 } END { print at }' <<<"$TRIGGERS")
@@ -106,7 +111,9 @@ T="${LAST_TRIGGER_AT:-$PR_CREATED_AT}"
 BY_BOT="select(.user.login == \"$CODEX_BOT\")"
 
 # 利用上限・内部エラー・環境未設定は review ではなく issue comment で届き、reaction も付かない。
-# trigger と同じ秒に届くことがあるので、trigger より後かは comment の id (単調増加) で見る
+# trigger と同じ秒に届くことがあるので、trigger より後かは comment の id (単調増加) で見る。
+# エラーのコメントはどの依頼への応答かを持たない (仮定) ので、最新の trigger より前の依頼へのエラーが
+# 後から届いても ERROR と出る。PASSED 側には倒さず、verdict の下に「前の依頼へのエラーかもしれない」と出す
 if [[ -n "$LAST_TRIGGER_ID" ]]; then
   AFTER_TRIGGER="select(.id > $LAST_TRIGGER_ID)"
 else
@@ -201,7 +208,7 @@ else
       if [[ -z "$LAST_TRIGGER_ID" ]]; then
         gh api --paginate "repos/$REPO/issues/$PR/reactions?per_page=100" --jq "$REACT_JQ" || true
       fi
-      gh api --paginate "repos/$REPO/issues/$PR/comments?per_page=100" --jq ".[] | select(.body != \"@codex review\") | select(.id > ${LAST_TRIGGER_ID:-0}) | .id" 2>/dev/null \
+      gh api --paginate "repos/$REPO/issues/$PR/comments?per_page=100" --jq "$TRIGGER_DEF .[] | select(is_trigger | not) | select(.id > ${LAST_TRIGGER_ID:-0}) | .id" 2>/dev/null \
         | while read -r CID; do
             gh api --paginate "repos/$REPO/issues/comments/$CID/reactions?per_page=100" --jq "$REACT_JQ" || true
           done
@@ -225,6 +232,15 @@ echo "latest cycle: since ${LAST_TRIGGER_AT:-(PR 作成)} / Codex reviews=${REVI
 if [[ -n "$BOT_ERROR" ]]; then
   echo "Codex verdict: ERROR (最新の @codex review 以降に Codex がエラーを返した。内容を確認して再 trigger する)"
   echo "  $BOT_ERROR"
+  if [[ -n "$LAST_TRIGGER_ID" ]]; then
+    if [[ -n "$PREV_TRIGGER_ID" ]]; then
+      EARLIER="1 つ前の @codex review (comment $PREV_TRIGGER_ID) など"
+    else
+      EARLIER="PR 作成時の自動レビューなど"
+    fi
+    LAST_REACTS=$(sort -u <<<"$TRIGGER_REACTS" | awk '{ printf "%s%s", sep, $0; sep = " " }')
+    echo "  前の依頼 (${EARLIER}) へのエラーかもしれない (コメントからはどの依頼への応答か決められない)。最新の @codex review (comment $LAST_TRIGGER_ID) への Codex の reaction: ${LAST_REACTS:-なし}"
+  fi
 elif [[ -n "$STALE" ]]; then
   echo "Codex verdict: STALE (最新の review 依頼より後に head が更新された: ${STALE}。pr-codex-trigger.sh で再 trigger する)"
 elif [[ "$REVIEWS_AFTER" -gt 0 ]]; then

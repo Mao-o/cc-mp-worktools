@@ -128,6 +128,8 @@ PR 作成以降) の Codex connector の応答だけで決まる。PR 本文の 
 
 何を最新のサイクルの応答と数えるか:
 
+- trigger は本文が `@codex review` だけのコメント。前後の空白 (半角スペース・タブ・改行) は落として比べる
+  (手で投稿して末尾に改行が入っても数える)。ほかの語を含むコメント (`@codex review please` など) は数えない
 - 👍 / 👀 は、最新の `@codex review` コメントに Codex の reaction があれば、それだけで判定する。
   まだ無ければ、最新の trigger より後のコメントと inline 指摘に、trigger より後に付いたものを数える。
   PR 本文の reaction は、trigger が無い (初回の自動レビュー) ときだけ数える
@@ -147,7 +149,8 @@ PR 作成以降) の Codex connector の応答だけで決まる。PR 本文の 
 
 判定が拠っている仮定 (本物の GitHub / Codex では確かめておらず、テストの fixture で置いている):
 Codex は処理した `@codex review` コメントに 👀 / 👍 を付ける、issue comment の id は投稿順に増える、
-API の時刻は `Z` 付きの ISO 8601。迷う形は `PASSED` を出さない側 (`PROCESSING` / `STALE` / `REVIEWED`)
+API の時刻は `Z` 付きの ISO 8601、前後に空白や改行の付いた `@codex review` も Codex は依頼として処理する、
+Codex のエラーコメントにはどの依頼への応答かが書かれていない。迷う形は `PASSED` を出さない側 (`PROCESSING` / `STALE` / `REVIEWED`)
 に倒してある。例外は書き添えの無い依頼で、commit の日時で代用する (上の `latest cycle:` の表示)。
 
 ### Codex がエラーを返した場合
@@ -158,6 +161,13 @@ reaction でもなく **bot の issue comment** で届く。reaction だけを�
 まま待ち続けることになる。`pr-codex-status.sh` は最新の `@codex review` 以降に bot のエラー
 コメントがあれば `Codex verdict: ERROR` と出すので、その場合は内容を確認して
 `pr-codex-trigger.sh <N>` で再 trigger する (利用上限なら回復を待つ)。
+
+エラーのコメントからはどの依頼への応答かを決められない (上の「判定が拠っている仮定」)。応答を待たずに再 trigger した後に前の依頼へのエラーが
+届いても、最新の依頼の結果として `ERROR` と出る。最新の trigger より前に依頼がある (1 つ前の
+`@codex review` か、PR 作成時の自動レビュー) ときは、エラーの本文の下に
+`前の依頼 (…) へのエラーかもしれない` と、最新の trigger への Codex のリアクションを出す。verdict は
+`ERROR` のまま変わらない (最新の依頼に 👍 が付いても `PASSED` にはしない) ので、再 trigger して次の
+サイクルで確かめる。
 
 `since` を指定するときは「最新の review の少し前」にする。review の投稿時刻より後を指定すると、
 その review の inline 指摘が一覧から消えて「指摘なし」に見える。
