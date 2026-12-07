@@ -539,6 +539,16 @@ class ScoreEntryTest(unittest.TestCase):
         self.assertFalse(_common._joins_words("abcd", ["a", "b", "c", "d"]))  # > 3 words
         self.assertFalse(_common._joins_words("ab", ["ab"]))  # a single word is not a compound
 
+    def test_compound_is_skipped_when_any_field_holds_the_keyword_as_written(self):
+        # the open spelling elsewhere adds nothing once the title, a tag,
+        # the description or an H1 / H2 holds the closed one
+        self.assertEqual(_common.score_entry("statusline", "status line", ["statusline"]), 10)
+        self.assertEqual(
+            _common.score_entry("x", "status line", ["statusline"], tags=["statusline"]), 4)
+        self.assertEqual(_common.score_entry("Status line", "statusline", ["statusline"]), 2)
+        self.assertEqual(
+            _common.score_entry("Status line", "", ["statusline"], headings=["statusline"]), 1)
+
     def test_all_keyword_bonus(self):
         multi = _common.score_entry("Hook events", "matcher config", ["hook", "matcher"])
         single = _common.score_entry("Hook events", "matcher config", ["hook"])
@@ -691,6 +701,109 @@ class NormalizationStemmingTest(unittest.TestCase):
         ]:
             with self.subTest(tok=tok):
                 self.assertEqual(_common._norm(tok), expected)
+
+
+class ScoreEntryIesSpellingTest(unittest.TestCase):
+    """A camelCase identifier keeps its ``-ies`` plural unfolded (the
+    mixed-case guard of ``_norm``), while the keyword folds it to ``-y``:
+    ``additionalProperties`` scored 0 for both ``property`` and
+    ``properties``. A keyword is now also looked up in its ``-ies``
+    spelling, and each field keeps the better of the two."""
+
+    IDENTIFIERS = [
+        ("additionalProperties", "property", "properties"),
+        ("maxRetries", "retry", "retries"),
+        ("fromEntries", "entry", "entries"),
+    ]
+
+    def test_identifier_is_found_by_singular_and_plural(self):
+        for ident, singular, plural in self.IDENTIFIERS:
+            for kw in [singular, plural, singular.capitalize(), plural.upper()]:
+                with self.subTest(ident=ident, kw=kw):
+                    self.assertEqual(_common.score_entry(ident, "", [kw]), 5)
+                    self.assertEqual(_common.score_entry("x", "", [kw], tags=[ident]), 4)
+                    self.assertEqual(_common.score_entry("x", f"Set {ident} here", [kw]), 2)
+                    self.assertEqual(_common.score_entry("x", "", [kw], headings=[ident]), 1)
+                    self.assertEqual(
+                        _common.score_entry("x", "", [kw], headings_extra=[ident]), 1)
+
+    def test_identifier_is_an_exact_title_for_its_singular_spelling(self):
+        # "additionalProperty" names the same identifier, as "property"
+        # does "Properties" (10); so does the lowercase spelling, which
+        # folds to "additionalproperty" and scored 0 before
+        for ident, kws in [
+            ("additionalProperties", ["additionalProperty", "additionalproperties",
+                                      "additional-properties", "additionalProperties"]),
+            ("maxRetries", ["maxRetry", "maxretries", "max_retries"]),
+        ]:
+            for kw in kws:
+                with self.subTest(ident=ident, kw=kw):
+                    self.assertEqual(_common.score_entry(ident, "", [kw]), 10)
+
+    def test_plural_inside_a_longer_identifier_or_before_punctuation(self):
+        self.assertEqual(_common.score_entry("getPropertiesList", "", ["property"]), 5)
+        self.assertEqual(_common.score_entry("maxRetriesPerRequest", "", ["retry"]), 5)
+        self.assertEqual(_common.score_entry("x", "Set `maxRetries` to 0.", ["retry"]), 2)
+        self.assertEqual(_common.score_entry("x", "Access policies, roles.", ["policy"]), 2)
+        self.assertEqual(_common.score_entry("Object.fromEntries", "", ["entry"]), 5)
+
+    def test_matches_of_the_keyword_as_written_are_kept(self):
+        # the identifier keyword itself, matched as written, as before
+        self.assertEqual(_common.score_entry("maxRetriesPerRequest", "", ["maxRetries"]), 5)
+        self.assertEqual(_common.score_entry("x", "Use `maxRetries`, then", ["maxRetries"]), 2)
+        self.assertEqual(_common.score_entry("Retries", "", ["retry"]), 10)
+        self.assertEqual(_common.score_entry("Retry policies", "", ["retry", "policy"]), 20)
+
+    def test_a_field_keeps_the_better_of_the_two_spellings(self):
+        # the folded keyword finds the title only as a closed compound
+        # ("Access policy", 10), the -ies spelling finds the description
+        # (2): the title keeps its 10 (an "either spelling, then the
+        # compound" order would skip the compound once the description
+        # matched, and score 2)
+        self.assertEqual(
+            _common.score_entry("Access policy", "Set `accessPolicies` here",
+                                ["access-policies"]), 12)
+        # both spellings in the same field: its points once, not twice
+        self.assertEqual(_common.score_entry("Retry with maxRetries", "", ["retry"]), 5)
+
+    def test_the_h3_point_is_dropped_when_either_spelling_finds_an_h2(self):
+        # the folded keyword finds only the H3 ("Retry"), the -ies spelling
+        # finds the H2 ("maxRetries"): 1 point, not 2
+        self.assertEqual(
+            _common.score_entry("x", "", ["retry"], headings=["maxRetries"],
+                                headings_extra=["Retry"]), 1)
+        # the H3 found by the -ies spelling alone still adds its point
+        self.assertEqual(
+            _common.score_entry("x", "", ["retry"], headings_extra=["maxRetries"]), 1)
+
+    def test_all_keyword_bonus_counts_a_match_of_the_ies_spelling(self):
+        self.assertEqual(
+            _common.score_entry("maxRetries", "", ["max", "retry"]), 5 + 5 + 10)
+
+    def test_no_ies_spelling_when_no_ies_word_folds_to_the_keyword(self):
+        # "ties" folds to "tie" (4 letters), "cookies" to "cookie" (an -ie
+        # word): "ty" and "cooky" are not their singulars
+        self.assertEqual(_common.score_entry("maxTies", "", ["ty"]), 0)
+        self.assertEqual(_common.score_entry("requestCookies", "", ["cooky"]), 0)
+        for kw_norm, expected in [("property", "properties"), ("retry", "retries"),
+                                  ("additionalproperty", "additionalproperties"),
+                                  ("ty", None), ("cooky", None), ("hook", None)]:
+            with self.subTest(kw_norm=kw_norm):
+                self.assertEqual(_common._ies_spelling(kw_norm), expected)
+
+    def test_unrelated_words_are_still_not_found(self):
+        self.assertEqual(_common.score_entry("Entities", "", ["entries"]), 0)
+        self.assertEqual(_common.score_entry("x", "Retried calls", ["retry"]), 0)
+        # the -ies spelling, too, counts only at the start of a word or a
+        # word part
+        self.assertEqual(_common.score_entry("Subproperties", "", ["property"]), 0)
+        self.assertEqual(_common.score_entry("x", "myproperties,", ["property"]), 0)
+
+    def test_limit_a_plural_identifier_keyword_does_not_find_the_singular(self):
+        # kept as before: a camelCase keyword is matched as written, so the
+        # plural identifier does not find its singular spelling
+        self.assertEqual(_common.score_entry("maxRetry", "", ["maxRetries"]), 0)
+
 
 class ScoreEntryEmptyNormalizedKeywordTest(unittest.TestCase):
     """A keyword consisting only of characters _norm() strips (separators

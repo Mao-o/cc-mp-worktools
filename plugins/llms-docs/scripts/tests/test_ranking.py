@@ -407,7 +407,10 @@ class IndexPluralFoldEndToEndTest(unittest.TestCase):
         "# Bulk redirects\n\nMany 301s.\n\n"
         "# Upstash\n\nConnect to Redis from a Worker with the Upstash Redis client.\n\n"
         "# cookies\n\n`cookies` is an async function that reads the HTTP incoming request cookies.\n\n"
-        "# Draft Mode\n\nDraft Mode sets a cookie.\n"
+        "# Draft Mode\n\nDraft Mode sets a cookie.\n\n"
+        "# additionalProperties\n\nKeys outside the schema.\n\n"
+        "# maxRetries\n\nHow many times a call is sent again.\n\n"
+        "# fromEntries\n\nBuild an object from key and value pairs.\n"
     )
 
     def setUp(self):
@@ -444,6 +447,19 @@ class IndexPluralFoldEndToEndTest(unittest.TestCase):
         # the pages are still found by their own words
         self.assertEqual(self._titles("redirects")[:2], ["Redirects", "Bulk redirects"])
         self.assertEqual(self._titles("redirect")[:2], ["Redirects", "Bulk redirects"])
+
+    def test_singular_and_plural_list_the_ies_identifier_page(self):
+        # a page named by a camelCase identifier that ends in an -ies
+        # plural: neither spelling of its last word listed it (the
+        # identifier is never folded, the keyword folds to -y)
+        for query, title in [
+            ("property", "additionalProperties"), ("properties", "additionalProperties"),
+            ("Properties", "additionalProperties"), ("additional property", "additionalProperties"),
+            ("retry", "maxRetries"), ("RETRIES", "maxRetries"), ("maxRetry", "maxRetries"),
+            ("entry", "fromEntries"), ("entries", "fromEntries"),
+        ]:
+            with self.subTest(query=query):
+                self.assertEqual(self._titles(query), [title])
 
 
 if __name__ == "__main__":
