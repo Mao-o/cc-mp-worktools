@@ -58,7 +58,9 @@ GitHub の PR に付く **Codex の自動レビュー** (`chatgpt-codex-connecto
 verdict の判定は、本物の GitHub / Codex では確かめていない仮定に拠っています (テストの fixture で
 置いている): Codex は処理した `@codex review` コメントに 👀 / 👍 を付ける、issue comment の id は
 投稿順に増える、前後に空白や改行の付いた `@codex review` も Codex は依頼として処理する、Codex の
-エラーコメントにはどの依頼への応答かが書かれていない。迷う形は `PASSED` を出さない側に倒してあります
+エラーコメントにはどの依頼への応答かが書かれていない、`gh api --jq` の式が失敗したとき (本文が null の
+コメントなど) の `gh` は 0 以外の終了コードで終わる (テストの偽の `gh` はそう返す。スクリプトは `set -e` で
+verdict を出さずに止まる)。迷う形は `PASSED` を出さない側に倒してあります
 (例外は書き添えの無い依頼で、commit の日時で代用します)。
 
 ## 外部送信

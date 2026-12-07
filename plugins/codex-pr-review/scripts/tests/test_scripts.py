@@ -196,6 +196,8 @@ if "--jq" in args:
     expr = args[args.index("--jq") + 1]
     r = subprocess.run(["jq", "-r", expr], input=json.dumps(data), capture_output=True, text=True)
     sys.stdout.write(r.stdout)
+    sys.stderr.write(r.stderr)
+    sys.exit(r.returncode)  # 本物の gh は --jq が失敗すると 0 以外で終わる (未確認の仮定)
 else:
     print(json.dumps(data))
 """
@@ -614,6 +616,25 @@ class StatusVerdictTest(unittest.TestCase):
                 cycle, line = self.cycle_and_verdict(data)
                 self.assertIn("since 2026-01-02T00:03:00Z ", cycle)
                 self.assertTrue(line.startswith("Codex verdict: PASSED "), line)
+
+    def test_null_body_in_latest_cycle_does_not_pass(self):
+        # 本文が null のコメントが最新のサイクルにあると、jq の断片が途中で止まる。偽の gh は本物の gh と同じく --jq の失敗を
+        # 終了コードで返す (仮定) ので、スクリプトは verdict を出さずに止まる。途中までの出力で PASSED と出してはいけない
+        data = self.two_triggers([], [_LAST_EYES, _LAST_UP])
+        self.assertTrue(self.verdict(data).startswith("Codex verdict: PASSED "))  # 対照: 本文が null でなければ PASSED
+        comments = data["repos/o/r/issues/5/comments"]
+        null_me = {"id": 3, "body": None, "created_at": "2026-01-02T00:03:00Z", "user": _ME}
+        null_bot = {"id": 5, "body": None, "created_at": "2026-01-02T00:04:00Z", "user": _BOT}
+        cases = {
+            "前の trigger と最新の trigger の間の本文が null": [comments[0], comments[1], null_me, comments[3]],
+            "最新の trigger より後の Codex のコメントの本文が null": [*comments, null_bot],
+        }
+        for label, with_null in cases.items():
+            with self.subTest(label):
+                self.assertEqual(len(with_null), 4 if "間" in label else 5)
+                r = self.run_status({**data, "repos/o/r/issues/5/comments": with_null})
+                self.assertNotEqual(r.returncode, 0, r.stdout)
+                self.assertNotIn("Codex verdict:", r.stdout)
 
     # --- 最新の trigger より後に届いたエラーは、前の依頼へのものかもしれない --------------------------
 
