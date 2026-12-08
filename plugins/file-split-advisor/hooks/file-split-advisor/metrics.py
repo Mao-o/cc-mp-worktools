@@ -122,6 +122,8 @@ _WRAPPED_ARROW_CLOSE_RE = re.compile(r"\)" + _ARROW_RETURN_TAIL)
 # ``ComponentProps<"button">`` は通り、``Props & { a: 1 }`` は通らない) と、
 # 引数全体の既定値 (Prettier が括弧に寄せるのと同じ ``{}`` か識別子 1 個) だけ。
 # ``});`` / ``}).a`` / ``}) as T`` のような式は ``=>`` が続かないので数えない。
+# 型注釈が複数行のオブジェクト型 (``}: {`` → ``  a: string;`` → ``}) => {``) の
+# ときは、``_is_wrapped_arrow_def`` が型注釈の閉じ行にこの形を当てる (0.6.9)。
 _HUGGED_ARROW_CLOSE_RE = re.compile(
     r"\}\s*(?::[^=(){};]*)?"
     r"(?:=\s*(?:\{\}|[A-Za-z_$][\w$]*))?"
@@ -732,6 +734,11 @@ def _is_wrapped_arrow_def(
     括弧の式 (``) * 2;``)・呼び出しの式 (``);``)・オブジェクトの式 (``});``)・
     閉じを見つけられないものは数えない。
 
+    ``({`` で、最初に 0 に戻る行が ``}: {`` だけのとき (分割代入に複数行の
+    オブジェクト型注釈が続く形、0.6.9) は、同じ数え方のまま次に 0 に戻る行
+    (型注釈の閉じ) まで読み進め、そこに同じ条件を当てる。読む範囲は開き行から
+    ``_WRAPPED_ARROW_MAX_LINES`` 行のまま (型注釈の行も含めて数える)。
+
     行ごとの括弧の増減は ``profiles`` (``(数える開き括弧, 行番号)`` →
     ``_bracket_profile``) に覚えて使い回す。開き行が続く入力で同じ長い行を何度も
     文字単位で数えると、1 ファイルで秒単位かかる (2MB の括弧の行で実測 2 秒)。
@@ -752,6 +759,7 @@ def _is_wrapped_arrow_def(
     else:
         opener, closer, close_re = "(", ")", _WRAPPED_ARROW_CLOSE_RE
     depth = 1
+    annotated = False
     for offset in range(index + 1, min(len(lines), index + 1 + _WRAPPED_ARROW_MAX_LINES)):
         key = (opener, offset)
         profile = profiles.get(key)
@@ -765,8 +773,33 @@ def _is_wrapped_arrow_def(
         # この行で初めて 0 に戻る。それが行頭の閉じ括弧であるのは、深さ 1 で
         # 行頭 (空白の後) が閉じ括弧のときだけ。
         body = lines[offset].lstrip()
-        return depth == 1 and bool(close_re.match(body))
+        if depth != 1:
+            return False
+        if not annotated and _opens_object_type_annotation(body):
+            # ``}: {`` — 分割代入の閉じに、複数行のオブジェクト型注釈が続く。
+            # この行の増減は 0 (深さ 1 → 0 → 1) なので、同じ数え方のまま型注釈の
+            # 閉じまで読み進め、そこを分割代入の閉じとみなして同じ閉じ行の形を
+            # 求める。型注釈は 1 個だけ (2 度目の ``}: {`` は数えない)。
+            annotated = True
+            continue
+        if annotated and body[1:].lstrip()[:1] == ":":
+            # 型注釈の閉じにさらに型注釈 (``}: Props) =>``) は書けない
+            return False
+        return bool(close_re.match(body))
     return False
+
+
+def _opens_object_type_annotation(body: str) -> bool:
+    """``body`` (行頭の空白を除いた行) が ``}: {`` だけでできているか。
+
+    行頭の閉じ波括弧・``:``・開き波括弧の間と行末の空白だけを許す。型注釈の
+    中身を同じ行に書いた形 (``}: { a: string }) =>``) や交差型
+    (``}: Props & {``) は対象にしない。
+    """
+    if body[:1] != "}":
+        return False
+    rest = body[1:].lstrip()
+    return rest[:1] == ":" and rest[1:].strip() == "{"
 
 
 def _top_level_defs_generic(lines: list[str]) -> tuple[TopLevelDef, ...]:

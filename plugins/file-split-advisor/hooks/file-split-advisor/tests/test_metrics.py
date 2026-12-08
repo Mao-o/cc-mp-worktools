@@ -398,6 +398,8 @@ class TestWrappedArrowFunctions(unittest.TestCase):
             "paren": (["const a = ("] * 30 + ["()" * 1000], 1),
             "brace": (["const a = ({"] * 30 + ["{}" * 1000], 1),
             "both": (["const a = (", "const b = ({"] * 15 + ["({})" * 1000], 2),
+            # 型注釈の ``}: {`` の後ろも同じ記録で読み進める (0.6.9)
+            "brace with annotations": (["const a = ({", "}: {"] * 15 + ["{}" * 1000], 1),
         }
         real = metrics._bracket_profile
         for name, (lines, per_line) in inputs.items():
@@ -487,8 +489,6 @@ class TestHuggedObjectParameterArrows(unittest.TestCase):
             ),
             "comment after the brace": "const C = ({ // props\n  a,\n}: Props) => a;\n",
             "unterminated": "const C = ({\n  a,\n  b,\n",
-            # 型注釈がオブジェクト型 (閉じ行が ``}: {``) の形は数えない (既知の限界)
-            "object type annotation": "const C = ({\n  a,\n}: {\n  a: string;\n}) => a;\n",
             "intersection with an object type": (
                 "const C = ({\n  a,\n}: Props & { b: 1 }) => a;\n"
             ),
@@ -536,6 +536,138 @@ class TestHuggedObjectParameterArrows(unittest.TestCase):
         self.assertEqual(
             [(d.name, d.start_line, d.span) for d in defs],
             [("Card", 1, 8), ("List", 9, 3)],
+        )
+
+
+class TestObjectTypeAnnotatedHuggedArrows(unittest.TestCase):
+    """0.6.9: 分割代入に複数行のオブジェクト型注釈が付く形も定義に数える。
+
+    ``export const C = ({\\n  a,\\n}: {\\n  a: string;\\n}) => {``。0.6.8 は
+    波括弧の深さが最初に 0 に戻る ``}: {`` の行で判定を終え、数えなかった。
+    """
+
+    def _defs(self, text: str) -> int:
+        return metrics.compute(_loaded(text), "typescript", Path("/repo/Card.tsx")).def_count
+
+    def test_annotated_forms_are_counted(self):
+        cases = {
+            "ticket example": (
+                "export const Card = ({\n  title,\n  body,\n}: {\n  title: string;\n"
+                "  body: string;\n}) => {\n};\n"
+            ),
+            "one property": "const C = ({\n  a,\n}: {\n  a: string;\n}) => a;\n",
+            "return type": "const C = ({\n  a,\n}: {\n  a: string;\n}): JSX.Element => {\n};\n",
+            "array return type": "const f = ({\n  a,\n}: {\n  a: string;\n}): Row[] => {\n};\n",
+            "nested object type": (
+                "const C = ({\n  a,\n}: {\n  a: {\n    b: string;\n  };\n}) => a;\n"
+            ),
+            "function type inside": (
+                "const C = ({\n  onClick,\n}: {\n  onClick: () => void;\n}) => onClick;\n"
+            ),
+            "parameter default": "const C = ({\n  a,\n}: {\n  a?: string;\n} = {}) => a;\n",
+            "spaces around the colon": "const C = ({\n  a,\n} : {\n  a: string;\n}) => a;\n",
+            "trailing spaces": "const C = ({\n  a,\n}: {  \n  a: string;\n}) => a;\n",
+            "async and generic": (
+                "export const load = async <T,>({\n  id,\n}: {\n  id: T;\n}) => id;\n"
+            ),
+            "let": "let C = ({\n  a,\n}: {\n  a: string;\n}) => a;\n",
+            "defaults inside the destructuring": (
+                'const C = ({\n  a = "x",\n  b = {},\n}: {\n  a?: string;\n  b?: object;\n})'
+                " => a;\n"
+            ),
+            "body on the next line": "const C = ({\n  a,\n}: {\n  a: string;\n}) =>\n  a;\n",
+        }
+        for label, text in cases.items():
+            with self.subTest(label):
+                self.assertEqual(self._defs(text), 1)
+
+    def test_lookalikes_are_not_counted(self):
+        # 数えすぎを足さない (床テスト)。``}: {`` を含むが定義ではない形と、
+        # 拾わない側に倒している形。
+        cases = {
+            "object expression after the annotation": (
+                "const x = ({\n  a,\n}: {\n  a: string;\n});\n"
+            ),
+            "member access after the annotation": (
+                "const x = ({\n  a,\n}: {\n  a: string;\n}).a;\n"
+            ),
+            "type assertion after the annotation": (
+                "const x = ({\n  a,\n}: {\n  a: string;\n}) as T;\n"
+            ),
+            "annotation never closes": "const C = ({\n  a,\n}: {\n  a: string;\n",
+            "two annotations": (
+                "const C = ({\n  a,\n}: {\n  a: string;\n}: {\n  b: string;\n}) => a;\n"
+            ),
+            "another annotation after the object type": (
+                "const C = ({\n  a,\n}: {\n  a: string;\n}: Props) => a;\n"
+            ),
+            "another annotation after a space": (
+                "const C = ({\n  a,\n}: {\n  a: string;\n} : Props) => a;\n"
+            ),
+            "content after the brace":"const C = ({\n  a,\n}: { a: string;\n}) => a;\n",
+            "intersection after the annotation": (
+                "const C = ({\n  a,\n}: {\n  a: string;\n} & Props) => a;\n"
+            ),
+            "intersection before the annotation": (
+                "const C = ({\n  a,\n}: Props & {\n  a: string;\n}) => a;\n"
+            ),
+            "line comment": "const C = ({\n  a,\n  // }: {\n  b,\n}) => a;\n",
+            "block comment": "const C = ({\n  a,\n  /*\n   * }: {\n   */\n}) => a;\n",
+            "template literal": "const C = ({\n  a = `x}: {`,\n}) => a;\n",
+            "object literal value": "const x = ({\n  a: {\n  }: {\n  },\n});\n",
+            "call argument": "run(({\n  a,\n}: {\n  a: string;\n}) => a);\n",
+        }
+        for label, text in cases.items():
+            with self.subTest(label):
+                self.assertEqual(self._defs(text), 0)
+
+    def test_function_type_declaration_is_counted_once(self):
+        # 関数型の宣言は ``type`` の行で 1 件。型注釈の閉じ行を別の定義に数えない。
+        text = "type P = ({\n  a,\n}: {\n  a: string;\n}) => void;\n"
+        self.assertEqual(self._defs(text), 1)
+
+    def test_search_is_bounded_including_the_annotation(self):
+        # 読む範囲は開き行から ``_WRAPPED_ARROW_MAX_LINES`` 行 (型注釈の行も数える)。
+        limit = metrics._WRAPPED_ARROW_MAX_LINES
+        for props, expected in ((limit - 3, 1), (limit - 2, 0)):
+            with self.subTest(props=props):
+                text = (
+                    "export const C = ({\n  a,\n}: {\n"
+                    + "".join(f"  a{i}: string;\n" for i in range(props))
+                    + "}) => a;\n"
+                )
+                self.assertEqual(self._defs(text), expected)
+
+    def test_opens_object_type_annotation(self):
+        cases = {
+            "}: {": True,
+            "} : {": True,
+            "}:{": True,
+            "}: {   ": True,
+            "}: { a: string;": False,
+            "}: Props & {": False,
+            "} {": False,
+            "}, {": False,
+            "}; {": False,
+            "}: {}": False,
+            "x: {": False,
+            "// }: {": False,
+            "": False,
+        }
+        for body, expected in cases.items():
+            with self.subTest(body=body):
+                self.assertIs(metrics._opens_object_type_annotation(body), expected)
+
+    def test_top_level_defs_list_annotated_arrows(self):
+        text = (
+            "export const Card = ({\n  title,\n}: {\n  title: string;\n}) => {\n"
+            "  return title;\n};\n"
+            "export const List = ({\n  items,\n}: Props) => items;\n"
+        )
+        defs = metrics._top_level_defs_generic(text.splitlines())
+        self.assertEqual(
+            [(d.name, d.start_line, d.span) for d in defs],
+            [("Card", 1, 7), ("List", 8, 3)],
         )
 
 
